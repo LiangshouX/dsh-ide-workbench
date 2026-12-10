@@ -79986,6 +79986,10 @@ var SettingsForm = import_react17.default.memo(function SettingsForm2({
       ref: rootRef,
       onKeyDown: onRootKeyDown
     },
+    // The page title of the native settings.section page: the General section
+    // of the harness settings opens with its own 18px title, so this page
+    // opens the same way.
+    import_react17.default.createElement("div", { className: "iwb-settings-page-title" }, t3("settings.nav")),
     // ── the header: the filter, the categories and the reset ─────────────
     import_react17.default.createElement(
       "div",
@@ -82529,8 +82533,43 @@ var CSS2 = `@font-face{font-family:'Inter';font-style:normal;font-weight:100 900
 .iwb-settings-control input[type="number"], .iwb-settings-field-control input[type="number"] {
   width: 96px; padding-right: 8px; text-align: right; font-variant-numeric: tabular-nums;
 }
+/* The boolean control mirrors the host's own switch instead of the browser
+   checkbox: a 36x20 capsule track with a 16px circular thumb that travels
+   16px, so a boolean row reads the same way the General settings page of the
+   harness reads. The states are the host aliases themselves - off is the
+   hairline track with the host's thumb colour, on is the brand track with
+   the on-brand label colour - so the control follows the light/dark theme
+   instead of an accent-tinted checkbox. The element stays a checkbox, so
+   the keyboard and the screen-reader behaviour stay the platform's.
+
+   Track and thumb declare "corner-shape: round": the host paints every
+   element along a superellipse, and a superellipse squares off a capsule
+   and deforms a circle into a squircle - the host's own switch opts out
+   the same way (its focus ring follows the host's width and colour). */
 .iwb-settings-control input[type="checkbox"] {
-  width: 16px; height: 16px; margin: 0; accent-color: var(--iwb-accent); cursor: pointer;
+  appearance: none; -webkit-appearance: none; box-sizing: border-box;
+  width: 36px; height: 20px; margin: 0; padding: 2px; flex: 0 0 auto;
+  border: 0; border-radius: 999px; corner-shape: round;
+  background: var(--dsw-alias-border-l3, var(--iwb-border-strong));
+  position: relative; cursor: pointer;
+  transition: background var(--iwb-dur-fast) ease;
+}
+.iwb-settings-control input[type="checkbox"]:checked {
+  background: var(--dsw-alias-brand-primary, var(--iwb-accent));
+}
+.iwb-settings-control input[type="checkbox"]::before {
+  content: ""; position: absolute; top: 2px; left: 2px; width: 16px; height: 16px;
+  border-radius: 50%; corner-shape: round;
+  background: var(--dsw-alias-label-primary-foreground, var(--iwb-bg));
+  transition: transform var(--iwb-dur-fast) ease;
+}
+.iwb-settings-control input[type="checkbox"]:not(:checked)::before {
+  background: var(--dsw-alias-switch-thumb, var(--iwb-bg));
+}
+.iwb-settings-control input[type="checkbox"]:checked::before { transform: translateX(16px); }
+.iwb-settings-control input[type="checkbox"]:focus-visible {
+  outline: var(--dsw-focus-ring-width, 2px) solid var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary, var(--iwb-accent)));
+  outline-offset: 2px;
 }
 .iwb-settings-value { color: var(--iwb-muted); font-size: 13px; }
 /* A block of related fields: the numbers keep their own label above them
@@ -82644,12 +82683,14 @@ var CSS2 = `@font-face{font-family:'Inter';font-style:normal;font-weight:100 900
 /* The panel has a HEIGHT, not a minimum: the categories hold a different
    number of rows, and a panel that follows its content makes the whole
    window jump every time another category is picked. The rows scroll
-   inside the panel instead. */
+   inside the panel instead. That is the workbench's own modal - the page
+   inside the harness settings flows with that window instead, whose own
+   scroll owns the page. */
 .iwb-settings-panel {
-  height: var(--iwb-settings-panel-height);
-  overflow-y: auto; overscroll-behavior: contain;
+  height: auto; overflow-y: visible; overscroll-behavior: contain;
   padding-bottom: var(--iwb-space-4); scroll-margin-top: var(--iwb-settings-header-height);
 }
+.iwb-root .iwb-settings-panel { height: var(--iwb-settings-panel-height); overflow-y: auto; }
 .iwb-settings-panel:focus-visible { outline: 2px solid var(--iwb-accent); outline-offset: 2px; }
 
 /* The honest states of a row. The colour is the only thing that changes, and
@@ -83211,6 +83252,47 @@ var CSS2 = `@font-face{font-family:'Inter';font-style:normal;font-weight:100 900
   .iwb-outline { box-shadow: var(--iwb-glass-edge), var(--iwb-glass-shadow); }
   .iwb-html-actions { box-shadow: var(--iwb-glass-edge), var(--iwb-glass-shadow); }
 }
+
+
+/* \u2500\u2500 fully round surfaces opt out of the host superellipse \u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500
+   The harness paints every element and pseudo-element along
+   superellipse(1.5) through a universal selector, and its stylesheet
+   contract asks every sheet that declares an effectively uncapped radius -
+   a pill (999px / --iwb-radius-pill) or a circle (50%) - to pair
+   "corner-shape: round" with it: a superellipse deforms a circle into a
+   squircle and squares off the ends of a capsule, which is exactly what
+   made the badges, the dots and the chips read slightly squared next to
+   the host's own. The settings switch pairs its own above. */
+.iwb-badge,
+.iwb-tab .iwb-tab-dot,
+.iwb-tab .iwb-tab-dirty,
+.iwb-pdf-spinner,
+.iwb-bottom-tabs .iwb-dock-repo-dot,
+.iwb-status-dot,
+.iwb-group-header .iwb-count,
+.iwb-path-chip,
+.iwb-path-chip-clear,
+.iwb-compare-chip,
+.iwb-term-tab .iwb-term-dot,
+.iwb-project-repo-badge,
+.iwb-project-current-badge,
+.iwb-branch-chip { corner-shape: round; }
+
+/* \u2500\u2500 the section inside the harness settings \u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500
+   The settings render twice: the workbench modal keeps its filter, its
+   categories, its reset and its save footer; the page inside the harness
+   settings drops all four and reads like the General section of the same
+   window. The host owns the navigation and the scroll there, the rows save
+   as they change, and the page opens with the same 18px title the General
+   section opens with. */
+.iwb-settings-page-title {
+  margin: 0; color: var(--iwb-fg); font-size: 18px; line-height: 28px;
+  font-weight: 500;
+}
+.iwb-settings-header { display: none; }
+.iwb-root .iwb-settings-header { display: flex; }
+.iwb-settings-footer { display: none; }
+.iwb-root .iwb-settings-footer { display: flex; }
 `;
 
 // src/client/changes-review.js

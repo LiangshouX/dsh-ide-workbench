@@ -23,6 +23,7 @@ const root = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 const styles = await readFile(join(root, 'src/client/styles.js'), 'utf8')
 const editor = await readFile(join(root, 'src/client/CodeEditor.jsx'), 'utf8')
 const ui = await readFile(join(root, 'src/client/ui.jsx'), 'utf8')
+const settingsPanel = await readFile(join(root, 'src/client/SettingsPanel.jsx'), 'utf8')
 
 /** The colours the smart-code widgets must not hard-code any more. */
 const FORBIDDEN_IN_STYLES = [
@@ -443,16 +444,35 @@ test('the blocking confirmation sits above the dialog it answers', () => {
   assert.match(ui, /'iwb-modal-backdrop iwb-editor-scoped-backdrop'/)
 })
 
-test('the panel of the settings keeps its height when the category changes', () => {
-  // The categories hold a different number of rows. A panel that follows its
-  // content makes the whole window jump every time another category is
-  // picked - so the panel has a HEIGHT and the rows scroll inside it.
-  assert.match(styles, /\.iwb-settings-panel \{[^}]*height: var\(--iwb-settings-panel-height\);/)
-  assert.match(styles, /\.iwb-settings-panel \{[^}]*overflow-y: auto;/)
+test('the panel of the settings keeps its height in the workbench', () => {
+  // The workbench modal owns a fixed height: the categories hold a different
+  // number of rows, and a panel that follows its content makes the window
+  // jump every time another category is picked. The rows scroll inside the
+  // panel instead. The page inside the harness settings flows with that
+  // window - the host owns the scroll there.
+  assert.match(styles, /\.iwb-root \.iwb-settings-panel \{[^}]*height: var\(--iwb-settings-panel-height\);/)
+  assert.match(styles, /\.iwb-root \.iwb-settings-panel \{[^}]*overflow-y: auto;/)
+  assert.match(styles, /\.iwb-settings-panel \{[^}]*height: auto;/)
   assert.match(styles, /--iwb-settings-panel-height: min\(50vh, 520px\);/)
   // The height is a height, not a minimum: a minimum would still let the
   // window grow with the longest category.
   assert.doesNotMatch(styles, /\.iwb-settings-panel \{[^}]*min-height:/)
+})
+
+test('the settings read as a page of the harness settings window', () => {
+  // The harness settings window already owns the navigation, the sections
+  // and the scroll. The page the plugin contributes there drops its own
+  // filter, categories, reset and save footer, and opens with the same 18px
+  // title the General section opens with - it is a page of that window, not
+  // a second application inside it. The workbench's own modal keeps all of
+  // its tools.
+  const panel = settingsPanel
+  assert.match(panel, /iwb-settings-page-title/, 'the page opens with its own title')
+  assert.match(styles, /\.iwb-settings-page-title \{[^}]*font-size: 18px;/, 'the title matches the General section')
+  assert.match(styles, /\.iwb-settings-header \{ display: none; \}/, 'the filter and the categories stay in the workbench')
+  assert.match(styles, /\.iwb-root \.iwb-settings-header \{ display: flex; \}/, 'the workbench modal keeps its header')
+  assert.match(styles, /\.iwb-settings-footer \{ display: none; \}/, 'the save footer stays in the workbench')
+  assert.match(styles, /\.iwb-root \.iwb-settings-footer \{ display: flex; \}/, 'the workbench modal keeps its footer')
 })
 
 test('the category bar scrolls instead of piling the chips up', () => {
@@ -478,4 +498,90 @@ test('a branch name never falls out of its row', () => {
   // The row grows with its content instead of clipping it.
   assert.match(styles, /\.iwb-branch-row \{[^}]*min-height: 25px;/)
   assert.doesNotMatch(styles, /\.iwb-branch-row \{[^}]*(?<!min-)height: 25px;/)
+})
+
+/* ── the settings boolean control mirrors the host switch ───────────────────
+   The control used to be the browser checkbox tinted with the accent. Next
+   to the harness's own settings page it read as a foreign control: a square
+   box whose checked state was a colour, not a position. Now it is the
+   host's switch - a capsule track with a circular thumb whose states are
+   the host aliases - and it stays a checkbox, so the keyboard and the
+   screen-reader behaviour stay the platform's. */
+
+/** The rule of the switch with one state suffix ('' / ':checked' / '::before'). */
+const switchRule = (suffix) => {
+  const pattern = suffix.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+  const match = new RegExp(`\\.iwb-settings-control input\\[type="checkbox"\\]${pattern}[^{]*\\{([^}]*)\\}`).exec(styles)
+  assert.ok(match !== null, `the switch declares a ${suffix || 'base'} rule`)
+  return match[1]
+}
+
+test('the settings switch takes its states from the host aliases', () => {
+  // Off is the host's hairline track, on is the brand track - the same two
+  // colours the General settings page of the harness paints, so the control
+  // follows the light/dark theme instead of a fixed accent.
+  const base = switchRule('')
+  assert.match(base, /background: var\(--dsw-alias-border-l3,/, 'the off track is the host hairline track')
+  assert.match(switchRule(':checked'), /background: var\(--dsw-alias-brand-primary,/, 'the on track is the host brand colour')
+  assert.match(switchRule('::before'), /background: var\(--dsw-alias-label-primary-foreground,/, 'the on thumb is the host on-brand label')
+  assert.match(switchRule(':not(:checked)::before'), /background: var\(--dsw-alias-switch-thumb,/, 'the off thumb is the host switch thumb')
+})
+
+test('the settings switch mirrors the geometry of the host switch', () => {
+  // The host switch is a 36x20 capsule with a 16px thumb that travels 16px.
+  // A different geometry reads as a different control even when the colours
+  // match, so the numbers are pinned as well.
+  const base = switchRule('')
+  for (const declaration of ['width: 36px', 'height: 20px', 'padding: 2px', 'border-radius: 999px']) {
+    assert.ok(base.includes(declaration), `the track declares ${declaration}`)
+  }
+  const thumb = switchRule('::before')
+  for (const declaration of ['width: 16px', 'height: 16px', 'border-radius: 50%']) {
+    assert.ok(thumb.includes(declaration), `the thumb declares ${declaration}`)
+  }
+  assert.match(styles, /\.iwb-settings-control input\[type="checkbox"\]:checked::before \{ transform: translateX\(16px\); \}/, 'the thumb travels to the far end of the track')
+})
+
+test('the settings switch opts out of the host superellipse', () => {
+  // The harness paints every element along superellipse(1.5). On a capsule
+  // track that squares off the ends, and on a circular thumb it deforms the
+  // circle into a squircle - which is why the switch must pair
+  // corner-shape: round with its uncapped radii, the way the host's own
+  // switch does.
+  assert.match(switchRule(''), /corner-shape: round;/, 'the track stays a capsule')
+  assert.match(switchRule('::before'), /corner-shape: round;/, 'the thumb stays a circle')
+  // Keyboard focus paints the host's ring, not the old accent outline.
+  const focus = switchRule(':focus-visible')
+  assert.match(focus, /outline: var\(--dsw-focus-ring-width, 2px\) solid/, 'the focus ring uses the host width')
+  assert.match(focus, /var\(--dsw-focus-ring-color, var\(--dsw-alias-state-business-primary,/, 'the focus ring uses the host colour')
+})
+
+test('every fully round surface pairs corner-shape: round', () => {
+  // The harness applies superellipse(1.5) through a universal selector and
+  // its stylesheet contract asks the sheet that declares an uncapped radius
+  // (a pill of 999px / --iwb-radius-pill, or a 50% circle) to pair
+  // corner-shape: round with it. This scan stays true when new round
+  // surfaces appear: an unpaired one fails here instead of shipping squared.
+  // Comments go first: a rule's doc comment belongs to the rule, not to its
+  // selector.
+  const css = styles.replace(/\/\*[\s\S]*?\*\//g, '')
+  const rules = []
+  for (const match of css.matchAll(/([^{}]+)\{([^{}]*)\}/g)) {
+    // The last segment after a '{' is the selector of the innermost rule,
+    // which keeps the scan correct inside @media and @supports blocks.
+    const selector = match[1].split('{').pop().trim()
+    rules.push({ selector, body: match[2] })
+  }
+  const uncapped = rules.filter(({ body }) =>
+    /border-radius:\s*(?:999px|50%|var\(--iwb-radius-pill\))/.test(body))
+  assert.ok(uncapped.length >= 10, `the scan finds the fully round surfaces (found ${uncapped.length})`)
+  const round = new Set()
+  for (const { selector, body } of rules) {
+    if (!/corner-shape:\s*round/.test(body)) continue
+    for (const part of selector.split(',')) round.add(part.trim())
+  }
+  for (const { selector, body } of uncapped) {
+    if (/corner-shape:\s*round/.test(body)) continue
+    assert.ok(round.has(selector), `${selector} declares an uncapped radius without corner-shape: round - the host superellipse squares it off`)
+  }
 })
