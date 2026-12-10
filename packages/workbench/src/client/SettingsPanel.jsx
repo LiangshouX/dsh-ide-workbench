@@ -735,6 +735,10 @@ export const SettingsForm = React.memo(function SettingsForm({
     ref: rootRef,
     onKeyDown: onRootKeyDown,
   },
+    // The page title of the native settings.section page: the General section
+    // of the harness settings opens with its own 18px title, so this page
+    // opens the same way.
+    React.createElement('div', { className: 'iwb-settings-page-title' }, t('settings.nav')),
     // ── the header: the filter, the categories and the reset ─────────────
     React.createElement('div', { className: 'iwb-settings-header' },
       React.createElement('div', { className: 'iwb-settings-header-row' },

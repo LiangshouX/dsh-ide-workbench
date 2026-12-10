@@ -23,6 +23,7 @@ const root = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 const styles = await readFile(join(root, 'src/client/styles.js'), 'utf8')
 const editor = await readFile(join(root, 'src/client/CodeEditor.jsx'), 'utf8')
 const ui = await readFile(join(root, 'src/client/ui.jsx'), 'utf8')
+const settingsPanel = await readFile(join(root, 'src/client/SettingsPanel.jsx'), 'utf8')
 
 /** The colours the smart-code widgets must not hard-code any more. */
 const FORBIDDEN_IN_STYLES = [
@@ -443,16 +444,35 @@ test('the blocking confirmation sits above the dialog it answers', () => {
   assert.match(ui, /'iwb-modal-backdrop iwb-editor-scoped-backdrop'/)
 })
 
-test('the panel of the settings keeps its height when the category changes', () => {
-  // The categories hold a different number of rows. A panel that follows its
-  // content makes the whole window jump every time another category is
-  // picked - so the panel has a HEIGHT and the rows scroll inside it.
-  assert.match(styles, /\.iwb-settings-panel \{[^}]*height: var\(--iwb-settings-panel-height\);/)
-  assert.match(styles, /\.iwb-settings-panel \{[^}]*overflow-y: auto;/)
+test('the panel of the settings keeps its height in the workbench', () => {
+  // The workbench modal owns a fixed height: the categories hold a different
+  // number of rows, and a panel that follows its content makes the window
+  // jump every time another category is picked. The rows scroll inside the
+  // panel instead. The page inside the harness settings flows with that
+  // window - the host owns the scroll there.
+  assert.match(styles, /\.iwb-root \.iwb-settings-panel \{[^}]*height: var\(--iwb-settings-panel-height\);/)
+  assert.match(styles, /\.iwb-root \.iwb-settings-panel \{[^}]*overflow-y: auto;/)
+  assert.match(styles, /\.iwb-settings-panel \{[^}]*height: auto;/)
   assert.match(styles, /--iwb-settings-panel-height: min\(50vh, 520px\);/)
   // The height is a height, not a minimum: a minimum would still let the
   // window grow with the longest category.
   assert.doesNotMatch(styles, /\.iwb-settings-panel \{[^}]*min-height:/)
+})
+
+test('the settings read as a page of the harness settings window', () => {
+  // The harness settings window already owns the navigation, the sections
+  // and the scroll. The page the plugin contributes there drops its own
+  // filter, categories, reset and save footer, and opens with the same 18px
+  // title the General section opens with - it is a page of that window, not
+  // a second application inside it. The workbench's own modal keeps all of
+  // its tools.
+  const panel = settingsPanel
+  assert.match(panel, /iwb-settings-page-title/, 'the page opens with its own title')
+  assert.match(styles, /\.iwb-settings-page-title \{[^}]*font-size: 18px;/, 'the title matches the General section')
+  assert.match(styles, /\.iwb-settings-header \{ display: none; \}/, 'the filter and the categories stay in the workbench')
+  assert.match(styles, /\.iwb-root \.iwb-settings-header \{ display: flex; \}/, 'the workbench modal keeps its header')
+  assert.match(styles, /\.iwb-settings-footer \{ display: none; \}/, 'the save footer stays in the workbench')
+  assert.match(styles, /\.iwb-root \.iwb-settings-footer \{ display: flex; \}/, 'the workbench modal keeps its footer')
 })
 
 test('the category bar scrolls instead of piling the chips up', () => {

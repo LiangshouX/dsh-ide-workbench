@@ -79986,6 +79986,10 @@ var SettingsForm = import_react17.default.memo(function SettingsForm2({
       ref: rootRef,
       onKeyDown: onRootKeyDown
     },
+    // The page title of the native settings.section page: the General section
+    // of the harness settings opens with its own 18px title, so this page
+    // opens the same way.
+    import_react17.default.createElement("div", { className: "iwb-settings-page-title" }, t3("settings.nav")),
     // ── the header: the filter, the categories and the reset ─────────────
     import_react17.default.createElement(
       "div",
@@ -82679,12 +82683,14 @@ var CSS2 = `@font-face{font-family:'Inter';font-style:normal;font-weight:100 900
 /* The panel has a HEIGHT, not a minimum: the categories hold a different
    number of rows, and a panel that follows its content makes the whole
    window jump every time another category is picked. The rows scroll
-   inside the panel instead. */
+   inside the panel instead. That is the workbench's own modal - the page
+   inside the harness settings flows with that window instead, whose own
+   scroll owns the page. */
 .iwb-settings-panel {
-  height: var(--iwb-settings-panel-height);
-  overflow-y: auto; overscroll-behavior: contain;
+  height: auto; overflow-y: visible; overscroll-behavior: contain;
   padding-bottom: var(--iwb-space-4); scroll-margin-top: var(--iwb-settings-header-height);
 }
+.iwb-root .iwb-settings-panel { height: var(--iwb-settings-panel-height); overflow-y: auto; }
 .iwb-settings-panel:focus-visible { outline: 2px solid var(--iwb-accent); outline-offset: 2px; }
 
 /* The honest states of a row. The colour is the only thing that changes, and
@@ -83271,6 +83277,22 @@ var CSS2 = `@font-face{font-family:'Inter';font-style:normal;font-weight:100 900
 .iwb-project-repo-badge,
 .iwb-project-current-badge,
 .iwb-branch-chip { corner-shape: round; }
+
+/* \u2500\u2500 the section inside the harness settings \u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500
+   The settings render twice: the workbench modal keeps its filter, its
+   categories, its reset and its save footer; the page inside the harness
+   settings drops all four and reads like the General section of the same
+   window. The host owns the navigation and the scroll there, the rows save
+   as they change, and the page opens with the same 18px title the General
+   section opens with. */
+.iwb-settings-page-title {
+  margin: 0; color: var(--iwb-fg); font-size: 18px; line-height: 28px;
+  font-weight: 500;
+}
+.iwb-settings-header { display: none; }
+.iwb-root .iwb-settings-header { display: flex; }
+.iwb-settings-footer { display: none; }
+.iwb-root .iwb-settings-footer { display: flex; }
 `;
 
 // src/client/changes-review.js

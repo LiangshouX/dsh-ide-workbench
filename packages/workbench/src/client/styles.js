@@ -1543,12 +1543,14 @@ export const CSS = `/*__DSH_FONT_CSS__*/
 /* The panel has a HEIGHT, not a minimum: the categories hold a different
    number of rows, and a panel that follows its content makes the whole
    window jump every time another category is picked. The rows scroll
-   inside the panel instead. */
+   inside the panel instead. That is the workbench's own modal - the page
+   inside the harness settings flows with that window instead, whose own
+   scroll owns the page. */
 .iwb-settings-panel {
-  height: var(--iwb-settings-panel-height);
-  overflow-y: auto; overscroll-behavior: contain;
+  height: auto; overflow-y: visible; overscroll-behavior: contain;
   padding-bottom: var(--iwb-space-4); scroll-margin-top: var(--iwb-settings-header-height);
 }
+.iwb-root .iwb-settings-panel { height: var(--iwb-settings-panel-height); overflow-y: auto; }
 .iwb-settings-panel:focus-visible { outline: 2px solid var(--iwb-accent); outline-offset: 2px; }
 
 /* The honest states of a row. The colour is the only thing that changes, and
@@ -2135,4 +2137,20 @@ export const CSS = `/*__DSH_FONT_CSS__*/
 .iwb-project-repo-badge,
 .iwb-project-current-badge,
 .iwb-branch-chip { corner-shape: round; }
+
+/* ── the section inside the harness settings ────────────────────────────────
+   The settings render twice: the workbench modal keeps its filter, its
+   categories, its reset and its save footer; the page inside the harness
+   settings drops all four and reads like the General section of the same
+   window. The host owns the navigation and the scroll there, the rows save
+   as they change, and the page opens with the same 18px title the General
+   section opens with. */
+.iwb-settings-page-title {
+  margin: 0; color: var(--iwb-fg); font-size: 18px; line-height: 28px;
+  font-weight: 500;
+}
+.iwb-settings-header { display: none; }
+.iwb-root .iwb-settings-header { display: flex; }
+.iwb-settings-footer { display: none; }
+.iwb-root .iwb-settings-footer { display: flex; }
 `
