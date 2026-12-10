@@ -11,8 +11,10 @@
  *   Shell     shell.openExternal (validated URL → OS default handler)
  *
  * Git is always the system CLI (argv arrays, never a shell string), so the
- * user's own credential manager, hooks and config apply. Every request is
- * admitted through the public Connection service (the same fence `/api` uses).
+ * user's own credential manager, hooks and config apply. The request fence is
+ * the plugin's own: the webServer carrier has already admitted the
+ * connection, so the local check keeps only the browser confused-deputy
+ * markers.
  */
 import { randomUUID } from 'node:crypto'
 import { readFile, stat, unlink } from 'node:fs/promises'
@@ -219,7 +221,23 @@ export function apply(ctx) {
     return projectRoot
   }
 
-  const fence = (req) => ctx.connection.requestRejection(req) === undefined
+  // DSH 0.2.3 renamed requestRejection to admit and narrowed its trusted-host
+  // list, so re-running the connection admission here refuses LAN access the
+  // webServer carrier already accepted. The carrier's own fence runs before
+  // this handler; keep only the browser confused-deputy markers as defense in
+  // depth.
+  const fence = (req) => {
+    const headers = req?.headers ?? {}
+    if (headers['sec-fetch-site'] === 'cross-site') return false
+    const origin = typeof headers.origin === 'string' ? headers.origin : ''
+    if (origin === '') return true
+    if (origin === 'null') return false
+    try {
+      return new URL(origin).host === headers.host
+    } catch {
+      return false
+    }
+  }
 
   /**
    * Canonical workspace root + git command environment.

@@ -41,9 +41,9 @@ function fakeContext() {
       return () => {}
     },
     subprocess: { spawn() { throw new Error('the PDF test must not start a process') } },
-    // The fence of the host: a request the host refuses is one the plugin
-    // refuses too.
-    connection: { requestRejection: (req) => (req?.headers?.['x-rejected'] !== undefined ? 'rejected' : undefined) },
+    // The fence of the plugin is its own (the webServer carrier has already
+    // admitted the connection); a cross-site request is the confused-deputy
+    // marker it refuses on.
     workspaceRegistry: { list: () => [], create: async () => ({ id: 'x', path: 'C:\\', title: 'x' }) },
     webServer: {
       register(spec) { routes.push(spec); return () => {} },
@@ -81,7 +81,7 @@ function rawRequest(root, path, options = {}) {
   return {
     method: options.method ?? 'GET',
     url: `/ide-workbench/raw?${query.toString()}`,
-    headers: options.rejected === true ? { 'x-rejected': '1' } : {},
+    headers: options.rejected === true ? { 'sec-fetch-site': 'cross-site' } : {},
   }
 }
 
@@ -234,7 +234,7 @@ test('the binary route passes the fence and answers GET only', async (t) => {
 
   const rejected = fakeResponse()
   await raw.handler(rawRequest(dir, 'report.pdf', { rejected: true }), rejected)
-  assert.equal(rejected.status, 403, 'a request the host refuses is refused here too')
+  assert.equal(rejected.status, 403, 'a cross-site request is refused at the fence')
 
   const posted = fakeResponse()
   await raw.handler(rawRequest(dir, 'report.pdf', { method: 'POST' }), posted)
