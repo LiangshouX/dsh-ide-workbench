@@ -535,3 +535,33 @@ test('the settings switch opts out of the host superellipse', () => {
   assert.match(focus, /outline: var\(--dsw-focus-ring-width, 2px\) solid/, 'the focus ring uses the host width')
   assert.match(focus, /var\(--dsw-focus-ring-color, var\(--dsw-alias-state-business-primary,/, 'the focus ring uses the host colour')
 })
+
+test('every fully round surface pairs corner-shape: round', () => {
+  // The harness applies superellipse(1.5) through a universal selector and
+  // its stylesheet contract asks the sheet that declares an uncapped radius
+  // (a pill of 999px / --iwb-radius-pill, or a 50% circle) to pair
+  // corner-shape: round with it. This scan stays true when new round
+  // surfaces appear: an unpaired one fails here instead of shipping squared.
+  // Comments go first: a rule's doc comment belongs to the rule, not to its
+  // selector.
+  const css = styles.replace(/\/\*[\s\S]*?\*\//g, '')
+  const rules = []
+  for (const match of css.matchAll(/([^{}]+)\{([^{}]*)\}/g)) {
+    // The last segment after a '{' is the selector of the innermost rule,
+    // which keeps the scan correct inside @media and @supports blocks.
+    const selector = match[1].split('{').pop().trim()
+    rules.push({ selector, body: match[2] })
+  }
+  const uncapped = rules.filter(({ body }) =>
+    /border-radius:\s*(?:999px|50%|var\(--iwb-radius-pill\))/.test(body))
+  assert.ok(uncapped.length >= 10, `the scan finds the fully round surfaces (found ${uncapped.length})`)
+  const round = new Set()
+  for (const { selector, body } of rules) {
+    if (!/corner-shape:\s*round/.test(body)) continue
+    for (const part of selector.split(',')) round.add(part.trim())
+  }
+  for (const { selector, body } of uncapped) {
+    if (/corner-shape:\s*round/.test(body)) continue
+    assert.ok(round.has(selector), `${selector} declares an uncapped radius without corner-shape: round - the host superellipse squares it off`)
+  }
+})

@@ -2111,4 +2111,28 @@ export const CSS = `/*__DSH_FONT_CSS__*/
   .iwb-html-actions { box-shadow: var(--iwb-glass-edge), var(--iwb-glass-shadow); }
 }
 
+
+/* ── fully round surfaces opt out of the host superellipse ──────────────────
+   The harness paints every element and pseudo-element along
+   superellipse(1.5) through a universal selector, and its stylesheet
+   contract asks every sheet that declares an effectively uncapped radius -
+   a pill (999px / --iwb-radius-pill) or a circle (50%) - to pair
+   "corner-shape: round" with it: a superellipse deforms a circle into a
+   squircle and squares off the ends of a capsule, which is exactly what
+   made the badges, the dots and the chips read slightly squared next to
+   the host's own. The settings switch pairs its own above. */
+.iwb-badge,
+.iwb-tab .iwb-tab-dot,
+.iwb-tab .iwb-tab-dirty,
+.iwb-pdf-spinner,
+.iwb-bottom-tabs .iwb-dock-repo-dot,
+.iwb-status-dot,
+.iwb-group-header .iwb-count,
+.iwb-path-chip,
+.iwb-path-chip-clear,
+.iwb-compare-chip,
+.iwb-term-tab .iwb-term-dot,
+.iwb-project-repo-badge,
+.iwb-project-current-badge,
+.iwb-branch-chip { corner-shape: round; }
 `
