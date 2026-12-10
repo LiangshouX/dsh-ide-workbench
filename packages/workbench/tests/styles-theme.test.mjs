@@ -479,3 +479,59 @@ test('a branch name never falls out of its row', () => {
   assert.match(styles, /\.iwb-branch-row \{[^}]*min-height: 25px;/)
   assert.doesNotMatch(styles, /\.iwb-branch-row \{[^}]*(?<!min-)height: 25px;/)
 })
+
+/* ── the settings boolean control mirrors the host switch ───────────────────
+   The control used to be the browser checkbox tinted with the accent. Next
+   to the harness's own settings page it read as a foreign control: a square
+   box whose checked state was a colour, not a position. Now it is the
+   host's switch - a capsule track with a circular thumb whose states are
+   the host aliases - and it stays a checkbox, so the keyboard and the
+   screen-reader behaviour stay the platform's. */
+
+/** The rule of the switch with one state suffix ('' / ':checked' / '::before'). */
+const switchRule = (suffix) => {
+  const pattern = suffix.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+  const match = new RegExp(`\\.iwb-settings-control input\\[type="checkbox"\\]${pattern}[^{]*\\{([^}]*)\\}`).exec(styles)
+  assert.ok(match !== null, `the switch declares a ${suffix || 'base'} rule`)
+  return match[1]
+}
+
+test('the settings switch takes its states from the host aliases', () => {
+  // Off is the host's hairline track, on is the brand track - the same two
+  // colours the General settings page of the harness paints, so the control
+  // follows the light/dark theme instead of a fixed accent.
+  const base = switchRule('')
+  assert.match(base, /background: var\(--dsw-alias-border-l3,/, 'the off track is the host hairline track')
+  assert.match(switchRule(':checked'), /background: var\(--dsw-alias-brand-primary,/, 'the on track is the host brand colour')
+  assert.match(switchRule('::before'), /background: var\(--dsw-alias-label-primary-foreground,/, 'the on thumb is the host on-brand label')
+  assert.match(switchRule(':not(:checked)::before'), /background: var\(--dsw-alias-switch-thumb,/, 'the off thumb is the host switch thumb')
+})
+
+test('the settings switch mirrors the geometry of the host switch', () => {
+  // The host switch is a 36x20 capsule with a 16px thumb that travels 16px.
+  // A different geometry reads as a different control even when the colours
+  // match, so the numbers are pinned as well.
+  const base = switchRule('')
+  for (const declaration of ['width: 36px', 'height: 20px', 'padding: 2px', 'border-radius: 999px']) {
+    assert.ok(base.includes(declaration), `the track declares ${declaration}`)
+  }
+  const thumb = switchRule('::before')
+  for (const declaration of ['width: 16px', 'height: 16px', 'border-radius: 50%']) {
+    assert.ok(thumb.includes(declaration), `the thumb declares ${declaration}`)
+  }
+  assert.match(styles, /\.iwb-settings-control input\[type="checkbox"\]:checked::before \{ transform: translateX\(16px\); \}/, 'the thumb travels to the far end of the track')
+})
+
+test('the settings switch opts out of the host superellipse', () => {
+  // The harness paints every element along superellipse(1.5). On a capsule
+  // track that squares off the ends, and on a circular thumb it deforms the
+  // circle into a squircle - which is why the switch must pair
+  // corner-shape: round with its uncapped radii, the way the host's own
+  // switch does.
+  assert.match(switchRule(''), /corner-shape: round;/, 'the track stays a capsule')
+  assert.match(switchRule('::before'), /corner-shape: round;/, 'the thumb stays a circle')
+  // Keyboard focus paints the host's ring, not the old accent outline.
+  const focus = switchRule(':focus-visible')
+  assert.match(focus, /outline: var\(--dsw-focus-ring-width, 2px\) solid/, 'the focus ring uses the host width')
+  assert.match(focus, /var\(--dsw-focus-ring-color, var\(--dsw-alias-state-business-primary,/, 'the focus ring uses the host colour')
+})

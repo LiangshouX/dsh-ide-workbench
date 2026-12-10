@@ -82529,8 +82529,43 @@ var CSS2 = `@font-face{font-family:'Inter';font-style:normal;font-weight:100 900
 .iwb-settings-control input[type="number"], .iwb-settings-field-control input[type="number"] {
   width: 96px; padding-right: 8px; text-align: right; font-variant-numeric: tabular-nums;
 }
+/* The boolean control mirrors the host's own switch instead of the browser
+   checkbox: a 36x20 capsule track with a 16px circular thumb that travels
+   16px, so a boolean row reads the same way the General settings page of the
+   harness reads. The states are the host aliases themselves - off is the
+   hairline track with the host's thumb colour, on is the brand track with
+   the on-brand label colour - so the control follows the light/dark theme
+   instead of an accent-tinted checkbox. The element stays a checkbox, so
+   the keyboard and the screen-reader behaviour stay the platform's.
+
+   Track and thumb declare "corner-shape: round": the host paints every
+   element along a superellipse, and a superellipse squares off a capsule
+   and deforms a circle into a squircle - the host's own switch opts out
+   the same way (its focus ring follows the host's width and colour). */
 .iwb-settings-control input[type="checkbox"] {
-  width: 16px; height: 16px; margin: 0; accent-color: var(--iwb-accent); cursor: pointer;
+  appearance: none; -webkit-appearance: none; box-sizing: border-box;
+  width: 36px; height: 20px; margin: 0; padding: 2px; flex: 0 0 auto;
+  border: 0; border-radius: 999px; corner-shape: round;
+  background: var(--dsw-alias-border-l3, var(--iwb-border-strong));
+  position: relative; cursor: pointer;
+  transition: background var(--iwb-dur-fast) ease;
+}
+.iwb-settings-control input[type="checkbox"]:checked {
+  background: var(--dsw-alias-brand-primary, var(--iwb-accent));
+}
+.iwb-settings-control input[type="checkbox"]::before {
+  content: ""; position: absolute; top: 2px; left: 2px; width: 16px; height: 16px;
+  border-radius: 50%; corner-shape: round;
+  background: var(--dsw-alias-label-primary-foreground, var(--iwb-bg));
+  transition: transform var(--iwb-dur-fast) ease;
+}
+.iwb-settings-control input[type="checkbox"]:not(:checked)::before {
+  background: var(--dsw-alias-switch-thumb, var(--iwb-bg));
+}
+.iwb-settings-control input[type="checkbox"]:checked::before { transform: translateX(16px); }
+.iwb-settings-control input[type="checkbox"]:focus-visible {
+  outline: var(--dsw-focus-ring-width, 2px) solid var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary, var(--iwb-accent)));
+  outline-offset: 2px;
 }
 .iwb-settings-value { color: var(--iwb-muted); font-size: 13px; }
 /* A block of related fields: the numbers keep their own label above them
@@ -83211,6 +83246,7 @@ var CSS2 = `@font-face{font-family:'Inter';font-style:normal;font-weight:100 900
   .iwb-outline { box-shadow: var(--iwb-glass-edge), var(--iwb-glass-shadow); }
   .iwb-html-actions { box-shadow: var(--iwb-glass-edge), var(--iwb-glass-shadow); }
 }
+
 `;
 
 // src/client/changes-review.js
