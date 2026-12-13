@@ -17,15 +17,30 @@ import { IconCheck } from './icons.jsx'
  * The `extra` node is drawn after the items: it is the way a plugin puts its
  * own entry into the menu of the workbench (the `commandItem` slot of the
  * client contract, PRD-v6 §3.2).
+ *
+ * The submenu of an item is drawn as a SIBLING of the menu box, inside the
+ * box-less layer below. It has to be: the box is the scroll container of a
+ * long menu, and the glass of this round gives it a `backdrop-filter` - which
+ * makes the box the containing block of every fixed descendant. A fixed
+ * submenu nested inside it was therefore positioned against the menu instead
+ * of the viewport and clipped by the menu's `overflow` - the whole second
+ * level of every context menu disappeared in 0.8.0.
+ *
+ * `initialOpenIndex` is the submenu to draw open on mount. The browser opens
+ * one on hover or click; the SSR smoke test uses the prop to prove where the
+ * submenu is drawn.
  */
-export function ContextMenu({ x, y, items, onClose, depth = 0, extra = null }) {
+export function ContextMenu({ x, y, items, onClose, depth = 0, extra = null, initialOpenIndex = -1 }) {
+  // `ref` measures the menu box itself; `layer` holds the box AND the
+  // submenus it opens, so the outside-click check still sees both.
   const ref = useRef(null)
-  const [openIndex, setOpenIndex] = useState(-1)
-  const [subAnchor, setSubAnchor] = useState(null)
+  const layer = useRef(null)
+  const [openIndex, setOpenIndex] = useState(initialOpenIndex)
+  const [subAnchor, setSubAnchor] = useState(initialOpenIndex >= 0 ? { x, y } : null)
   useEffect(() => {
     if (depth !== 0) return undefined
     const onDown = (event) => {
-      if (ref.current !== null && !ref.current.contains(event.target)) onClose()
+      if (layer.current !== null && !layer.current.contains(event.target)) onClose()
     }
     const onKey = (event) => { if (event.key === 'Escape') onClose() }
     window.addEventListener('mousedown', onDown, true)
@@ -63,12 +78,8 @@ export function ContextMenu({ x, y, items, onClose, depth = 0, extra = null }) {
       setPosition({ left: nextLeft, top: nextTop })
     }
   }, [position.left, position.top, viewportWidth, viewportHeight, hasWindow])
-  return React.createElement('div', {
-    ref,
-    className: `iwb-menu ${depth === 0 ? 'iwb-menu-root' : 'iwb-menu-sub'}`,
-    style: { left: `${position.left}px`, top: `${position.top}px`, minWidth: `${width}px` },
-    onContextMenu: event => event.preventDefault(),
-  }, items.map((item, index) => {
+  const submenus = []
+  const rows = items.map((item, index) => {
     if (item === null) return React.createElement('div', { key: `sep-${index}`, className: 'iwb-menu-sep' })
     if (item.label !== undefined && item.action === undefined) {
       return React.createElement('div', { key: `label-${index}`, className: 'iwb-menu-label' }, item.label)
@@ -113,13 +124,21 @@ export function ContextMenu({ x, y, items, onClose, depth = 0, extra = null }) {
         hasSubmenu ? React.createElement(ChevronRight, { size: 10 }) : ''),
     )
     if (!hasSubmenu || !open || subAnchor === null) return row
-    return React.createElement(React.Fragment, { key: `group-${index}` },
-      row,
-      React.createElement(ContextMenu, {
-        x: subAnchor.x, y: subAnchor.y, items: item.submenu, onClose, depth: depth + 1,
-      }),
-    )
-  }), extra)
+    submenus.push(React.createElement(ContextMenu, {
+      key: `submenu-${index}`,
+      x: subAnchor.x, y: subAnchor.y, items: item.submenu, onClose, depth: depth + 1,
+    }))
+    return row
+  })
+  return React.createElement('div', { ref: layer, className: 'iwb-menu-layer' },
+    React.createElement('div', {
+      ref,
+      className: `iwb-menu ${depth === 0 ? 'iwb-menu-root' : 'iwb-menu-sub'}`,
+      style: { left: `${position.left}px`, top: `${position.top}px`, minWidth: `${width}px` },
+      onContextMenu: event => event.preventDefault(),
+    }, rows, extra),
+    submenus,
+  )
 }
 
 /**

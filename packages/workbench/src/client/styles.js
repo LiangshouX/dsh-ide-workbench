@@ -978,6 +978,15 @@ export const CSS = `/*__DSH_FONT_CSS__*/
 /* The menu floats over the workbench: it has to look like it is ABOVE the
    page, not painted on it. A soft ambient shadow and a hairline of light on
    its top edge do that - a hard border alone reads as a panel. */
+/* The box-less layer that holds one menu box and the submenus its rows open.
+   A submenu must NOT be a descendant of .iwb-menu: the box is a scroll
+   container, and the glass below gives it a backdrop-filter, which makes it
+   the containing block of every fixed descendant. A fixed submenu inside it
+   would be positioned against the menu instead of the viewport and clipped by
+   its overflow (the whole second level of every context menu disappeared that
+   way in 0.8.0). display: contents keeps both in one React layer for the
+   outside-click check, without a box that could trap them. */
+.iwb-menu-layer { display: contents; }
 .iwb-menu {
   position: fixed; z-index: 40; padding: 4px; border-radius: var(--iwb-radius-md);
   border: 1px solid var(--iwb-border-strong); background: var(--iwb-surface-overlay);

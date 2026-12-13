@@ -219,7 +219,41 @@ export function apply(ctx) {
     return projectRoot
   }
 
-  const fence = (req) => ctx.connection.requestRejection(req) === undefined
+  /**
+   * Whether the host itself admits this request.
+   *
+   * The admission API of DSH moved under the plugin: up to 0.2.2-rc.2 the
+   * Connection service answered `requestRejection(req)` with the rejection
+   * (or `undefined` when the request was admitted); from that release on it
+   * answers `admit(req)` with `{ rejection }` or the admitted Peer. A profile
+   * can run on either side of the change, so the fence speaks both.
+   *
+   * A connection that offers neither method denies: the route of the
+   * WebServer is then the only fence the deployment has, and a plugin that
+   * cannot ask must not open a surface of its own. A fence that throws is a
+   * denial too - never an unhandled rejection of the route (which the
+   * WebServer would answer with a bare HTTP 400, not with the JSON envelope
+   * the client can explain).
+   *
+   * @param {import('node:http').IncomingMessage} req the request
+   * @returns {boolean} true when the host admitted the request
+   */
+  const fence = (req) => {
+    const connection = ctx.connection
+    try {
+      // `admit` is the current name; `requestRejection` is the one a profile
+      // older than 0.2.2-rc.2 has. Prefer the current API when both exist.
+      if (typeof connection?.admit === 'function') return connection.admit(req).rejection === undefined
+      if (typeof connection?.requestRejection === 'function') return connection.requestRejection(req) === undefined
+    } catch (error) {
+      ctx.logger?.warn?.(
+        'dsh-ide-workbench: the admission of the request failed: %s',
+        error instanceof Error ? error.message : String(error),
+      )
+      return false
+    }
+    return false
+  }
 
   /**
    * Canonical workspace root + git command environment.
