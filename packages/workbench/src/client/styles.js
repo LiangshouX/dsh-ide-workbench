@@ -1408,35 +1408,44 @@ export const CSS = `/*__DSH_FONT_CSS__*/
    harness reads. The states are the host aliases themselves - off is the
    hairline track with the host's thumb colour, on is the brand track with
    the on-brand label colour - so the control follows the light/dark theme
-   instead of an accent-tinted checkbox. The element stays a checkbox, so
-   the keyboard and the screen-reader behaviour stay the platform's.
+   instead of an accent-tinted checkbox.
+
+   The thumb is a REAL span, not a pseudo-element of the input: a form
+   control is a replaced element, and Firefox does not generate
+   pseudo-elements on it - the thumb would disappear there. The host's own
+   switch uses a span for the same reason. The input stays the control (the
+   row label still names it, and it keeps the keyboard behaviour); the span
+   is pointer-transparent, so the whole 36x20 area toggles it.
 
    Track and thumb declare "corner-shape: round": the host paints every
    element along a superellipse, and a superellipse squares off a capsule
    and deforms a circle into a squircle - the host's own switch opts out
    the same way (its focus ring follows the host's width and colour). */
-.iwb-settings-control input[type="checkbox"] {
+.iwb-switch {
+  position: relative; display: inline-flex; flex: 0 0 auto;
+  width: 36px; height: 20px;
+}
+.iwb-switch input[type="checkbox"] {
   appearance: none; -webkit-appearance: none; box-sizing: border-box;
-  width: 36px; height: 20px; margin: 0; padding: 2px; flex: 0 0 auto;
+  position: absolute; inset: 0; width: 36px; height: 20px; margin: 0;
   border: 0; border-radius: 999px; corner-shape: round;
   background: var(--dsw-alias-border-l3, var(--iwb-border-strong));
-  position: relative; cursor: pointer;
-  transition: background var(--iwb-dur-fast) ease;
+  cursor: pointer; transition: background var(--iwb-dur-fast) ease;
 }
-.iwb-settings-control input[type="checkbox"]:checked {
+.iwb-switch input[type="checkbox"]:checked {
   background: var(--dsw-alias-brand-primary, var(--iwb-accent));
 }
-.iwb-settings-control input[type="checkbox"]::before {
-  content: ""; position: absolute; top: 2px; left: 2px; width: 16px; height: 16px;
-  border-radius: 50%; corner-shape: round;
-  background: var(--dsw-alias-label-primary-foreground, var(--iwb-bg));
-  transition: transform var(--iwb-dur-fast) ease;
-}
-.iwb-settings-control input[type="checkbox"]:not(:checked)::before {
+.iwb-switch-thumb {
+  position: absolute; top: 2px; left: 2px; width: 16px; height: 16px;
+  border-radius: 50%; corner-shape: round; pointer-events: none;
   background: var(--dsw-alias-switch-thumb, var(--iwb-bg));
+  transition: transform var(--iwb-dur-fast) ease, background var(--iwb-dur-fast) ease;
 }
-.iwb-settings-control input[type="checkbox"]:checked::before { transform: translateX(16px); }
-.iwb-settings-control input[type="checkbox"]:focus-visible {
+.iwb-switch input[type="checkbox"]:checked + .iwb-switch-thumb {
+  transform: translateX(16px);
+  background: var(--dsw-alias-label-primary-foreground, var(--iwb-bg));
+}
+.iwb-switch input[type="checkbox"]:focus-visible {
   outline: var(--dsw-focus-ring-width, 2px) solid var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary, var(--iwb-accent)));
   outline-offset: 2px;
 }
@@ -2150,16 +2159,23 @@ export const CSS = `/*__DSH_FONT_CSS__*/
 /* ── the section inside the harness settings ────────────────────────────────
    The settings render twice: the workbench modal keeps its filter, its
    categories, its reset and its save footer; the page inside the harness
-   settings drops all four and reads like the General section of the same
-   window. The host owns the navigation and the scroll there, the rows save
-   as they change, and the page opens with the same 18px title the General
-   section opens with. */
+   settings drops the modal-only chrome and reads like a page of the same
+   window. The host owns the scroll there, the rows save as they change, and
+   the page opens with the same 18px title the General section opens with.
+
+   The SEARCH stays on the host page on purpose: it is the only filter of
+   this page (the host settings shell has none), and the page is long. Only
+   the category chips, the reset and the save footer are modal chrome. The
+   page title is hidden inside the workbench modal, which already has one. */
 .iwb-settings-page-title {
-  margin: 0; color: var(--iwb-fg); font-size: 18px; line-height: 28px;
-  font-weight: 500;
+  margin: 0 0 var(--iwb-space-3); color: var(--iwb-fg); font-size: 18px;
+  line-height: 28px; font-weight: 500;
 }
-.iwb-settings-header { display: none; }
-.iwb-root .iwb-settings-header { display: flex; }
+.iwb-root .iwb-settings-page-title { display: none; }
+.iwb-settings-tabs, .iwb-settings-reset, .iwb-settings-reset-confirm { display: none; }
 .iwb-settings-footer { display: none; }
+.iwb-root .iwb-settings-tabs { display: flex; }
+.iwb-root .iwb-settings-reset { display: inline-flex; }
+.iwb-root .iwb-settings-reset-confirm { display: block; }
 .iwb-root .iwb-settings-footer { display: flex; }
 `

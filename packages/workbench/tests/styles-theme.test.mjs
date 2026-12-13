@@ -461,16 +461,19 @@ test('the panel of the settings keeps its height in the workbench', () => {
 
 test('the settings read as a page of the harness settings window', () => {
   // The harness settings window already owns the navigation, the sections
-  // and the scroll. The page the plugin contributes there drops its own
-  // filter, categories, reset and save footer, and opens with the same 18px
-  // title the General section opens with - it is a page of that window, not
-  // a second application inside it. The workbench's own modal keeps all of
-  // its tools.
+  // and the scroll. The page the plugin contributes there drops the
+  // modal-only chrome - category chips, reset, save footer - and opens with
+  // the same 18px title the General section opens with. It KEEPS its search:
+  // the host settings shell has no global search, and this page is long. The
+  // workbench's own modal keeps all of its tools.
   const panel = settingsPanel
-  assert.match(panel, /iwb-settings-page-title/, 'the page opens with its own title')
+  assert.match(panel, /'h2', \{ className: 'iwb-settings-page-title' \}/, 'the page opens with a real heading')
   assert.match(styles, /\.iwb-settings-page-title \{[^}]*font-size: 18px;/, 'the title matches the General section')
-  assert.match(styles, /\.iwb-settings-header \{ display: none; \}/, 'the filter and the categories stay in the workbench')
-  assert.match(styles, /\.iwb-root \.iwb-settings-header \{ display: flex; \}/, 'the workbench modal keeps its header')
+  assert.match(styles, /\.iwb-root \.iwb-settings-page-title \{ display: none; \}/, 'the workbench modal already has its own title')
+  assert.doesNotMatch(styles, /\.iwb-settings-header \{ display: none; \}/, 'the host page keeps its search row')
+  assert.match(styles, /\.iwb-settings-tabs, \.iwb-settings-reset, \.iwb-settings-reset-confirm \{ display: none; \}/, 'only the modal-only chrome leaves the host page')
+  assert.match(styles, /\.iwb-root \.iwb-settings-tabs \{ display: flex; \}/, 'the workbench modal keeps the categories')
+  assert.match(styles, /\.iwb-root \.iwb-settings-reset \{ display: inline-flex; \}/, 'the workbench modal keeps the reset')
   assert.match(styles, /\.iwb-settings-footer \{ display: none; \}/, 'the save footer stays in the workbench')
   assert.match(styles, /\.iwb-root \.iwb-settings-footer \{ display: flex; \}/, 'the workbench modal keeps its footer')
 })
@@ -508,11 +511,15 @@ test('a branch name never falls out of its row', () => {
    the host aliases - and it stays a checkbox, so the keyboard and the
    screen-reader behaviour stay the platform's. */
 
-/** The rule of the switch with one state suffix ('' / ':checked' / '::before'). */
-const switchRule = (suffix) => {
-  const pattern = suffix.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
-  const match = new RegExp(`\\.iwb-settings-control input\\[type="checkbox"\\]${pattern}[^{]*\\{([^}]*)\\}`).exec(styles)
-  assert.ok(match !== null, `the switch declares a ${suffix || 'base'} rule`)
+/**
+ * The body of one exact CSS rule.
+ * @param {string} selector the selector, verbatim
+ * @returns {string} the declarations
+ */
+const ruleOf = (selector) => {
+  const pattern = selector.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+  const match = new RegExp(`${pattern}\\s*\\{([^}]*)\\}`).exec(styles)
+  assert.ok(match !== null, `the stylesheet declares ${selector}`)
   return match[1]
 }
 
@@ -520,26 +527,34 @@ test('the settings switch takes its states from the host aliases', () => {
   // Off is the host's hairline track, on is the brand track - the same two
   // colours the General settings page of the harness paints, so the control
   // follows the light/dark theme instead of a fixed accent.
-  const base = switchRule('')
+  const base = ruleOf('.iwb-switch input[type="checkbox"]')
   assert.match(base, /background: var\(--dsw-alias-border-l3,/, 'the off track is the host hairline track')
-  assert.match(switchRule(':checked'), /background: var\(--dsw-alias-brand-primary,/, 'the on track is the host brand colour')
-  assert.match(switchRule('::before'), /background: var\(--dsw-alias-label-primary-foreground,/, 'the on thumb is the host on-brand label')
-  assert.match(switchRule(':not(:checked)::before'), /background: var\(--dsw-alias-switch-thumb,/, 'the off thumb is the host switch thumb')
+  assert.match(ruleOf('.iwb-switch input[type="checkbox"]:checked'), /background: var\(--dsw-alias-brand-primary,/, 'the on track is the host brand colour')
+  assert.match(ruleOf('.iwb-switch-thumb'), /background: var\(--dsw-alias-switch-thumb,/, 'the off thumb is the host switch thumb')
+  assert.match(
+    ruleOf('.iwb-switch input[type="checkbox"]:checked + .iwb-switch-thumb'),
+    /background: var\(--dsw-alias-label-primary-foreground,/,
+    'the on thumb is the host on-brand label',
+  )
 })
 
 test('the settings switch mirrors the geometry of the host switch', () => {
   // The host switch is a 36x20 capsule with a 16px thumb that travels 16px.
   // A different geometry reads as a different control even when the colours
   // match, so the numbers are pinned as well.
-  const base = switchRule('')
-  for (const declaration of ['width: 36px', 'height: 20px', 'padding: 2px', 'border-radius: 999px']) {
+  const base = ruleOf('.iwb-switch input[type="checkbox"]')
+  for (const declaration of ['width: 36px', 'height: 20px', 'border-radius: 999px']) {
     assert.ok(base.includes(declaration), `the track declares ${declaration}`)
   }
-  const thumb = switchRule('::before')
-  for (const declaration of ['width: 16px', 'height: 16px', 'border-radius: 50%']) {
+  const thumb = ruleOf('.iwb-switch-thumb')
+  for (const declaration of ['width: 16px', 'height: 16px', 'top: 2px', 'left: 2px', 'border-radius: 50%']) {
     assert.ok(thumb.includes(declaration), `the thumb declares ${declaration}`)
   }
-  assert.match(styles, /\.iwb-settings-control input\[type="checkbox"\]:checked::before \{ transform: translateX\(16px\); \}/, 'the thumb travels to the far end of the track')
+  assert.match(
+    ruleOf('.iwb-switch input[type="checkbox"]:checked + .iwb-switch-thumb'),
+    /transform: translateX\(16px\);/,
+    'the thumb travels to the far end of the track',
+  )
 })
 
 test('the settings switch opts out of the host superellipse', () => {
@@ -548,12 +563,22 @@ test('the settings switch opts out of the host superellipse', () => {
   // circle into a squircle - which is why the switch must pair
   // corner-shape: round with its uncapped radii, the way the host's own
   // switch does.
-  assert.match(switchRule(''), /corner-shape: round;/, 'the track stays a capsule')
-  assert.match(switchRule('::before'), /corner-shape: round;/, 'the thumb stays a circle')
+  assert.match(ruleOf('.iwb-switch input[type="checkbox"]'), /corner-shape: round;/, 'the track stays a capsule')
+  assert.match(ruleOf('.iwb-switch-thumb'), /corner-shape: round;/, 'the thumb stays a circle')
   // Keyboard focus paints the host's ring, not the old accent outline.
-  const focus = switchRule(':focus-visible')
+  const focus = ruleOf('.iwb-switch input[type="checkbox"]:focus-visible')
   assert.match(focus, /outline: var\(--dsw-focus-ring-width, 2px\) solid/, 'the focus ring uses the host width')
   assert.match(focus, /var\(--dsw-focus-ring-color, var\(--dsw-alias-state-business-primary,/, 'the focus ring uses the host colour')
+})
+
+test('the settings switch thumb is a real element, not an input pseudo-element', () => {
+  // A form control is a replaced element, and Firefox does not generate
+  // ::before/::after on it: a pseudo-element thumb disappears there. The
+  // control is a wrapper span with a real thumb span; the input stays the
+  // control and the thumb is pointer-transparent.
+  assert.match(settingsPanel, /className: 'iwb-switch'/)
+  assert.match(settingsPanel, /className: 'iwb-switch-thumb'/)
+  assert.doesNotMatch(styles, /input\[type="checkbox"\]::before/)
 })
 
 test('every fully round surface pairs corner-shape: round', () => {

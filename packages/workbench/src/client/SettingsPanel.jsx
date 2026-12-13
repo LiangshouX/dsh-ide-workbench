@@ -573,11 +573,19 @@ export const SettingsForm = React.memo(function SettingsForm({
       case 'checkbox':
         return {
           labelable,
-          element: React.createElement('input', {
-            type: 'checkbox', id, checked: value === true,
-            'aria-describedby': described,
-            onChange: event => change(descriptor.key, event.target.checked),
-          }),
+          // The thumb is a REAL element, not a `::before` of the input: a
+          // form control is a replaced element, and Firefox does not generate
+          // pseudo-elements on it - the thumb would disappear there. The
+          // input stays the control (the row label names it); the span is the
+          // visual, and the pointer passes through it to the input.
+          element: React.createElement('span', { className: 'iwb-switch' },
+            React.createElement('input', {
+              type: 'checkbox', id, checked: value === true,
+              'aria-describedby': described,
+              onChange: event => change(descriptor.key, event.target.checked),
+            }),
+            React.createElement('span', { className: 'iwb-switch-thumb', 'aria-hidden': true }),
+          ),
         }
       case 'text':
         return {
@@ -737,8 +745,9 @@ export const SettingsForm = React.memo(function SettingsForm({
   },
     // The page title of the native settings.section page: the General section
     // of the harness settings opens with its own 18px title, so this page
-    // opens the same way.
-    React.createElement('div', { className: 'iwb-settings-page-title' }, t('settings.nav')),
+    // opens the same way. It is a heading (the host page has no other one),
+    // and the workbench modal hides it: that dialog already has its own title.
+    React.createElement('h2', { className: 'iwb-settings-page-title' }, t('settings.nav')),
     // ── the header: the filter, the categories and the reset ─────────────
     React.createElement('div', { className: 'iwb-settings-header' },
       React.createElement('div', { className: 'iwb-settings-header-row' },
