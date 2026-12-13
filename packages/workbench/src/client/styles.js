@@ -1402,8 +1402,52 @@ export const CSS = `/*__DSH_FONT_CSS__*/
 .iwb-settings-control input[type="number"], .iwb-settings-field-control input[type="number"] {
   width: 96px; padding-right: 8px; text-align: right; font-variant-numeric: tabular-nums;
 }
-.iwb-settings-control input[type="checkbox"] {
-  width: 16px; height: 16px; margin: 0; accent-color: var(--iwb-accent); cursor: pointer;
+/* The boolean control mirrors the host's own switch instead of the browser
+   checkbox: a 36x20 capsule track with a 16px circular thumb that travels
+   16px, so a boolean row reads the same way the General settings page of the
+   harness reads. The states are the host aliases themselves - off is the
+   hairline track with the host's thumb colour, on is the brand track with
+   the on-brand label colour - so the control follows the light/dark theme
+   instead of an accent-tinted checkbox.
+
+   The thumb is a REAL span, not a pseudo-element of the input: a form
+   control is a replaced element, and Firefox does not generate
+   pseudo-elements on it - the thumb would disappear there. The host's own
+   switch uses a span for the same reason. The input stays the control (the
+   row label still names it, and it keeps the keyboard behaviour); the span
+   is pointer-transparent, so the whole 36x20 area toggles it.
+
+   Track and thumb declare "corner-shape: round": the host paints every
+   element along a superellipse, and a superellipse squares off a capsule
+   and deforms a circle into a squircle - the host's own switch opts out
+   the same way (its focus ring follows the host's width and colour). */
+.iwb-switch {
+  position: relative; display: inline-flex; flex: 0 0 auto;
+  width: 36px; height: 20px;
+}
+.iwb-switch input[type="checkbox"] {
+  appearance: none; -webkit-appearance: none; box-sizing: border-box;
+  position: absolute; inset: 0; width: 36px; height: 20px; margin: 0;
+  border: 0; border-radius: 999px; corner-shape: round;
+  background: var(--dsw-alias-border-l3, var(--iwb-border-strong));
+  cursor: pointer; transition: background var(--iwb-dur-fast) ease;
+}
+.iwb-switch input[type="checkbox"]:checked {
+  background: var(--dsw-alias-brand-primary, var(--iwb-accent));
+}
+.iwb-switch-thumb {
+  position: absolute; top: 2px; left: 2px; width: 16px; height: 16px;
+  border-radius: 50%; corner-shape: round; pointer-events: none;
+  background: var(--dsw-alias-switch-thumb, var(--iwb-bg));
+  transition: transform var(--iwb-dur-fast) ease, background var(--iwb-dur-fast) ease;
+}
+.iwb-switch input[type="checkbox"]:checked + .iwb-switch-thumb {
+  transform: translateX(16px);
+  background: var(--dsw-alias-label-primary-foreground, var(--iwb-bg));
+}
+.iwb-switch input[type="checkbox"]:focus-visible {
+  outline: var(--dsw-focus-ring-width, 2px) solid var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary, var(--iwb-accent)));
+  outline-offset: 2px;
 }
 .iwb-settings-value { color: var(--iwb-muted); font-size: 13px; }
 /* A block of related fields: the numbers keep their own label above them
@@ -1517,12 +1561,14 @@ export const CSS = `/*__DSH_FONT_CSS__*/
 /* The panel has a HEIGHT, not a minimum: the categories hold a different
    number of rows, and a panel that follows its content makes the whole
    window jump every time another category is picked. The rows scroll
-   inside the panel instead. */
+   inside the panel instead. That is the workbench's own modal - the page
+   inside the harness settings flows with that window instead, whose own
+   scroll owns the page. */
 .iwb-settings-panel {
-  height: var(--iwb-settings-panel-height);
-  overflow-y: auto; overscroll-behavior: contain;
+  height: auto; overflow-y: visible; overscroll-behavior: contain;
   padding-bottom: var(--iwb-space-4); scroll-margin-top: var(--iwb-settings-header-height);
 }
+.iwb-root .iwb-settings-panel { height: var(--iwb-settings-panel-height); overflow-y: auto; }
 .iwb-settings-panel:focus-visible { outline: 2px solid var(--iwb-accent); outline-offset: 2px; }
 
 /* The honest states of a row. The colour is the only thing that changes, and
@@ -2084,4 +2130,52 @@ export const CSS = `/*__DSH_FONT_CSS__*/
   .iwb-outline { box-shadow: var(--iwb-glass-edge), var(--iwb-glass-shadow); }
   .iwb-html-actions { box-shadow: var(--iwb-glass-edge), var(--iwb-glass-shadow); }
 }
+
+
+/* ── fully round surfaces opt out of the host superellipse ──────────────────
+   The harness paints every element and pseudo-element along
+   superellipse(1.5) through a universal selector, and its stylesheet
+   contract asks every sheet that declares an effectively uncapped radius -
+   a pill (999px / --iwb-radius-pill) or a circle (50%) - to pair
+   "corner-shape: round" with it: a superellipse deforms a circle into a
+   squircle and squares off the ends of a capsule, which is exactly what
+   made the badges, the dots and the chips read slightly squared next to
+   the host's own. The settings switch pairs its own above. */
+.iwb-badge,
+.iwb-tab .iwb-tab-dot,
+.iwb-tab .iwb-tab-dirty,
+.iwb-pdf-spinner,
+.iwb-bottom-tabs .iwb-dock-repo-dot,
+.iwb-status-dot,
+.iwb-group-header .iwb-count,
+.iwb-path-chip,
+.iwb-path-chip-clear,
+.iwb-compare-chip,
+.iwb-term-tab .iwb-term-dot,
+.iwb-project-repo-badge,
+.iwb-project-current-badge,
+.iwb-branch-chip { corner-shape: round; }
+
+/* ── the section inside the harness settings ────────────────────────────────
+   The settings render twice: the workbench modal keeps its filter, its
+   categories, its reset and its save footer; the page inside the harness
+   settings drops the modal-only chrome and reads like a page of the same
+   window. The host owns the scroll there, the rows save as they change, and
+   the page opens with the same 18px title the General section opens with.
+
+   The SEARCH stays on the host page on purpose: it is the only filter of
+   this page (the host settings shell has none), and the page is long. Only
+   the category chips, the reset and the save footer are modal chrome. The
+   page title is hidden inside the workbench modal, which already has one. */
+.iwb-settings-page-title {
+  margin: 0 0 var(--iwb-space-3); color: var(--iwb-fg); font-size: 18px;
+  line-height: 28px; font-weight: 500;
+}
+.iwb-root .iwb-settings-page-title { display: none; }
+.iwb-settings-tabs, .iwb-settings-reset, .iwb-settings-reset-confirm { display: none; }
+.iwb-settings-footer { display: none; }
+.iwb-root .iwb-settings-tabs { display: flex; }
+.iwb-root .iwb-settings-reset { display: inline-flex; }
+.iwb-root .iwb-settings-reset-confirm { display: block; }
+.iwb-root .iwb-settings-footer { display: flex; }
 `
