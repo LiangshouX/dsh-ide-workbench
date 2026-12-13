@@ -11,6 +11,7 @@ import { EditorArea } from '../src/client/EditorArea.jsx'
 import { DiffView } from '../src/client/DiffView.jsx'
 import { SearchPopup } from '../src/client/SearchPopup.jsx'
 import { SettingsForm } from '../src/client/SettingsPanel.jsx'
+import { ContextMenu } from '../src/client/ui.jsx'
 export { resetPatch } from '../src/client/SettingsPanel.jsx'
 import { MarkdownView } from '../src/client/MarkdownView.jsx'
 export { apply as applyClient, inject as clientInject } from '../src/client/index.jsx'
@@ -405,4 +406,35 @@ export function renderSettings() {
     terminal: { shells: [{ id: 'pwsh', label: 'PowerShell' }] },
   }
   return renderToStaticMarkup(React.createElement(SettingsForm, { store, state }))
+}
+
+/**
+ * One context menu with its second level drawn open.
+ *
+ * The browser opens a submenu on hover or click, which `renderToStaticMarkup`
+ * cannot fire; the `initialOpenIndex` prop of the menu is the seam the smoke
+ * test uses instead. What it checks is the DOM the real interaction would
+ * produce: the submenu has to be a sibling of the menu box, never one of its
+ * descendants - the glass of the menu is a containing block for fixed layers
+ * and its `overflow` would clip the submenu away (0.8.0 regression).
+ * @returns {string} the markup
+ */
+export function renderOpenContextMenu() {
+  return renderToStaticMarkup(React.createElement(ContextMenu, {
+    x: 120,
+    y: 80,
+    onClose: () => {},
+    initialOpenIndex: 1,
+    items: [
+      { key: 'copy-path', text: 'project.copyPath' },
+      {
+        key: 'git-sha',
+        text: 'git.copySha',
+        submenu: [
+          { key: 'full', text: 'git.copyFullSha' },
+          { key: 'short', text: 'git.copyShortSha' },
+        ],
+      },
+    ],
+  }))
 }

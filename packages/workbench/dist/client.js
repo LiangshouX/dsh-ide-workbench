@@ -61247,14 +61247,15 @@ var import_react5 = __toESM(require("react"), 1);
 
 // src/client/ui.jsx
 var import_react4 = __toESM(require("react"), 1);
-function ContextMenu({ x: x2, y: y2, items, onClose, depth: depth2 = 0, extra = null }) {
+function ContextMenu({ x: x2, y: y2, items, onClose, depth: depth2 = 0, extra = null, initialOpenIndex = -1 }) {
   const ref = (0, import_react4.useRef)(null);
-  const [openIndex, setOpenIndex] = (0, import_react4.useState)(-1);
-  const [subAnchor, setSubAnchor] = (0, import_react4.useState)(null);
+  const layer2 = (0, import_react4.useRef)(null);
+  const [openIndex, setOpenIndex] = (0, import_react4.useState)(initialOpenIndex);
+  const [subAnchor, setSubAnchor] = (0, import_react4.useState)(initialOpenIndex >= 0 ? { x: x2, y: y2 } : null);
   (0, import_react4.useEffect)(() => {
     if (depth2 !== 0) return void 0;
     const onDown = (event) => {
-      if (ref.current !== null && !ref.current.contains(event.target)) onClose();
+      if (layer2.current !== null && !layer2.current.contains(event.target)) onClose();
     };
     const onKey = (event) => {
       if (event.key === "Escape") onClose();
@@ -61292,12 +61293,8 @@ function ContextMenu({ x: x2, y: y2, items, onClose, depth: depth2 = 0, extra = 
       setPosition({ left: nextLeft, top: nextTop });
     }
   }, [position.left, position.top, viewportWidth, viewportHeight, hasWindow]);
-  return import_react4.default.createElement("div", {
-    ref,
-    className: `iwb-menu ${depth2 === 0 ? "iwb-menu-root" : "iwb-menu-sub"}`,
-    style: { left: `${position.left}px`, top: `${position.top}px`, minWidth: `${width}px` },
-    onContextMenu: (event) => event.preventDefault()
-  }, items.map((item, index) => {
+  const submenus = [];
+  const rows = items.map((item, index) => {
     if (item === null) return import_react4.default.createElement("div", { key: `sep-${index}`, className: "iwb-menu-sep" });
     if (item.label !== void 0 && item.action === void 0) {
       return import_react4.default.createElement("div", { key: `label-${index}`, className: "iwb-menu-label" }, item.label);
@@ -61351,19 +61348,27 @@ function ContextMenu({ x: x2, y: y2, items, onClose, depth: depth2 = 0, extra = 
       )
     );
     if (!hasSubmenu || !open || subAnchor === null) return row;
-    return import_react4.default.createElement(
-      import_react4.default.Fragment,
-      { key: `group-${index}` },
-      row,
-      import_react4.default.createElement(ContextMenu, {
-        x: subAnchor.x,
-        y: subAnchor.y,
-        items: item.submenu,
-        onClose,
-        depth: depth2 + 1
-      })
-    );
-  }), extra);
+    submenus.push(import_react4.default.createElement(ContextMenu, {
+      key: `submenu-${index}`,
+      x: subAnchor.x,
+      y: subAnchor.y,
+      items: item.submenu,
+      onClose,
+      depth: depth2 + 1
+    }));
+    return row;
+  });
+  return import_react4.default.createElement(
+    "div",
+    { ref: layer2, className: "iwb-menu-layer" },
+    import_react4.default.createElement("div", {
+      ref,
+      className: `iwb-menu ${depth2 === 0 ? "iwb-menu-root" : "iwb-menu-sub"}`,
+      style: { left: `${position.left}px`, top: `${position.top}px`, minWidth: `${width}px` },
+      onContextMenu: (event) => event.preventDefault()
+    }, rows, extra),
+    submenus
+  );
 }
 function ConfirmModal({ dialog, onClose, scope = null }) {
   const cancelRef = (0, import_react4.useRef)(null);
@@ -82114,6 +82119,15 @@ var CSS2 = `@font-face{font-family:'Inter';font-style:normal;font-weight:100 900
 /* The menu floats over the workbench: it has to look like it is ABOVE the
    page, not painted on it. A soft ambient shadow and a hairline of light on
    its top edge do that - a hard border alone reads as a panel. */
+/* The box-less layer that holds one menu box and the submenus its rows open.
+   A submenu must NOT be a descendant of .iwb-menu: the box is a scroll
+   container, and the glass below gives it a backdrop-filter, which makes it
+   the containing block of every fixed descendant. A fixed submenu inside it
+   would be positioned against the menu instead of the viewport and clipped by
+   its overflow (the whole second level of every context menu disappeared that
+   way in 0.8.0). display: contents keeps both in one React layer for the
+   outside-click check, without a box that could trap them. */
+.iwb-menu-layer { display: contents; }
 .iwb-menu {
   position: fixed; z-index: 40; padding: 4px; border-radius: var(--iwb-radius-md);
   border: 1px solid var(--iwb-border-strong); background: var(--iwb-surface-overlay);

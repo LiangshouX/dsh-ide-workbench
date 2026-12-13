@@ -1,7 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { build } from 'esbuild'
-import { mkdir, rm } from 'node:fs/promises'
+import { mkdir, readFile, rm } from 'node:fs/promises'
 import { join, resolve, dirname } from 'node:path'
 import { pathToFileURL, fileURLToPath } from 'node:url'
 import { createRequire } from 'node:module'
@@ -427,4 +427,64 @@ test('client opens a native sidebar tab without registering a central page', asy
   assert.equal(types.length, 0)
   assert.equal(entries.length, 0)
   assert.equal(subscriptions, 0)
+})
+
+/** Tags that carry no closing tag, so the walk below must not stack them. */
+const VOID_TAGS = new Set(['area', 'base', 'br', 'col', 'embed', 'hr', 'img', 'input', 'link', 'meta', 'source', 'track', 'wbr', 'path', 'circle', 'rect', 'line', 'polyline', 'polygon'])
+
+/**
+ * The class list of every ancestor of the elements that carry `className`.
+ *
+ * The markup of one context menu is small and generated (no comments, no
+ * scripts), so a tag walk is enough to answer the one question the layout
+ * regression is about: is the submenu nested inside the box that clips it?
+ *
+ * @param {string} html the rendered markup
+ * @param {string} className the class whose elements are looked for
+ * @returns {string[][]} for each match, the class list of each ancestor
+ */
+function ancestryOf(html, className) {
+  const stack = []
+  const found = []
+  const tag = /<(\/?)([a-zA-Z][a-zA-Z0-9:-]*)([^>]*?)(\/?)>/g
+  let match
+  while ((match = tag.exec(html)) !== null) {
+    const [, closing, name, rawAttributes, selfClosing] = match
+    if (closing === '/') { stack.pop(); continue }
+    const attribute = /\bclass="([^"]*)"/.exec(rawAttributes)
+    const classes = attribute === null ? [] : attribute[1].split(/\s+/).filter(Boolean)
+    if (classes.includes(className)) found.push(stack.map(frame => frame))
+    if (selfClosing !== '/' && !VOID_TAGS.has(name.toLowerCase())) stack.push(classes)
+  }
+  return found
+}
+
+test('an open submenu is drawn outside the menu box, so the box cannot clip it', async () => {
+  // The regression of 0.8.0: the glass of `.iwb-menu` is a `backdrop-filter`,
+  // which makes the menu the containing block of every fixed descendant. The
+  // submenu used to be a descendant, so it was positioned against the menu
+  // box and clipped by its `overflow`: every second level (Copy Path, Copy
+  // SHA, Open in IDE, Git) vanished. The submenu is a sibling now.
+  const mod = await loadModule()
+  const html = mod.renderOpenContextMenu()
+  assert.match(html, /iwb-menu-sub/, 'the preview has to draw the open submenu')
+  assert.match(html, /git\.copyFullSha/)
+  assert.match(html, /git\.copyShortSha/)
+  const found = ancestryOf(html, 'iwb-menu-sub')
+  assert.equal(found.length, 1, 'the open submenu is drawn exactly once')
+  for (const classes of found[0]) {
+    assert.equal(
+      classes.includes('iwb-menu'),
+      false,
+      'a submenu may not be a descendant of .iwb-menu: its backdrop-filter is a containing block and its overflow clips fixed layers',
+    )
+  }
+})
+
+test('the layer of a menu and its submenus has no box of its own', async () => {
+  // `display: contents` is what keeps the sibling submenu out of the layout:
+  // the layer adds no box, so the fixed menu and its fixed submenu still
+  // anchor to the viewport exactly as before.
+  const source = await readFile(join(root, 'src/client/styles.js'), 'utf8')
+  assert.match(source, /\.iwb-menu-layer\s*\{\s*display:\s*contents;\s*\}/)
 })
