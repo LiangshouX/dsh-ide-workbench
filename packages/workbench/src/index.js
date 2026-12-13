@@ -220,37 +220,64 @@ export function apply(ctx) {
   }
 
   /**
-   * Whether the host itself admits this request.
+   * Whether the request carries no browser confused-deputy marker.
    *
-   * The admission API of DSH moved under the plugin: up to 0.2.2-rc.2 the
-   * Connection service answered `requestRejection(req)` with the rejection
-   * (or `undefined` when the request was admitted); from that release on it
-   * answers `admit(req)` with `{ rejection }` or the admitted Peer. A profile
-   * can run on either side of the change, so the fence speaks both.
+   * The routes declare `auth: 'required'` (see the registrations below), so
+   * from DSH 0.2.2-rc.2 on the WebServer carrier has already checked the
+   * Host/Origin fence and the credential before this handler runs. The fence
+   * must NOT re-run `connection.admit()`: a second admission of the same
+   * request is not idempotent across every provider (the desktop credential,
+   * the token ledger and the remote-session provider all keep per-login
+   * state), and on 0.3.0 it refused requests the carrier had just admitted -
+   * every route answered the plugin's own 403 "forbidden".
    *
-   * A connection that offers neither method denies: the route of the
-   * WebServer is then the only fence the deployment has, and a plugin that
-   * cannot ask must not open a surface of its own. A fence that throws is a
-   * denial too - never an unhandled rejection of the route (which the
-   * WebServer would answer with a bare HTTP 400, not with the JSON envelope
-   * the client can explain).
+   * What is kept is the defense the carrier cannot know about: a browser page
+   * used as a confused deputy. A request with no Origin is a non-browser
+   * client (or the Desktop shell's forwarder, which strips it); a browser
+   * request must name this very authority.
    *
    * @param {import('node:http').IncomingMessage} req the request
-   * @returns {boolean} true when the host admitted the request
+   * @returns {boolean} true when the request carries no cross-site marker
+   */
+  const fenceByMarkers = (req) => {
+    const headers = req?.headers ?? {}
+    if (headers['sec-fetch-site'] === 'cross-site') return false
+    const origin = typeof headers.origin === 'string' ? headers.origin : ''
+    if (origin === '') return true
+    if (origin === 'null') return false
+    try {
+      return new URL(origin).host === headers.host
+    } catch {
+      return false
+    }
+  }
+
+  /**
+   * The request fence of the plugin's own routes.
+   *
+   * `admit()` is the current Connection API (0.2.2-rc.2 and later). Its
+   * presence marks a host whose routes are authenticated by the carrier, so
+   * the local markers are the whole fence. Before that release the plugin
+   * routes were public and `requestRejection()` WAS the authentication - that
+   * call is kept for those hosts. A connection that offers neither method
+   * denies: the plugin must not open a surface it cannot fence.
+   *
+   * @param {import('node:http').IncomingMessage} req the request
+   * @returns {boolean} true when the request may be served
    */
   const fence = (req) => {
     const connection = ctx.connection
-    try {
-      // `admit` is the current name; `requestRejection` is the one a profile
-      // older than 0.2.2-rc.2 has. Prefer the current API when both exist.
-      if (typeof connection?.admit === 'function') return connection.admit(req).rejection === undefined
-      if (typeof connection?.requestRejection === 'function') return connection.requestRejection(req) === undefined
-    } catch (error) {
-      ctx.logger?.warn?.(
-        'dsh-ide-workbench: the admission of the request failed: %s',
-        error instanceof Error ? error.message : String(error),
-      )
-      return false
+    if (typeof connection?.admit === 'function') return fenceByMarkers(req)
+    if (typeof connection?.requestRejection === 'function') {
+      try {
+        return connection.requestRejection(req) === undefined
+      } catch (error) {
+        ctx.logger?.warn?.(
+          'dsh-ide-workbench: the admission of the request failed: %s',
+          error instanceof Error ? error.message : String(error),
+        )
+        return false
+      }
     }
     return false
   }
@@ -852,6 +879,10 @@ export function apply(ctx) {
   ctx.effect(() => ctx.webServer.register({
     kind: 'prefix',
     path: '/ide-workbench/api',
+    // The carrier authenticates every request before this handler runs. The
+    // fence below still checks the browser markers, but it must not re-run
+    // the admission (see the fence).
+    auth: 'required',
     handler: async (req, res) => {
       if (!fence(req)) {
         writeError(res, new ApiError('forbidden', 'forbidden', 403))
@@ -939,6 +970,7 @@ export function apply(ctx) {
   ctx.effect(() => ctx.webServer.register({
     kind: 'prefix',
     path: RAW_PREFIX,
+    auth: 'required',
     handler: async (req, res) => {
       if (!fence(req)) {
         writeError(res, new ApiError('forbidden', 'forbidden', 403))
@@ -1115,6 +1147,7 @@ export function apply(ctx) {
 
   ctx.effect(() => ctx.webServer.registerUpgrade({
     path: WS_PATH,
+    auth: 'required',
     handler: (req, socket, head) => {
       if (!fence(req)) {
         socket.destroy()
