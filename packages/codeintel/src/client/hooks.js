@@ -14,9 +14,10 @@ import { useSyncExternalStore } from 'react'
  * @returns {any} the state
  */
 export function useStoreState(store) {
+  const getSnapshot = () => store?.getSnapshot?.() ?? null
   return useSyncExternalStore(
     (callback) => (typeof store?.subscribe === 'function' ? store.subscribe(callback) : () => {}),
-    () => store?.getSnapshot?.() ?? null,
-    () => null,
+    getSnapshot,
+    getSnapshot,
   )
 }

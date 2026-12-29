@@ -32,12 +32,50 @@ import { codeintelCommands } from './extensions.js'
 import { useStoreState } from './hooks.js'
 import { storeOf } from './registry.js'
 import { CodeIntelStore } from './store.js'
+import { CSS as CODEINTEL_CSS } from './styles.js'
 
 /** The services the plugin needs from the host. */
 export const inject = ['slots', 'locale']
 
 /** The id of the plugin as an occupant of the slots of the contract. */
 const PLUGIN_ID = 'dsh-ide-codeintel'
+const WORKBENCH_CM_SYMBOL = Symbol.for('dsh.ide-workbench.codemirror')
+const CODEINTEL_STYLE_ID = 'dsh-ide-codeintel-styles'
+let codeintelStyleMounts = 0
+
+function mountCodeIntelStylesheet() {
+  if (typeof document === 'undefined' || !document.head || typeof document.createElement !== 'function') {
+    return () => {}
+  }
+  codeintelStyleMounts += 1
+  let el = typeof document.getElementById === 'function' ? document.getElementById(CODEINTEL_STYLE_ID) : null
+  if (el === null) {
+    el = document.createElement('style')
+    el.id = CODEINTEL_STYLE_ID
+    el.setAttribute('data-dsh-ide-codeintel', '')
+    el.textContent = CODEINTEL_CSS
+    document.head.appendChild(el)
+  }
+  return () => {
+    codeintelStyleMounts = Math.max(0, codeintelStyleMounts - 1)
+    if (codeintelStyleMounts === 0) {
+      const active = typeof document.getElementById === 'function' ? document.getElementById(CODEINTEL_STYLE_ID) : el
+      active?.remove?.()
+    }
+  }
+}
+
+export function CodeIntelStyles() {
+  if (
+    codeintelStyleMounts > 0
+    && typeof document !== 'undefined'
+    && typeof document.getElementById === 'function'
+    && document.getElementById(CODEINTEL_STYLE_ID) !== null
+  ) {
+    return null
+  }
+  return React.createElement('style', { 'data-dsh-ide-codeintel': '' }, CODEINTEL_CSS)
+}
 
 /**
  * How long the plugin waits for the contract before it calls the IDE
@@ -112,6 +150,8 @@ function CodeIntelCommandItems({ contract, t }) {
 export function apply(ctx) {
   const t = ctx.locale.bind(NS)
 
+  ctx.effect(() => mountCodeIntelStylesheet(), 'dsh-ide-codeintel: stylesheet')
+
   // The dictionaries of the plugin: the `lsp.*` / `settings.lsp*` /
   // `index.*` families and the labels of the four semantic shortcuts.
   ctx.effect(() => {
@@ -120,50 +160,58 @@ export function apply(ctx) {
     return () => { offZh(); offEn() }
   }, 'dsh-ide-codeintel: dictionaries')
 
-  /**
-   * Whether the core has been seen.
-   *
-   * The plugin is installed alone as often as it is installed next to the
-   * core, and the difference decides what the user sees.
-   */
+  const isWorkbenchBundleLoaded = () => globalThis[WORKBENCH_CM_SYMBOL] !== undefined
+
   let contractSeen = false
-  /** @type {CodeIntelStore | null} the store of the degraded mode */
-  let degradedStore = null
-  /** @type {any} the timer that calls the missing core */
+  /** @type {CodeIntelStore | null} standalone store for DSH native settings.section */
+  let standaloneStore = null
+  let settingsSectionRegistered = false
+  /** @type {any} */
   let degradeTimer = null
 
-  /**
-   * The store of the degraded mode.
-   *
-   * The plugin has no contract, so it has no project and no editor - but it
-   * still has its own settings, and it still has to say what is missing.
-   * @returns {CodeIntelStore} the store
-   */
-  const degradedMode = () => {
-    if (degradedStore === null) {
-      degradedStore = new CodeIntelStore({ t })
-      degradedStore.set({ degraded: true, degradedReason: 'workbench-missing' })
+  const ensureStandaloneStore = (degraded) => {
+    if (standaloneStore === null) {
+      standaloneStore = new CodeIntelStore({ t })
     }
-    return degradedStore
+    if (degraded) {
+      standaloneStore.set({ degraded: true, degradedReason: 'workbench-missing' })
+    } else {
+      if (standaloneStore.state.degraded === true) {
+        standaloneStore.set({ degraded: false, degradedReason: '' })
+      }
+      void standaloneStore.init()
+      void standaloneStore.loadLspServers()
+    }
+    return standaloneStore
   }
 
-  /**
-   * Say that the IDE workbench plugin is missing.
-   *
-   * Two things happen: a toast (once) and a note in the settings of the
-   * plugin. No language server is started - there is no project to start one
-   * for, and a server without an editor would cost memory for nothing.
-   */
-  const enterDegradedMode = () => {
-    if (contractSeen) return
-    const store = degradedMode()
-    store.toast('error', t('codeintel.workbenchMissing'), t('codeintel.workbenchMissingHint'))
-    // The settings page of the plugin is registered HERE, in the degraded
-    // mode only: with the core installed, the group belongs to the settings
-    // page of the core, and a second copy of it would confuse the user.
+  const registerNativeSettingsSection = (degraded) => {
+    const store = ensureStandaloneStore(degraded)
+    if (settingsSectionRegistered) return
+    settingsSectionRegistered = true
     ctx.effect(() => ctx.slots.inject('settings.section', () => ctx.slots.register({
       name: 'settings.section', id: PLUGIN_ID, order: 61, label: () => t('codeintel.settingsTitle'),
-    }, () => React.createElement(CodeIntelSettings, { contract: null, t, store: degradedStore }))), 'dsh-ide-codeintel: settings section')
+    }, () => React.createElement(React.Fragment, null,
+      React.createElement(CodeIntelStyles),
+      React.createElement(CodeIntelSettings, { contract: null, t, store, standalonePage: true }),
+    ))), 'dsh-ide-codeintel: settings section')
+  }
+
+  // When the IDE workbench bundle is already present in the page, register the
+  // native DSH Settings section immediately in healthy mode (no false degraded
+  // warning even when the user opens DSH Settings before opening an IDE tab).
+  if (isWorkbenchBundleLoaded()) {
+    registerNativeSettingsSection(false)
+  }
+
+  const enterDegradedMode = () => {
+    if (contractSeen) return
+    if (isWorkbenchBundleLoaded()) {
+      registerNativeSettingsSection(false)
+      return
+    }
+    ensureStandaloneStore(true).toast('error', t('codeintel.workbenchMissing'), t('codeintel.workbenchMissingHint'))
+    registerNativeSettingsSection(true)
   }
 
   degradeTimer = setTimeout(() => { enterDegradedMode() }, DEGRADE_GRACE_MS)
@@ -179,11 +227,23 @@ export function apply(ctx) {
       clearTimeout(degradeTimer)
       degradeTimer = null
     }
-    if (degradedStore !== null) {
-      degradedStore.dispose()
-      degradedStore = null
+    if (standaloneStore !== null && standaloneStore.state.degraded === true) {
+      standaloneStore.set({ degraded: false, degradedReason: '' })
+      void standaloneStore.init()
+      void standaloneStore.loadLspServers()
     }
   }
+
+  ctx.effect(() => () => {
+    if (degradeTimer !== null) {
+      clearTimeout(degradeTimer)
+      degradeTimer = null
+    }
+    if (standaloneStore !== null) {
+      standaloneStore.dispose()
+      standaloneStore = null
+    }
+  }, 'dsh-ide-codeintel: standalone teardown')
 
   // ── the four slots of the contract ───────────────────────────────────────
 
@@ -202,15 +262,4 @@ export function apply(ctx) {
   ctx.effect(() => ctx.slots.inject(SLOT_KEYS.commandItem, () => ctx.slots.register({
     name: SLOT_KEYS.commandItem, id: PLUGIN_ID,
   }, props => React.createElement(CodeIntelCommandItems, { ...props, t }))), 'dsh-ide-codeintel: commands')
-
-  ctx.effect(() => () => {
-    if (degradeTimer !== null) {
-      clearTimeout(degradeTimer)
-      degradeTimer = null
-    }
-    if (degradedStore !== null) {
-      degradedStore.dispose()
-      degradedStore = null
-    }
-  }, 'dsh-ide-codeintel: teardown')
 }

@@ -26,6 +26,7 @@ export const CSS = `/*__DSH_FONT_CSS__*/
   --iwb-fg: var(--dsw-alias-label-primary, #ccd2da);
   --iwb-muted: var(--dsw-alias-label-secondary, #8a93a1);
   --iwb-accent: var(--dsw-alias-brand-primary, light-dark(#0b63ce, #4c9aff));
+  --iwb-brand-tint: light-dark(#2563eb, #5c9cff);
   --iwb-error: var(--dsw-alias-state-error-primary, light-dark(#c42b3b, #e2686f));
   --iwb-success: var(--dsw-alias-state-success-primary, light-dark(#18794e, #4fb477));
   --iwb-warn: var(--dsw-alias-state-warn-primary, light-dark(#945d00, #d7a24a));
@@ -728,71 +729,110 @@ export const CSS = `/*__DSH_FONT_CSS__*/
    window is empty, and an empty window that is flat reads as "nothing is
    here" instead of "nothing is open YET". */
 .iwb-welcome {
-  flex: 1; min-height: 0; display: flex; overflow: auto; padding: 28px 32px;
+  flex: 1; min-height: 0; display: flex; overflow: auto; padding: 32px 28px;
   position: relative;
+  background: radial-gradient(560px 260px at 50% 0%, color-mix(in srgb, var(--iwb-brand-tint) 6%, transparent), transparent 75%);
 }
-.iwb-welcome::before {
-  content: ''; position: absolute; left: 50%; top: 32%; pointer-events: none;
-  width: 560px; height: 340px; transform: translate(-50%, -50%);
-  background: radial-gradient(ellipse at center, color-mix(in srgb, var(--iwb-accent) 15%, transparent), transparent 68%);
-}
-/* The card is centred by its OWN margins, not by the alignment of the
-   parent: a centred flex child that does not fit is clipped at the TOP, and
-   the mark - the first thing the reader sees - is what disappears. With the
-   margins the card is centred when there is room and starts at the top when
-   there is not. */
 .iwb-welcome-card {
-  position: relative; margin: auto; max-width: 680px; width: 100%;
-  display: flex; flex-direction: column; align-items: center; text-align: center;
+  position: relative; margin: auto; max-width: 560px; width: 100%;
+  display: flex; flex-direction: column; align-items: center; gap: 20px;
+}
+.iwb-welcome-hero {
+  display: flex; flex-direction: column; align-items: center; text-align: center; width: 100%;
 }
 .iwb-welcome-mark {
   display: inline-flex; align-items: center; justify-content: center;
-  width: 72px; height: 72px; margin-bottom: 20px; border-radius: 22px;
-  color: var(--iwb-accent);
-  background: var(--iwb-sheen), var(--iwb-surface-raised);
-  border: 1px solid var(--iwb-border);
-  box-shadow: var(--iwb-highlight), var(--iwb-shadow-md), 0 0 0 6px color-mix(in srgb, var(--iwb-accent) 8%, transparent);
+  width: 54px; height: 54px; margin-bottom: 14px; border-radius: 15px;
+  color: var(--iwb-brand-tint);
+  background: color-mix(in srgb, var(--iwb-brand-tint) 8%, var(--iwb-surface-raised));
+  border: 1px solid color-mix(in srgb, var(--iwb-brand-tint) 22%, var(--iwb-border));
+  box-shadow: 0 2px 8px color-mix(in srgb, var(--iwb-fg) 5%, transparent);
 }
 .iwb-welcome-title {
-  margin: 0 0 8px; font-size: 26px; font-weight: 650; letter-spacing: -.02em; line-height: 1.15;
+  margin: 0 0 6px; font-size: 21px; font-weight: 650; letter-spacing: -.02em; line-height: 1.2; color: var(--iwb-fg);
 }
 .iwb-welcome-sub {
-  margin: 0 0 26px; color: var(--iwb-muted); font-size: 13px; line-height: 1.6; max-width: 46ch;
+  margin: 0; color: var(--iwb-muted); font-size: 12.5px; line-height: 1.55; max-width: 46ch;
 }
-.iwb-welcome-grid {
-  display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px;
-  width: 100%; margin-bottom: 22px;
+.iwb-welcome-context-bar {
+  display: flex; align-items: center; justify-content: center; flex-wrap: wrap; gap: 6px;
+  margin-top: 12px; max-width: 100%;
 }
-/* A card, not a row: the four windows are the doors of the workbench, and a
-   door has a face you can read at a glance. */
-.iwb-welcome-action {
-  display: flex; flex-direction: column; align-items: flex-start; gap: 10px;
-  padding: 14px 14px 12px; border-radius: var(--iwb-radius-lg);
+.iwb-welcome-chip {
+  display: inline-flex; align-items: center; gap: 5px; max-width: 100%;
+  height: 24px; padding: 0 9px; border-radius: var(--iwb-radius-pill); corner-shape: round;
   border: 1px solid var(--iwb-border); background: var(--iwb-surface-raised);
-  color: var(--iwb-fg); text-align: left;
-  box-shadow: var(--iwb-highlight), var(--iwb-shadow-sm);
-  transition: border-color var(--iwb-dur-fast) var(--iwb-ease), background-color var(--iwb-dur-fast) var(--iwb-ease), transform var(--iwb-dur-fast) var(--iwb-ease), box-shadow var(--iwb-dur-fast) var(--iwb-ease);
+  color: var(--iwb-muted); font-size: 11.5px;
+}
+.iwb-welcome-chip-repo {
+  color: var(--iwb-brand-tint);
+  border-color: color-mix(in srgb, var(--iwb-brand-tint) 28%, var(--iwb-border));
+  background: color-mix(in srgb, var(--iwb-brand-tint) 7%, var(--iwb-surface-raised));
+}
+.iwb-welcome-chip-muted { opacity: .85; }
+.iwb-welcome-chip-btn {
+  color: var(--iwb-fg); cursor: pointer;
+  transition: border-color var(--iwb-dur-fast) var(--iwb-ease), background-color var(--iwb-dur-fast) var(--iwb-ease);
+}
+.iwb-welcome-chip-btn:hover {
+  border-color: var(--iwb-brand-tint);
+  background: color-mix(in srgb, var(--iwb-brand-tint) 8%, var(--iwb-surface-raised));
+}
+.iwb-welcome-meta-value { font-family: var(--iwb-mono); font-weight: 500; }
+.iwb-welcome-meta-path {
+  font-family: var(--iwb-mono); font-size: 11px; color: var(--iwb-fg); opacity: .85;
+  max-width: 340px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.iwb-welcome-shortcuts {
+  width: 100%; display: flex; flex-direction: column;
+  border: 1px solid var(--iwb-border); border-radius: var(--iwb-radius-lg);
+  background: var(--iwb-surface-raised); overflow: hidden;
+}
+.iwb-welcome-shortcut-row {
+  display: flex; align-items: center; justify-content: space-between; gap: 12px;
+  width: 100%; padding: 9px 14px; text-align: left; color: var(--iwb-fg);
+  background: transparent; border-bottom: 1px solid color-mix(in srgb, var(--iwb-border) 65%, transparent);
+  transition: background-color var(--iwb-dur-fast) var(--iwb-ease);
+}
+.iwb-welcome-shortcut-row:last-child { border-bottom: 0; }
+.iwb-welcome-shortcut-row:hover { background: var(--iwb-surface-hover); }
+.iwb-welcome-shortcut-label { font-size: 12.5px; color: var(--iwb-fg); }
+.iwb-welcome-shortcut-keys { display: inline-flex; align-items: center; gap: 4px; flex: 0 0 auto; }
+.iwb-welcome-grid {
+  display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px;
+  width: 100%;
+}
+.iwb-welcome-action {
+  display: flex; align-items: center; gap: 10px;
+  padding: 10px 11px; border-radius: var(--iwb-radius-md);
+  border: 1px solid var(--iwb-border); background: var(--iwb-surface-raised);
+  color: var(--iwb-fg); text-align: left; min-width: 0;
+  transition: border-color var(--iwb-dur-fast) var(--iwb-ease), background-color var(--iwb-dur-fast) var(--iwb-ease);
 }
 .iwb-welcome-action:hover {
-  border-color: color-mix(in srgb, var(--iwb-accent) 42%, var(--iwb-border));
-  background: var(--iwb-panel-2);
-  transform: translateY(-2px); box-shadow: var(--iwb-highlight), var(--iwb-shadow-md);
+  border-color: color-mix(in srgb, var(--iwb-brand-tint) 45%, var(--iwb-border));
+  background: var(--iwb-surface-hover);
 }
-.iwb-welcome-action-icon { color: var(--iwb-accent); display: inline-flex; }
-.iwb-welcome-action-name { font-size: 13px; font-weight: 600; letter-spacing: .01em; }
+.iwb-welcome-action-icon {
+  flex: 0 0 32px; width: 32px; height: 32px; border-radius: 8px;
+  display: inline-flex; align-items: center; justify-content: center;
+  color: var(--iwb-brand-tint);
+  background: color-mix(in srgb, var(--iwb-brand-tint) 9%, transparent);
+}
+.iwb-welcome-action-body {
+  display: flex; flex-direction: column; gap: 2px; min-width: 0;
+}
+.iwb-welcome-action-name {
+  font-size: 12.5px; font-weight: 600; letter-spacing: .01em;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
 .iwb-welcome-action-key {
   font-family: var(--iwb-mono); font-size: 10.5px; color: var(--iwb-muted); letter-spacing: .02em;
 }
-.iwb-welcome-meta {
-  display: flex; align-items: center; gap: 10px; flex-wrap: wrap; justify-content: center;
-  color: var(--iwb-muted); font-size: 12px; border-top: 1px solid var(--iwb-border);
-  padding-top: 16px; width: 100%;
+@media (max-width: 640px) {
+  .iwb-welcome-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
-.iwb-welcome-meta-label { color: var(--iwb-muted); }
-.iwb-welcome-meta-label::after { content: ' ·'; margin-left: 6px; color: var(--iwb-muted); opacity: .6; }
-.iwb-welcome-meta-value { font-family: var(--iwb-mono); color: var(--iwb-fg); }
-.iwb-welcome-meta-path { font-family: var(--iwb-mono); font-size: 11.5px; opacity: .8; }
-.iwb-welcome-hint { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-top: 16px; padding: 8px 10px; border: 1px solid var(--iwb-border); border-radius: var(--iwb-radius-md); color: var(--iwb-muted); font-size: 12px; }
+.iwb-welcome-hint { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-top: 12px; padding: 8px 10px; border: 1px solid var(--iwb-border); border-radius: var(--iwb-radius-md); color: var(--iwb-muted); font-size: 12px; }
 .iwb-commit-hint { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; padding: 7px 10px; border-bottom: 1px solid var(--iwb-border); color: var(--iwb-muted); font-size: 11.5px; background: var(--iwb-panel-2); }
 /* The key cap: a chip that is PRESSED INTO the surface, not a little 3D
    key drawn with a fat bottom border - that border was the most "retro"
@@ -1297,7 +1337,7 @@ export const CSS = `/*__DSH_FONT_CSS__*/
   container-type: inline-size;
   container-name: iwb-settings;
   width: 100%;
-  max-width: 720px;
+  max-width: 760px;
   padding: 0;
   color: var(--iwb-fg);
   font-family: var(--iwb-font);
@@ -1306,11 +1346,11 @@ export const CSS = `/*__DSH_FONT_CSS__*/
   /* The component tokens of the page. They are built from the semantic
      tokens of the theme - the page never names a colour or a length of its
      own (design-system: primitive -> semantic -> component). */
-  --iwb-settings-header-height: 96px;
-  --iwb-settings-row-pad: var(--iwb-space-3);
+  --iwb-settings-header-height: 56px;
+  --iwb-settings-row-pad: 13px;
   --iwb-settings-row-gap: var(--iwb-space-4);
-  --iwb-settings-group-gap: var(--iwb-space-5);
-  --iwb-settings-read-measure: 65ch;
+  --iwb-settings-group-gap: 22px;
+  --iwb-settings-read-measure: 62ch;
   /* The height of the panel of the rows. It is a height and not a minimum:
      the window must not change its size when another category is picked. */
   --iwb-settings-panel-height: min(50vh, 520px);
@@ -1330,26 +1370,27 @@ export const CSS = `/*__DSH_FONT_CSS__*/
   padding-top: var(--iwb-space-2);
 }
 .iwb-settings-group-head {
-  display: flex; align-items: flex-start; gap: var(--iwb-space-2); margin-bottom: var(--iwb-space-2);
+  display: flex; align-items: center; gap: 10px; margin-bottom: 10px;
 }
 .iwb-settings-group-icon {
-  display: inline-flex; align-items: center; justify-content: center; flex: 0 0 24px;
-  width: 24px; height: 24px; border-radius: var(--iwb-radius-sm);
-  background: var(--iwb-surface-selected-soft); color: var(--iwb-accent);
+  display: inline-flex; align-items: center; justify-content: center; flex: 0 0 26px;
+  width: 26px; height: 26px; border-radius: 7px;
+  background: var(--iwb-surface-hover); color: var(--iwb-fg);
+  border: 1px solid var(--iwb-border);
 }
 .iwb-settings-group-meta { min-width: 0; flex: 1 1 auto; }
 .iwb-settings-group-title {
   margin: 0; color: var(--iwb-fg); font-size: 14px; font-weight: 600;
-  line-height: 1.5; letter-spacing: -.01em; text-transform: none;
+  line-height: 1.4; letter-spacing: -.01em; text-transform: none;
 }
 .iwb-settings-group-desc {
   margin: 2px 0 0; max-width: var(--iwb-settings-read-measure);
-  color: var(--iwb-muted); font-size: var(--iwb-text-label); line-height: 1.5;
+  color: var(--iwb-muted); font-size: var(--iwb-text-label); line-height: 1.45;
 }
 .iwb-settings-rows {
   display: flex; flex-direction: column; margin-top: var(--iwb-space-1);
   background: var(--iwb-surface-raised); border: 1px solid var(--iwb-border);
-  border-radius: var(--iwb-radius-md); padding: 2px 14px;
+  border-radius: 10px; padding: 2px 16px;
 }
 .iwb-settings-row {
   display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center;
@@ -1515,9 +1556,10 @@ label.iwb-settings-title { cursor: pointer; }
 .iwb-settings-saved-failed { color: var(--iwb-error); }
 
 .iwb-settings-header {
-  position: sticky; top: 0; z-index: 3;
+  position: relative;
   display: flex; flex-direction: column; gap: var(--iwb-space-2);
-  padding: var(--iwb-space-2) 0;
+  padding: 0 0 var(--iwb-space-3);
+  margin-bottom: var(--iwb-space-4);
   background: transparent;
   border-bottom: 1px solid var(--iwb-border);
 }
@@ -1666,7 +1708,7 @@ label.iwb-settings-title { cursor: pointer; }
 }
 .iwb-settings-empty-hint { margin: var(--iwb-space-1) 0 var(--iwb-space-3); color: var(--iwb-muted); font-size: var(--iwb-text-label); }
 
-@container iwb-settings (max-width: 560px) {
+@container iwb-settings (max-width: 380px) {
   .iwb-root .iwb-settings {
     display: flex; flex-direction: column;
   }
@@ -2520,15 +2562,17 @@ label.iwb-settings-title { cursor: pointer; }
    the category chips, the reset and the save footer are modal chrome. The
    page title is hidden inside the workbench modal, which already has one. */
 .iwb-settings-page-title {
-  margin: 0 0 var(--iwb-space-3); color: var(--iwb-fg); font-size: 18px;
-  line-height: 28px; font-weight: 500;
+  margin: 0 0 14px; color: var(--iwb-fg); font-size: 18px;
+  line-height: 28px; font-weight: 600; letter-spacing: -.01em;
 }
 .iwb-root .iwb-settings-page-title { display: none; }
 .iwb-settings-tabs, .iwb-settings-reset, .iwb-settings-reset-confirm { display: none; }
+.iwb-settings .iwb-settings-reset { display: none; }
 .iwb-settings-footer { display: none; }
 .iwb-root .iwb-settings-tabs { display: flex; }
 .iwb-root .iwb-settings-reset { display: inline-flex; }
-.iwb-root .iwb-settings-reset-confirm { display: block; }
+.iwb-root .iwb-settings .iwb-settings-reset { display: inline-flex; }
+.iwb-root .iwb-settings-reset-confirm { display: inline-flex; }
 .iwb-root .iwb-settings-footer { display: flex; }
 
 /* ── Phase 5: JetBrains Search Everywhere, Recent Files, Structure, Live VCS Gutter & Breadcrumbs ── */

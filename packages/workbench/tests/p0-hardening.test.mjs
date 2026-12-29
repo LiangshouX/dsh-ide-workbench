@@ -720,3 +720,59 @@ test('P0-02b: Windows 8.3 short paths (RUNNER~1) resolve inside canonical worksp
     error => error.status === 403,
   )
 })
+
+test('P0-02c: persisted settings roots and host sessionPaths are authorized while unreferenced outside paths remain 403', async (t) => {
+  const profile = await mkdtemp(join(tmpdir(), 'iwb-p02c-prof-'))
+  const registered = await mkdtemp(join(tmpdir(), 'iwb-p02c-reg-'))
+  const persistedLast = await mkdtemp(join(tmpdir(), 'iwb-p02c-last-'))
+  const sessionDir = await mkdtemp(join(tmpdir(), 'iwb-p02c-sess-'))
+  const outside = await mkdtemp(join(tmpdir(), 'iwb-p02c-out-'))
+  t.after(async () => {
+    await rm(profile, { recursive: true, force: true })
+    await rm(registered, { recursive: true, force: true })
+    await rm(persistedLast, { recursive: true, force: true })
+    await rm(sessionDir, { recursive: true, force: true })
+    await rm(outside, { recursive: true, force: true })
+  })
+  process.env.DSH_PROFILE_DIR = profile
+
+  await mkdir(join(profile, 'ide-workbench'), { recursive: true })
+  await writeFile(
+    join(profile, 'ide-workbench', 'settings.json'),
+    JSON.stringify({
+      version: 4,
+      lastRoot: persistedLast,
+      projectRoots: { [persistedLast]: persistedLast },
+    }),
+    'utf8',
+  )
+  await writeFile(join(persistedLast, 'from-last.txt'), 'persisted-ok', 'utf8')
+  await writeFile(join(sessionDir, 'from-session.txt'), 'session-ok', 'utf8')
+  await writeFile(join(outside, 'secret.txt'), 'blocked', 'utf8')
+
+  const { ctx, routes, disposers } = fakeHostContext({
+    workspaces: [{ id: 'ws-1', path: registered, title: 'ws-1' }],
+  })
+  ctx.workspaceRegistry.sessionPaths = new Map([['sess-1', sessionDir]])
+  t.after(() => { for (const d of disposers) d() })
+  apply(ctx)
+
+  const readPersisted = await callApiRoute(routes, 'fs.read', { root: persistedLast, path: 'from-last.txt' })
+  assert.equal(readPersisted.status, 200)
+  assert.equal(readPersisted.json.value.content, 'persisted-ok')
+
+  const readSession = await callApiRoute(routes, 'fs.read', { root: sessionDir, path: 'from-session.txt' })
+  assert.equal(readSession.status, 200)
+  assert.equal(readSession.json.value.content, 'session-ok')
+
+  const deniedOutside = await callApiRoute(routes, 'fs.read', { root: outside, path: 'secret.txt' })
+  assert.equal(deniedOutside.status, 403)
+  assert.equal(deniedOutside.json.ok, false)
+
+  // UI regression guardrails for Welcome smudge removal & DSH native Settings non-overlapping header.
+  const stylesSource = await readFile(join(pkgRoot, 'src/client/styles.js'), 'utf8')
+  assert.doesNotMatch(stylesSource, /\.iwb-welcome::before/, 'welcome screen must not paint a radial ::before smudge')
+  assert.match(stylesSource, /\.iwb-settings-header\s*\{[^}]*position:\s*relative/, 'native settings header must not float transparently over scrolled rows')
+  const editorAreaSource = await readFile(join(pkgRoot, 'src/client/EditorArea.jsx'), 'utf8')
+  assert.match(editorAreaSource, /iwb-welcome-shortcuts/, 'welcome screen renders quick-action shortcut rows')
+})

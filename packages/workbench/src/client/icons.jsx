@@ -49,48 +49,30 @@ function toolDot(cx, cy, r, key) {
 }
 
 /**
- * The Project window: the file tree.
- *
- * A spine with two arms, each ending in a node. The first version of this
- * mark was a COMB - a spine with three arms ending in three boxes - and on
- * the screen it read as a pile of books: six thin strokes at 20 pixels are
- * mush, and three boxes of 4 pixels are noise.
- *
- * The tree is therefore drawn with the fewest marks that still say "tree":
- * one spine, two arms, two SOLID nodes. A solid dot stays sharp at any size;
- * an outline of a few pixels does not.
+ * The Project window: JetBrains New UI folder glyph with a crisp tab lip.
  */
 export function IconProject(props = {}) {
   return tool([
-    toolPath('M5 5.2v9.2', { key: 'spine' }),
-    toolPath('M5 8.4h3.9', { key: 'arm1' }),
-    toolPath('M5 13.2h3.9', { key: 'arm2' }),
-    toolDot(11.5, 8.4, 2.3, 'leaf1'),
-    toolDot(11.5, 13.2, 2.3, 'leaf2'),
+    toolPath(
+      'M2.6 5.8c0-.95.77-1.72 1.72-1.72h3.65c.5 0 .97.22 1.3.6l1.05 1.24h5.36c.95 0 1.72.77 1.72 1.72v6.64c0 .95-.77 1.72-1.72 1.72H4.32c-.95 0-1.72-.77-1.72-1.72V5.8z',
+      { key: 'folder' },
+    ),
+    toolPath('M2.8 8.2h14.4', { key: 'crease', strokeOpacity: 0.45 }),
   ], props)
 }
 
 /**
- * The Commit window: the changes that are waiting to be committed.
- *
- * A sheet split down the middle, with a mark on the changed side. The old
- * mark (two dots joined by a line, with a tick) was the same drawing as the
- * Git window - two windows that look alike are two windows nobody can tell
- * apart.
+ * The Commit window: JetBrains New UI Git commit node (central commit ring + timeline arms).
  */
 export function IconCommit(props = {}) {
   return tool([
-    React.createElement('rect', {
-      key: 'sheet', x: 2.8, y: 3.6, width: 14.4, height: 12.8, rx: 3,
+    React.createElement('circle', {
+      key: 'ring', cx: 10, cy: 10, r: 3.35,
       fill: 'none', stroke: 'currentColor', strokeWidth: 1.55,
     }),
-    toolPath('M10 3.6v12.8', { key: 'split' }),
-    // The mark of the change: SOLID, because an outline of three pixels is
-    // invisible.
-    React.createElement('rect', {
-      key: 'mark', x: 5.1, y: 7.5, width: 3.6, height: 2.2, rx: 1.1,
-      fill: 'currentColor', stroke: 'none',
-    }),
+    toolDot(10, 10, 1.2, 'core'),
+    toolPath('M2.5 10h4.15', { key: 'left' }),
+    toolPath('M13.35 10h4.15', { key: 'right' }),
   ], props)
 }
 
@@ -129,28 +111,24 @@ export function IconTerminal(props = {}) {
 }
 
 /**
- * The mark of the workbench itself: a window divided into the four tool
- * windows, with one of them lit.
- *
- * It is the only mark of the set that is not about a file, a diff or a
- * commit - it is about the PLACE, and the empty state of the workbench is
- * the one place that needs to say so.
+ * The mark of the workbench itself: an IDE frame with a sidebar pane and
+ * crisp `< / >` code brackets inside the editor canvas.
  */
 export function WorkbenchMark(props = {}) {
   const size = props.size ?? 56
   const common = {
     width: size, height: size, viewBox: '0 0 24 24', 'aria-hidden': true,
-    fill: 'none', stroke: 'currentColor', strokeWidth: 1.3,
+    fill: 'none', stroke: 'currentColor', strokeWidth: 1.5,
     strokeLinecap: 'round', strokeLinejoin: 'round',
   }
   return React.createElement('svg', { ...common, ...props, width: props.width ?? size, height: props.height ?? size },
-    React.createElement('rect', { key: 'frame', x: 2.6, y: 2.6, width: 18.8, height: 18.8, rx: 5 }),
-    React.createElement('path', { key: 'v', d: 'M12 2.6v18.8' }),
-    React.createElement('path', { key: 'h', d: 'M2.6 12h18.8' }),
-    React.createElement('rect', {
-      key: 'lit', x: 4.8, y: 4.8, width: 5.4, height: 5.4, rx: 1.8,
-      fill: 'currentColor', stroke: 'none',
-    }),
+    React.createElement('rect', { key: 'frame', x: 2.5, y: 3.3, width: 19, height: 17.4, rx: 4 }),
+    React.createElement('path', { key: 'sidebar', d: 'M8 3.6v16.8', strokeOpacity: 0.45 }),
+    React.createElement('path', { key: 'dot1', d: 'M5.2 7.2h.1', strokeWidth: 2.1 }),
+    React.createElement('path', { key: 'dot2', d: 'M5.2 10.4h.1', strokeWidth: 2.1, strokeOpacity: 0.6 }),
+    React.createElement('path', { key: 'codeL', d: 'M12.3 9.7L10.3 12l2 2.3' }),
+    React.createElement('path', { key: 'codeR', d: 'M16.9 9.7l2 2.3-2 2.3' }),
+    React.createElement('path', { key: 'slash', d: 'M15.3 9.1l-1.4 5.8', strokeOpacity: 0.75 }),
   )
 }
 

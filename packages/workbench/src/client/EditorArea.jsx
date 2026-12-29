@@ -18,8 +18,8 @@ import { ConflictResolver } from './ConflictResolver.jsx'
 import { FindBar } from './FindBar.jsx'
 import { ChevronDown, ConfirmModal, ContextMenu, ErrorBoundary, Kbd, safeRenderSlot } from './ui.jsx'
 import {
-  FileTypeIcon, IconArrowLeft, IconArrowRight, IconChrome, IconClose, IconCode, IconEdit, IconEye, IconGlobe, IconLock,
-  IconMore, IconOutline, IconPin, IconRestore, IconSave, IconSplit, StripeIcon, WorkbenchMark,
+  FileTypeIcon, IconArrowLeft, IconArrowRight, IconBranch, IconChrome, IconClose, IconCode, IconEdit, IconEye, IconFolder, IconGlobe, IconLock,
+  IconMore, IconOutline, IconPin, IconRestore, IconSave, IconSearch, IconSplit, StripeIcon, WorkbenchMark,
 } from './icons.jsx'
 import { baseName, findSeed, selectedText, shortEncoding } from './util.js'
 import { openInIdeMenu } from './ide-menu.js'
@@ -65,49 +65,92 @@ function Welcome({ store, slice }) {
   const t = store.t
   const branch = slice.status?.branch
   const repoProjects = (slice.projects ?? []).filter(project => project.isRepo === true && project.path !== slice.root)
+  const quickCommands = [
+    {
+      key: 'everywhere',
+      label: t('welcome.quickSearch'),
+      keys: ['Shift', 'Shift'],
+      onClick: () => store.openSearchEverywhere?.('all'),
+    },
+    {
+      key: 'recent',
+      label: t('welcome.quickRecent'),
+      keys: ['Ctrl', 'E'],
+      onClick: () => store.openRecentFiles?.(),
+    },
+    {
+      key: 'find',
+      label: t('welcome.quickFind'),
+      keys: (slice.shortcuts?.findInFiles ?? 'Ctrl+Shift+R').split('+'),
+      onClick: () => store.openSearchPopup?.(''),
+    },
+    {
+      key: 'scratch',
+      label: t('welcome.quickScratch'),
+      keys: ['Ctrl', 'Alt', 'Shift', 'Ins'],
+      onClick: () => store.openScratchPicker?.(),
+    },
+  ]
   const actions = [
     { key: 'project', icon: 'project', title: t('welcome.project'), shortcut: slice.shortcuts?.project ?? 'Alt+1', onClick: () => store.showTool('project') },
     { key: 'commit', icon: 'commit', title: t('welcome.commit'), shortcut: slice.shortcuts?.commit ?? 'Alt+0', onClick: () => store.showTool('commit') },
     { key: 'git', icon: 'git', title: t('welcome.git'), shortcut: slice.shortcuts?.git ?? 'Alt+9', onClick: () => store.showTool('git') },
     { key: 'terminal', icon: 'terminal', title: t('welcome.terminal'), shortcut: slice.shortcuts?.terminal ?? 'Alt+F12', onClick: () => store.showTool('terminal') },
   ]
-  // The empty workbench used to read like a README: a title, a sentence and
-  // four rows of shortcut. It is now the FRONT DOOR - a mark, a sentence, and
-  // the four tool windows as cards you can walk into.
+
   return React.createElement('div', { className: 'iwb-welcome' },
     React.createElement('div', { className: 'iwb-welcome-card' },
-      React.createElement('div', { className: 'iwb-welcome-mark' },
-        React.createElement(WorkbenchMark, { size: 44 })),
-      React.createElement('h1', { className: 'iwb-welcome-title' }, t('welcome.title')),
-      React.createElement('p', { className: 'iwb-welcome-sub' }, t('welcome.subtitle')),
+      React.createElement('div', { className: 'iwb-welcome-hero' },
+        React.createElement('div', { className: 'iwb-welcome-mark' },
+          React.createElement(WorkbenchMark, { size: 28 })),
+        React.createElement('h1', { className: 'iwb-welcome-title' }, t('welcome.title')),
+        React.createElement('p', { className: 'iwb-welcome-sub' }, t('welcome.subtitle')),
+        slice.root
+          ? React.createElement('div', { className: 'iwb-welcome-context-bar' },
+              React.createElement('span', { className: 'iwb-welcome-chip', title: slice.root },
+                React.createElement(IconFolder, { width: 13, height: 13 }),
+                React.createElement('span', { className: 'iwb-welcome-meta-path' }, slice.root)),
+              slice.status?.isRepo === true
+                ? React.createElement('span', { className: 'iwb-welcome-chip iwb-welcome-chip-repo' },
+                    React.createElement(IconBranch, { width: 12, height: 12 }),
+                    React.createElement('span', { className: 'iwb-welcome-meta-value' },
+                      slice.status.detached === true ? t('git.detached') : (branch ?? 'HEAD')))
+                : React.createElement('span', { className: 'iwb-welcome-chip iwb-welcome-chip-muted' }, t('welcome.noRepo')),
+              slice.status?.isRepo !== true && repoProjects.length > 0
+                ? React.createElement('button', {
+                    type: 'button',
+                    className: 'iwb-welcome-chip iwb-welcome-chip-btn',
+                    onClick: () => store.openProjectPicker(),
+                  }, t('project.chooseRepo'))
+                : null,
+            )
+          : null,
+      ),
+
+      React.createElement('div', { className: 'iwb-welcome-shortcuts' },
+        quickCommands.map(cmd => React.createElement('button', {
+          key: cmd.key,
+          type: 'button',
+          className: 'iwb-welcome-shortcut-row',
+          onClick: cmd.onClick,
+        },
+          React.createElement('span', { className: 'iwb-welcome-shortcut-label' }, cmd.label),
+          React.createElement('span', { className: 'iwb-welcome-shortcut-keys' },
+            cmd.keys.map((k, idx) => React.createElement(Kbd, { key: `${cmd.key}:${idx}` }, k))),
+        )),
+      ),
+
       React.createElement('div', { className: 'iwb-welcome-grid' },
         actions.map(action => React.createElement('button', {
           key: action.key, type: 'button', className: 'iwb-welcome-action', onClick: action.onClick,
         },
           React.createElement('span', { className: 'iwb-welcome-action-icon' },
-            React.createElement(StripeIcon, { tool: action.icon, size: 22 })),
-          React.createElement('span', { className: 'iwb-welcome-action-name' }, action.title),
-          React.createElement('span', { className: 'iwb-welcome-action-key' }, action.shortcut),
+            React.createElement(StripeIcon, { tool: action.icon, size: 18 })),
+          React.createElement('span', { className: 'iwb-welcome-action-body' },
+            React.createElement('span', { className: 'iwb-welcome-action-name' }, action.title),
+            React.createElement('span', { className: 'iwb-welcome-action-key' }, action.shortcut)),
         )),
       ),
-      React.createElement('div', { className: 'iwb-welcome-meta' },
-        slice.status?.isRepo === true
-          ? React.createElement('span', null,
-              React.createElement('span', { className: 'iwb-welcome-meta-label' }, t('welcome.branch')),
-              React.createElement('span', { className: 'iwb-welcome-meta-value' },
-                slice.status.detached === true ? t('git.detached') : (branch ?? 'HEAD')))
-          : React.createElement('span', { className: 'iwb-welcome-meta-label' }, t('welcome.noRepo')),
-        React.createElement('span', { className: 'iwb-welcome-meta-path' }, slice.root),
-      ),
-      slice.status?.isRepo !== true && repoProjects.length > 0
-        ? React.createElement('div', { className: 'iwb-welcome-hint' },
-            React.createElement('span', null, t('project.noRepoHint')),
-            React.createElement('button', {
-              type: 'button', className: 'iwb-textbtn iwb-small',
-              onClick: () => store.openProjectPicker(),
-            }, t('project.chooseRepo')),
-          )
-        : null,
     ),
   )
 }

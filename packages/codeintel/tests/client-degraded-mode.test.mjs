@@ -170,3 +170,53 @@ test('the degraded mode starts no language server', async () => {
   const started = calls.filter(call => /lsp\.(start|restart)/.test(call.url))
   assert.deepEqual(started, [], 'no language server is started without the core')
 })
+
+test('when workbench bundle symbol is present, native settings section registers immediately in healthy mode without false degraded warning', async () => {
+  const mod = await loadModule()
+  const sym = Symbol.for('dsh.ide-workbench.codemirror')
+  const disposers = []
+  const settingsSlots = []
+  const ctx = {
+    locale: {
+      bind: () => key => mod.en[key] ?? key,
+      register: () => () => {},
+      subscribe: () => () => {},
+    },
+    slots: {
+      inject: (key, callback) => {
+        if (key === 'settings.section') callback()
+        return () => {}
+      },
+      register: (options, component) => {
+        if (options?.name === 'settings.section') settingsSlots.push({ options, component })
+        return () => {}
+      },
+    },
+    effect: (fn) => {
+      const dispose = fn()
+      if (typeof dispose === 'function') disposers.push(dispose)
+      return () => {}
+    },
+  }
+  const originalFetch = globalThis.fetch
+  globalThis.fetch = async () => ({
+    ok: true,
+    status: 200,
+    async json() { return { ok: true, value: { available: [], missing: [] } } },
+  })
+  globalThis[sym] = {}
+  try {
+    mod.apply(ctx)
+    assert.equal(settingsSlots.length, 1, 'native settings.section is registered right away')
+    await new Promise(r => { setTimeout(r, 1560) })
+    const html = renderToStaticMarkup(React.createElement(settingsSlots[0].component))
+    assert.doesNotMatch(html, new RegExp(mod.en['codeintel.degradedTitle']), 'no false workbench-missing banner after grace timer')
+    assert.match(html, /iwb-codeintel-settings-stack/, 'renders card-grouped settings stack')
+    assert.match(html, /iwb-switch/, 'renders capsule switch controls')
+    assert.match(html, /data-dsh-ide-codeintel/, 'embeds codeintel stylesheet in standalone settings view')
+  } finally {
+    delete globalThis[sym]
+    globalThis.fetch = originalFetch
+    for (const dispose of disposers) dispose()
+  }
+})

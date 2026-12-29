@@ -182,181 +182,158 @@ export const CSS = `
  */
 .iwb-settings-section { width: 100%; }
 
-.iwb-settings {
+.iwb-codeintel-settings-page {
   container-type: inline-size;
   container-name: iwb-settings;
   width: 100%;
-  max-width: 720px;
-  padding: 8px 0;
+  max-width: 760px;
+  padding: 0;
   color: var(--iwb-fg);
   font-family: var(--iwb-font);
-  font-size: 14px;
+  font-size: 13.5px;
   line-height: 1.45;
 }
 
-.iwb-settings *, .iwb-settings *::before, .iwb-settings *::after { box-sizing: border-box; }
-
-.iwb-settings :where(button, input, select) { font: inherit; color: inherit; }
-
-.iwb-settings :where(button) { background: none; border: 0; padding: 0; cursor: pointer; }
-
-.iwb-settings-group { margin: 0; }
-
-.iwb-settings-group + .iwb-settings-group {
-  margin-top: 20px; padding-top: 18px; border-top: 1px solid var(--iwb-divider);
+.iwb-codeintel-settings-page .iwb-settings-page-title {
+  margin: 0 0 14px; color: var(--iwb-fg); font-size: 18px;
+  line-height: 28px; font-weight: 600; letter-spacing: -.01em;
 }
 
-.iwb-settings-group-title {
-  margin: 0; color: var(--iwb-fg); font-size: 15px; font-weight: 600; line-height: 24px;
-  letter-spacing: 0; text-transform: none;
+.iwb-codeintel-settings-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 22px;
 }
 
-.iwb-settings-group-desc { margin: 2px 0 0; max-width: 560px; color: var(--iwb-muted); font-size: 12px; line-height: 18px; }
-
-.iwb-settings-rows { display: flex; flex-direction: column; margin-top: 4px; }
-
-.iwb-settings-row {
-  display: flex; align-items: center; gap: 24px; min-height: 48px; padding: 12px 0;
-  border-bottom: .5px solid var(--iwb-divider);
+.iwb-codeintel-settings-stack .iwb-settings-group + .iwb-settings-group {
+  margin-top: 0;
+  padding-top: 0;
+  border-top: 0;
 }
 
-.iwb-settings-rows > .iwb-settings-row:last-child { border-bottom: 0; }
-
-.iwb-settings-label { flex: 1 1 auto; min-width: 0; }
-
-.iwb-settings-title { color: var(--iwb-fg); font-size: 14px; line-height: 22px; }
-
-.iwb-settings-hint { margin-top: 2px; color: var(--iwb-muted); font-size: 12px; line-height: 18px; }
-
-.iwb-settings-control {
-  flex: 0 0 auto; margin-left: auto; display: flex; align-items: center; justify-content: flex-end; gap: 8px;
+.iwb-codeintel-settings-stack .iwb-settings-group-head {
+  display: flex; align-items: center; gap: 10px; margin-bottom: 10px;
 }
 
-.iwb-settings-control input[type="text"], .iwb-settings-control input[type="number"],
-.iwb-settings-control select,
-.iwb-settings-field-control input[type="text"], .iwb-settings-field-control input[type="number"],
-.iwb-settings-field-control select,
-.iwb-settings-language input[type="number"] {
-  height: 32px; min-width: 0; padding: 0 10px; color: var(--iwb-fg);
-  border: 1px solid var(--iwb-border-strong); border-radius: 6px; background: var(--iwb-bg);
-  font-size: 13px; outline: none; transition: border-color .12s ease, box-shadow .12s ease;
+.iwb-codeintel-settings-stack .iwb-settings-group-title {
+  margin: 0; color: var(--iwb-fg); font-size: 14px; font-weight: 600; line-height: 1.4;
 }
 
-.iwb-settings-control input[type="text"], .iwb-settings-field-control input[type="text"] { width: 300px; }
-
-.iwb-settings-control select, .iwb-settings-field-control select { width: 220px; padding-right: 26px; }
-
-.iwb-settings-control input[type="number"], .iwb-settings-field-control input[type="number"] {
-  width: 96px; padding-right: 8px; text-align: right; font-variant-numeric: tabular-nums;
+.iwb-codeintel-settings-stack .iwb-settings-group-desc {
+  margin: 2px 0 0; max-width: 62ch; color: var(--iwb-muted); font-size: 12px; line-height: 1.45;
 }
 
-.iwb-settings-control :is(input[type="text"], input[type="number"], select):hover,
-.iwb-settings-field-control :is(input[type="text"], input[type="number"], select):hover,
-.iwb-settings-language input[type="number"]:hover { border-color: var(--iwb-muted); }
-
-.iwb-settings-control :is(input[type="text"], input[type="number"], select):focus,
-.iwb-settings-field-control :is(input[type="text"], input[type="number"], select):focus,
-.iwb-settings-language input[type="number"]:focus {
-  border-color: var(--iwb-accent); box-shadow: 0 0 0 1px var(--iwb-accent);
+.iwb-codeintel-settings-stack .iwb-settings-rows {
+  display: flex; flex-direction: column; margin-top: 4px;
+  background: var(--iwb-panel); border: 1px solid var(--iwb-border);
+  border-radius: 10px; padding: 2px 16px;
 }
 
-.iwb-settings-control input[type="checkbox"] {
-  width: 16px; height: 16px; margin: 0; accent-color: var(--iwb-accent); cursor: pointer;
+.iwb-codeintel-settings-stack .iwb-settings-row {
+  display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center;
+  gap: 4px 16px; padding: 13px 0;
+  border-bottom: 1px solid color-mix(in srgb, var(--iwb-border) 65%, transparent);
 }
 
-.iwb-settings-value { color: var(--iwb-muted); font-size: 13px; }
-
-/* A block of related fields: the numbers keep their own label above them
-   and the block takes a third of the height of one row per number. */
-.iwb-settings-subgroup { padding: 10px 0 4px; }
-
-.iwb-settings-subgroup-title {
-  margin-bottom: 8px; color: var(--iwb-muted); font-size: 11px; font-weight: 600;
-  letter-spacing: .04em; text-transform: uppercase;
+.iwb-codeintel-settings-stack .iwb-settings-rows > .iwb-settings-row:last-child {
+  border-bottom: 0;
 }
 
-.iwb-settings-fields {
-  display: grid; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr));
-  gap: 12px 20px;
+.iwb-codeintel-settings-stack .iwb-settings-label { grid-column: 1; min-width: 0; }
+.iwb-codeintel-settings-stack .iwb-settings-title { color: var(--iwb-fg); font-size: 13.5px; font-weight: 500; line-height: 1.45; }
+.iwb-codeintel-settings-stack .iwb-settings-hint { margin-top: 3px; max-width: 62ch; color: var(--iwb-muted); font-size: 12px; line-height: 1.45; }
+
+.iwb-codeintel-settings-stack .iwb-settings-control {
+  grid-column: 2; justify-self: end;
+  display: flex; align-items: center; justify-content: flex-end; gap: 8px;
 }
 
-.iwb-settings-field { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
-
-.iwb-settings-field-label { color: var(--iwb-fg); font-size: 12.5px; line-height: 18px; }
-
-.iwb-settings-field-hint { color: var(--iwb-muted); font-size: 11px; line-height: 16px; }
-
-.iwb-settings-field-control { display: flex; }
-
-/* The language servers: one compact line per language. */
-.iwb-settings-languages { display: flex; flex-wrap: wrap; gap: 6px 18px; }
-
-.iwb-settings-language {
-  display: inline-flex; align-items: center; gap: 6px; min-width: 0;
-  font-size: 12.5px; color: var(--iwb-fg);
+.iwb-codeintel-settings-stack .iwb-settings-control input[type="text"],
+.iwb-codeintel-settings-stack .iwb-settings-control input[type="number"],
+.iwb-codeintel-settings-stack .iwb-settings-control select,
+.iwb-codeintel-settings-stack .iwb-settings-language input[type="number"] {
+  height: 30px; min-width: 0; padding: 0 10px; color: var(--iwb-fg);
+  border: 1px solid var(--iwb-border-strong); border-radius: 6px; background: var(--iwb-panel-2);
+  font-size: 12.5px; outline: none; transition: border-color .12s ease, box-shadow .12s ease;
 }
 
-/* The switch and the name of the language: one label, so clicking the name
-   switches the language off. The ceiling input stands outside of it - a
-   label hands its click to the first control it holds. */
-.iwb-settings-language-toggle { display: inline-flex; align-items: center; gap: 6px; min-width: 0; }
-
-.iwb-settings-language input[type="checkbox"] {
-  width: 16px; height: 16px; margin: 0; accent-color: var(--iwb-accent); cursor: pointer;
+.iwb-codeintel-settings-stack .iwb-settings-control input[type="text"] { width: min(230px, 100%); }
+.iwb-codeintel-settings-stack .iwb-settings-control select { width: 196px; padding-right: 26px; }
+.iwb-codeintel-settings-stack .iwb-settings-control input[type="number"] {
+  width: 78px; padding-right: 8px; text-align: center; font-variant-numeric: tabular-nums;
 }
 
-.iwb-settings-language-name { white-space: nowrap; }
-
-.iwb-settings-language-command {
-  color: var(--iwb-muted); font-size: 11px; font-family: var(--iwb-mono);
-  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+.iwb-codeintel-settings-stack .iwb-switch {
+  position: relative; display: inline-flex; flex: 0 0 auto; width: 36px; height: 20px;
+}
+.iwb-codeintel-settings-stack .iwb-switch input[type="checkbox"] {
+  appearance: none; -webkit-appearance: none; box-sizing: border-box;
+  position: absolute; inset: 0; width: 36px; height: 20px; margin: 0;
+  border: 0; border-radius: 999px; corner-shape: round;
+  background: var(--dsw-alias-border-l3, var(--iwb-border-strong));
+  cursor: pointer; transition: background 120ms ease;
+}
+.iwb-codeintel-settings-stack .iwb-switch input[type="checkbox"]:checked {
+  background: var(--dsw-alias-brand-primary, var(--iwb-accent));
+}
+.iwb-codeintel-settings-stack .iwb-switch-thumb {
+  position: absolute; top: 2px; left: 2px; width: 16px; height: 16px;
+  border-radius: 50%; corner-shape: round; pointer-events: none;
+  background: var(--dsw-alias-switch-thumb, var(--iwb-bg));
+  transition: transform 120ms ease, background 120ms ease;
+}
+.iwb-codeintel-settings-stack .iwb-switch input[type="checkbox"]:checked + .iwb-switch-thumb {
+  transform: translateX(16px);
+  background: var(--dsw-alias-label-primary-foreground, var(--iwb-bg));
 }
 
-/* The ceiling of one language: narrow, because the row is a compact line and
-   not a settings row. */
-.iwb-settings-language input[type="number"] {
-  width: 76px; padding-right: 8px; text-align: right; font-variant-numeric: tabular-nums;
+.iwb-codeintel-settings-stack .iwb-settings-note {
+  margin: 10px 0 4px; padding: 10px 12px; border-radius: 8px;
+  background: var(--iwb-panel-2); border: 1px solid var(--iwb-border);
+  color: var(--iwb-muted); font-size: 12px; line-height: 1.5;
+  display: flex; flex-direction: column; gap: 4px;
+}
+.iwb-codeintel-settings-stack .iwb-settings-note-warn {
+  border-color: color-mix(in srgb, var(--iwb-warn) 45%, var(--iwb-border));
+  background: color-mix(in srgb, var(--iwb-warn) 9%, var(--iwb-panel));
+  color: var(--iwb-fg);
+}
+.iwb-codeintel-settings-stack .iwb-settings-note-title { font-weight: 600; color: var(--iwb-warn); }
+
+.iwb-codeintel-settings-stack .iwb-settings-warning {
+  margin: 6px 0; padding: 8px 11px; border-radius: 7px;
+  background: color-mix(in srgb, var(--iwb-warn) 10%, transparent);
+  color: var(--iwb-warn); font-size: 12px;
 }
 
-.iwb-settings-language-unit { color: var(--iwb-muted); font-size: 11px; }
-
-.iwb-settings-shortcut {
-  display: inline-flex; align-items: center; justify-content: center; min-width: 150px; height: 32px; padding: 0 12px;
-  border: 1px solid var(--iwb-border-strong); border-radius: 7px; background: var(--iwb-panel-2);
-  color: var(--iwb-fg); font-family: var(--iwb-mono); font-size: 12px; letter-spacing: .02em;
-  cursor: pointer; transition: border-color .12s ease, background .12s ease, color .12s ease;
+.iwb-codeintel-settings-stack .iwb-settings-language {
+  display: flex; align-items: center; justify-content: space-between; gap: 12px;
+  padding: 11px 0; min-width: 0; font-size: 13px; color: var(--iwb-fg);
+  border-bottom: 1px solid color-mix(in srgb, var(--iwb-border) 65%, transparent);
+}
+.iwb-codeintel-settings-stack .iwb-settings-rows > .iwb-settings-language:last-child {
+  border-bottom: 0;
+}
+.iwb-codeintel-settings-stack .iwb-settings-language-toggle {
+  display: inline-flex; align-items: center; gap: 10px; min-width: 0; flex: 1 1 auto;
+}
+.iwb-codeintel-settings-stack .iwb-settings-language-name {
+  font-weight: 500; white-space: nowrap; text-transform: capitalize;
+}
+.iwb-codeintel-settings-stack .iwb-settings-language-right {
+  display: inline-flex; align-items: center; gap: 8px; flex: 0 0 auto;
+}
+.iwb-codeintel-settings-stack .iwb-settings-language input[type="number"] {
+  width: 74px; padding-right: 6px; text-align: center; font-variant-numeric: tabular-nums;
+}
+.iwb-codeintel-settings-stack .iwb-settings-language-unit {
+  color: var(--iwb-muted); font-size: 11.5px; font-family: var(--iwb-mono);
 }
 
-.iwb-settings-shortcut:hover { border-color: var(--iwb-muted); background: var(--iwb-bg); }
-
-.iwb-settings-shortcut:focus-visible { outline: 2px solid var(--iwb-accent); outline-offset: 1px; }
-
-.iwb-settings-shortcut.iwb-capturing {
-  border-color: var(--iwb-accent); color: var(--iwb-accent); background: var(--iwb-bg);
-}
-
-.iwb-settings .iwb-textbtn {
-  display: inline-flex; align-items: center; gap: 6px; height: 30px; padding: 0 12px; border-radius: 6px;
-  border: 1px solid var(--iwb-border-strong); color: var(--iwb-fg); background: transparent; font-size: 12.5px;
-}
-
-.iwb-settings .iwb-textbtn:hover { border-color: var(--iwb-muted); background: var(--iwb-panel-2); }
-
-.iwb-settings-footer {
-  display: flex; align-items: center; gap: 12px; margin-top: 22px; padding: 10px 0 6px;
-  border-top: 1px solid var(--iwb-divider);
-  /* Keep the save feedback visible while a long settings page scrolls. */
-  position: sticky; bottom: 0; z-index: 2; background: var(--iwb-bg);
-}
-
-.iwb-settings-saved { margin-left: auto; color: var(--iwb-success); font-size: 12px; }
-
-@container iwb-settings (max-width: 520px) {
-  .iwb-settings-row { flex-wrap: wrap; gap: 8px 16px; padding: 12px 0; }
-  .iwb-settings-control { width: 100%; justify-content: flex-start; }
-  .iwb-settings-control input[type="text"] { width: 100%; }
-  .iwb-settings-control select { width: 100%; }
-  .iwb-settings-shortcut { min-width: 132px; }
+@container iwb-settings (max-width: 380px) {
+  .iwb-codeintel-settings-stack .iwb-settings-row { grid-template-columns: minmax(0, 1fr); }
+  .iwb-codeintel-settings-stack .iwb-settings-control { grid-column: 1; justify-self: start; margin-top: 4px; }
+  .iwb-codeintel-settings-stack .iwb-settings-language { flex-wrap: wrap; }
 }
 
 .iwb-modal-backdrop {
@@ -753,6 +730,7 @@ export const CSS = `
   align-items: center;
   padding: 1px 6px;
   border-radius: 999px;
+  corner-shape: round;
   font-size: 10.5px;
   line-height: 15px;
   border: 1px solid var(--iwb-border);

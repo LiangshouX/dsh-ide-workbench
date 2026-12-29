@@ -328,8 +328,9 @@ export function apply(ctx) {
 
   /**
    * Canonicalize `input` and verify that it belongs to a workspace registered
-   * in the host `workspaceRegistry` whenever the host maintains a non-empty
-   * registry list.
+   * in the host `workspaceRegistry`, an active/persisted DSH session cwd, or
+   * a workspace/project root persisted in the host's own settings document
+   * whenever the host maintains a non-empty registry list.
    *
    * @param {unknown} input candidate workspace or sub-project root
    * @returns {Promise<string>} canonical directory path
@@ -345,9 +346,33 @@ export function apply(ctx) {
       .filter(value => typeof value === 'string' && value.trim() !== '')
     const defaultDir = ctx.get?.('workingDirectory')?.defaultDirectory
     if (typeof defaultDir === 'string' && defaultDir.trim() !== '') rawCandidates.push(defaultDir)
+    // Include canonical session cwds indexed by DSH's WorkspaceRegistry (covers
+    // standalone sessions whose directory was removed from the sidebar workspace list).
+    if (ctx.workspaceRegistry?.sessionPaths instanceof Map) {
+      for (const sessionCwd of ctx.workspaceRegistry.sessionPaths.values()) {
+        if (typeof sessionCwd === 'string' && sessionCwd.trim() !== '') rawCandidates.push(sessionCwd)
+      }
+    }
+    // Include roots persisted in the host's own durable profile settings (`lastRoot`
+    // and `projectRoots`), which `workspace.list` itself hands out as `defaultRoot`.
+    try {
+      const saved = await settings.get()
+      if (typeof saved?.lastRoot === 'string' && saved.lastRoot.trim() !== '') {
+        rawCandidates.push(saved.lastRoot)
+      }
+      if (saved?.projectRoots && typeof saved.projectRoots === 'object') {
+        for (const [wsKey, projVal] of Object.entries(saved.projectRoots)) {
+          if (typeof wsKey === 'string' && wsKey.trim() !== '') rawCandidates.push(wsKey)
+          if (typeof projVal === 'string' && projVal.trim() !== '') rawCandidates.push(projVal)
+        }
+      }
+    } catch {
+      /* ignore unreadable settings */
+    }
     if (rawCandidates.length === 0) return root
+    const uniqueCandidates = [...new Set(rawCandidates)]
     const canonicalAllowed = (await Promise.all(
-      rawCandidates.map(candidate => canonicalRoot(candidate).catch(() => null)),
+      uniqueCandidates.map(candidate => canonicalRoot(candidate).catch(() => null)),
     )).filter(Boolean)
     if (canonicalAllowed.length > 0 && !canonicalAllowed.some(base => isInsidePath(base, root))) {
       throw new ApiError('forbidden', 'workspace root is not registered in the host', 403)

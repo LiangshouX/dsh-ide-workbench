@@ -26,11 +26,38 @@ import { interpolate, ImportToolchainModal, Toast } from './status.jsx'
  */
 function Row({ label, hint, children }) {
   return React.createElement('div', { className: 'iwb-settings-row' },
-    React.createElement('div', { className: 'iwb-settings-label' }, label),
-    hint === undefined || hint === ''
-      ? null
-      : React.createElement('div', { className: 'iwb-settings-hint' }, hint),
+    React.createElement('div', { className: 'iwb-settings-label' },
+      React.createElement('div', { className: 'iwb-settings-title' }, label),
+      hint === undefined || hint === ''
+        ? null
+        : React.createElement('div', { className: 'iwb-settings-hint' }, hint),
+    ),
     React.createElement('div', { className: 'iwb-settings-control' }, children))
+}
+
+function CapsuleSwitch({ checked, onChange, ariaLabel }) {
+  return React.createElement('span', { className: 'iwb-switch' },
+    React.createElement('input', {
+      type: 'checkbox',
+      checked,
+      'aria-label': ariaLabel,
+      onChange,
+    }),
+    React.createElement('span', { className: 'iwb-switch-thumb', 'aria-hidden': true }),
+  )
+}
+
+function SectionCard({ title, hint, children }) {
+  const items = Array.isArray(children) ? children : [children]
+  return React.createElement('div', { className: 'iwb-settings-group' },
+    React.createElement('div', { className: 'iwb-settings-group-head' },
+      React.createElement('div', { className: 'iwb-settings-group-meta' },
+        React.createElement('div', { className: 'iwb-settings-group-title' }, title),
+        hint ? React.createElement('div', { className: 'iwb-settings-group-desc' }, hint) : null,
+      ),
+    ),
+    React.createElement('div', { className: 'iwb-settings-rows' }, ...items),
+  )
 }
 
 /**
@@ -189,248 +216,247 @@ export function SettingsForm({ store, state }) {
   // before the policy existed says `autoExit: false`, and the host honours
   // the older switch - so the page has to show "never" (PRD-v5 鎼?.2).
   const idlePolicy = lsp.autoExit === false ? 'never' : (lsp.idlePolicy ?? 'after')
-  return React.createElement('div', { className: 'iwb-settings-group' },
-    React.createElement(DegradedNote, { store, state }),
-    React.createElement('div', { className: 'iwb-settings-group-title' }, t('settings.lspGroup')),
-    React.createElement('div', { className: 'iwb-settings-group-hint' }, t('settings.lspGroupHint')),
-    React.createElement(Row, { label: t('settings.lspEnabled'), hint: t('settings.lspEnabledHint') },
-      React.createElement('input', {
-        type: 'checkbox',
-        checked: lsp.enabled !== false,
-        onChange: event => { writeLsp({ enabled: event.target.checked }) },
-      })),
-    React.createElement(Row, { label: t('settings.lspIndexOnOpen'), hint: t('settings.lspIndexOnOpenHint') },
-      React.createElement('select', {
-        value: lsp.indexOnOpen ?? 'ask',
-        onChange: event => { writeLsp({ indexOnOpen: event.target.value }) },
-      },
-        React.createElement('option', { value: 'ask' }, t('settings.lspIndexAsk')),
-        React.createElement('option', { value: 'always' }, t('settings.lspIndexAlways')),
-        React.createElement('option', { value: 'never' }, t('settings.lspIndexNever')))),
-    React.createElement(Row, { label: t('settings.lspIdlePolicy'), hint: t('settings.lspIdlePolicyHint') },
-      React.createElement('select', {
-        value: idlePolicy,
-        onChange: event => {
-          // The switch travels with the policy: the host reads the switch, so
-          // a document that keeps `autoExit: false` while the policy says
-          // "after" would contradict itself.
-          writeLsp({ idlePolicy: event.target.value, autoExit: event.target.value !== 'never' })
-        },
-      }, IDLE_POLICIES.map(policy => React.createElement('option', { key: policy, value: policy },
-        t(`settings.lspIdlePolicy${policy.charAt(0).toUpperCase()}${policy.slice(1)}`))))),
-    idlePolicy === 'never'
-      ? React.createElement('div', { className: 'iwb-settings-warning' }, t('settings.lspIdlePolicyNeverWarning'))
-      : null,
-    React.createElement(Row, { label: t('settings.lspCancelAfter'), hint: t('settings.lspCancelAfterHint') },
-      React.createElement('input', {
-        type: 'number',
-        min: 1,
-        value: Math.round((lsp.cancelAfterMs ?? 60000) / 1000),
-        onChange: event => { writeLsp({ cancelAfterMs: Number(event.target.value) * 1000 }) },
-      })),
-    React.createElement(Row, { label: t('settings.lspRequestTimeout'), hint: t('settings.lspRequestTimeoutHint') },
-      React.createElement('input', {
-        type: 'number',
-        min: 30,
-        value: Math.round((lsp.requestTimeoutMs ?? 30000) / 1000),
-        onChange: event => { writeLsp({ requestTimeoutMs: Number(event.target.value) * 1000 }) },
-      })),
-    React.createElement(Row, { label: t('settings.lspMemoryLimit'), hint: t('settings.lspMemoryLimitHint') },
-      React.createElement('input', {
-        type: 'number',
-        min: 128,
-        value: lsp.memoryLimitMB ?? 2048,
-        onChange: event => { writeLsp({ memoryLimitMB: Number(event.target.value) }) },
-      })),
-    React.createElement(Row, { label: t('settings.lspFreeMemory'), hint: t('settings.lspFreeMemoryHint') },
-      React.createElement('input', {
-        type: 'number',
-        min: 0,
-        value: lsp.freeMemoryThresholdMB ?? 512,
-        onChange: event => { writeLsp({ freeMemoryThresholdMB: Number(event.target.value) }) },
-      })),
-    React.createElement(Row, { label: t('settings.lspHeadroom'), hint: t('settings.lspHeadroomHint') },
-      React.createElement('input', {
-        type: 'number',
-        step: '0.1',
-        min: '1',
-        value: lsp.memoryHeadroom ?? 1.5,
-        onChange: event => { writeLsp({ memoryHeadroom: Number(event.target.value) }) },
-      })),
-    React.createElement(Row, { label: t('settings.lspHardFloor'), hint: t('settings.lspHardFloorHint') },
-      React.createElement('input', {
-        type: 'number',
-        min: 0,
-        value: lsp.memoryHardFloorMB ?? 256,
-        onChange: event => { writeLsp({ memoryHardFloorMB: Number(event.target.value) }) },
-      })),
-    resources === null
-      ? null
-      : React.createElement('div', { className: 'iwb-settings-note' },
-        React.createElement('div', { className: 'iwb-settings-note-body' }, memoryNowText(store, resources)),
-        reservedMB(resources) > 0
-          ? React.createElement('div', { className: 'iwb-settings-note-body' },
-            interpolate(t('settings.lspMemoryReserved'), { reserved: reservedMB(resources) }))
-          : null,
-        // The worst case is information, not a verdict: the host reports it
-        // and never blocks on it. It belongs where the user looks at the
-        // live numbers.
-        worstCaseText(store, resources) === ''
-          ? null
-          : React.createElement('div', { className: 'iwb-settings-note-body' }, worstCaseText(store, resources))),
-    React.createElement(Row, { label: t('settings.lspBudgetRatio'), hint: t('settings.lspBudgetRatioHint') },
-      React.createElement('input', {
-        type: 'number',
-        min: '0.05',
-        max: '1',
-        step: '0.05',
-        value: lsp.budgetRatio ?? 0.25,
-        onChange: event => { writeLsp({ budgetRatio: clampBudgetRatio(event.target.value) }) },
-      })),
-    React.createElement(Row, { label: t('settings.lspMirrorPrefix'), hint: t('settings.lspMirrorPrefixHint') },
-      React.createElement('input', {
-        type: 'text',
-        placeholder: t('settings.lspMirrorPrefixPlaceholder'),
-        value: lsp.downloadMirrorPrefix ?? '',
-        onChange: event => { writeLsp({ downloadMirrorPrefix: event.target.value }) },
-      })),
-    React.createElement('div', { className: 'iwb-settings-group-title' }, t('settings.lspServersGroup')),
-    React.createElement('div', { className: 'iwb-settings-group-hint' }, t('settings.lspServersGroupHint')),
-    ...languages.map(language => {
-      const languageId = typeof language?.languageId === 'string' ? language.languageId : ''
-      if (languageId === '') return null
-      const isAvailable = (servers.available ?? []).some(item => item?.languageId === languageId)
-      const toolchain = language?.toolchain ?? null
-      const job = state?.toolchainJobs?.[languageId] ?? null
-      const isInstalling = job?.status === 'running'
-      const isManaged = language?.source === 'managed' || toolchain?.managed === true
-      const badgeLabel = isAvailable
-        ? (language.source === 'bundled'
-            ? t('lsp.toolchain.sourceBundled')
-            : isManaged
-              ? `${t('lsp.toolchain.sourceManaged')}${toolchain?.managedVersion ? ` ${toolchain.managedVersion}` : ''}`
-              : language.source === 'jdtls'
-                ? t('lsp.toolchain.sourceJava')
-                : t('lsp.toolchain.sourcePath'))
-        : t('lsp.toolchain.sourceMissing')
-      const badgeClass = isAvailable
-        ? (isManaged ? 'iwb-settings-lang-badge iwb-settings-lang-badge-managed' : 'iwb-settings-lang-badge iwb-settings-lang-badge-ok')
-        : 'iwb-settings-lang-badge'
-      // The settings of the language: the switch and its own ceiling.
-      const entry = (lsp.servers ?? {})[languageId] ?? {}
-      const ceiling = Number.isFinite(entry.memoryLimitMB) ? entry.memoryLimitMB : null
-      const written = ceilings[languageId]
-      const shown = written !== undefined
-        ? written
-        : (ceiling === null ? '' : String(ceiling))
-      const writeLanguage = (patch) => {
-        const servers = { ...(lsp.servers ?? {}) }
-        servers[languageId] = { ...entry, ...patch }
-        writeLsp({ servers })
-      }
-      return React.createElement('div', {
-        key: languageId,
-        className: 'iwb-settings-language',
-      },
-        React.createElement('div', {
-          className: 'iwb-settings-language-toggle',
-          // The title of the row is the install advice of the host: the
-          // language shows up nowhere else, so this is the last place that
-          // can say how to install it.
-          title: typeof language.hint === 'string' ? language.hint : '',
-        },
-          React.createElement('input', {
-            type: 'checkbox',
-            checked: switches[languageId] !== undefined
-              ? switches[languageId]
-              : (entry.enabled !== false && language.enabled !== false),
-            onChange: event => {
-              setSwitches(current => ({ ...current, [languageId]: event.target.checked }))
-              writeLanguage({ enabled: event.target.checked })
-            },
+  return React.createElement('div', { className: 'iwb-codeintel-settings-stack' },
+    DegradedNote({ store, state }),
+
+    SectionCard({
+      title: t('settings.lspGroup'),
+      hint: t('settings.lspGroupHint'),
+      children: [
+        Row({
+          label: t('settings.lspEnabled'),
+          hint: t('settings.lspEnabledHint'),
+          children: CapsuleSwitch({
+            checked: lsp.enabled !== false,
+            ariaLabel: t('settings.lspEnabled'),
+            onChange: event => { writeLsp({ enabled: event.target.checked }) },
           }),
-          React.createElement('span', { className: 'iwb-settings-language-name' }, languageId),
-          React.createElement('span', { className: badgeClass, title: language.resolvedPath || language.hint || '' }, badgeLabel)),
-        toolchain?.installable === true
-          ? React.createElement('div', { className: 'iwb-settings-lang-actions' },
-              isInstalling
-                ? React.createElement(React.Fragment, null,
-                    React.createElement('span', { className: 'iwb-settings-lang-badge iwb-settings-lang-badge-managed' },
-                      interpolate(t('lsp.toolchain.installing'), { percent: job.percent ?? 0 })),
-                    React.createElement('button', {
-                      type: 'button',
-                      className: 'iwb-textbtn iwb-small',
-                      onClick: () => { void store.cancelToolchainInstall?.(languageId) },
-                    }, t('common.cancel')))
-                : (!isAvailable
-                    ? React.createElement(React.Fragment, null,
-                        React.createElement('button', {
-                          type: 'button',
-                          className: 'iwb-textbtn iwb-small iwb-primary',
-                          disabled: languageId === 'go' && toolchain.prerequisiteOk === false,
-                          title: toolchain.prerequisiteHint || '',
-                          onClick: () => { void store.installToolchain?.(languageId) },
-                        }, t('lsp.toolchain.installBtn')),
-                        React.createElement('button', {
-                          type: 'button',
-                          className: 'iwb-textbtn iwb-small',
-                          onClick: () => store.openImportToolchainPopup?.(languageId, language.command),
-                        }, t('lsp.toolchain.importBtn')))
-                    : (isManaged
-                        ? React.createElement('button', {
-                            type: 'button',
-                            className: 'iwb-textbtn iwb-small',
-                            onClick: () => { void store.uninstallToolchain?.(languageId) },
-                          }, t('lsp.toolchain.uninstallBtn'))
-                        : null)))
-          : null,
-        // The ceiling of THIS language: an empty field means that the global
-        // ceiling applies (the user could otherwise only lower a language,
-        // never raise it).
+        }),
+      React.createElement(Row, { label: t('settings.lspIndexOnOpen'), hint: t('settings.lspIndexOnOpenHint') },
+        React.createElement('select', {
+          value: lsp.indexOnOpen ?? 'ask',
+          onChange: event => { writeLsp({ indexOnOpen: event.target.value }) },
+        },
+          React.createElement('option', { value: 'ask' }, t('settings.lspIndexAsk')),
+          React.createElement('option', { value: 'always' }, t('settings.lspIndexAlways')),
+          React.createElement('option', { value: 'never' }, t('settings.lspIndexNever')))),
+      React.createElement(Row, { label: t('settings.lspIdlePolicy'), hint: t('settings.lspIdlePolicyHint') },
+        React.createElement('select', {
+          value: idlePolicy,
+          onChange: event => {
+            writeLsp({ idlePolicy: event.target.value, autoExit: event.target.value !== 'never' })
+          },
+        }, IDLE_POLICIES.map(policy => React.createElement('option', { key: policy, value: policy },
+          t(`settings.lspIdlePolicy${policy.charAt(0).toUpperCase()}${policy.slice(1)}`))))),
+      idlePolicy === 'never'
+        ? React.createElement('div', { className: 'iwb-settings-warning' }, t('settings.lspIdlePolicyNeverWarning'))
+        : null,
+      React.createElement(Row, { label: t('settings.lspCancelAfter'), hint: t('settings.lspCancelAfterHint') },
+        React.createElement('input', {
+          type: 'number',
+          min: 1,
+          value: Math.round((lsp.cancelAfterMs ?? 60000) / 1000),
+          onChange: event => { writeLsp({ cancelAfterMs: Number(event.target.value) * 1000 }) },
+        })),
+      React.createElement(Row, { label: t('settings.lspRequestTimeout'), hint: t('settings.lspRequestTimeoutHint') },
+        React.createElement('input', {
+          type: 'number',
+          min: 30,
+          value: Math.round((lsp.requestTimeoutMs ?? 30000) / 1000),
+          onChange: event => { writeLsp({ requestTimeoutMs: Number(event.target.value) * 1000 }) },
+        })),
+      React.createElement(Row, { label: t('settings.lspMirrorPrefix'), hint: t('settings.lspMirrorPrefixHint') },
+        React.createElement('input', {
+          type: 'text',
+          placeholder: t('settings.lspMirrorPrefixPlaceholder'),
+          value: lsp.downloadMirrorPrefix ?? '',
+          onChange: event => { writeLsp({ downloadMirrorPrefix: event.target.value }) },
+        })),
+      ],
+    }),
+
+    React.createElement(SectionCard, { title: t('settings.lspMemoryGroup') },
+      resources === null
+        ? null
+        : React.createElement('div', { className: 'iwb-settings-note' },
+            React.createElement('div', { className: 'iwb-settings-note-body' }, memoryNowText(store, resources)),
+            reservedMB(resources) > 0
+              ? React.createElement('div', { className: 'iwb-settings-note-body' },
+                  interpolate(t('settings.lspMemoryReserved'), { reserved: reservedMB(resources) }))
+              : null,
+            worstCaseText(store, resources) === ''
+              ? null
+              : React.createElement('div', { className: 'iwb-settings-note-body' }, worstCaseText(store, resources))),
+      React.createElement(Row, { label: t('settings.lspMemoryLimit'), hint: t('settings.lspMemoryLimitHint') },
+        React.createElement('input', {
+          type: 'number',
+          min: 128,
+          value: lsp.memoryLimitMB ?? 2048,
+          onChange: event => { writeLsp({ memoryLimitMB: Number(event.target.value) }) },
+        })),
+      React.createElement(Row, { label: t('settings.lspBudgetRatio'), hint: t('settings.lspBudgetRatioHint') },
+        React.createElement('input', {
+          type: 'number',
+          min: '0.05',
+          max: '1',
+          step: '0.05',
+          value: lsp.budgetRatio ?? 0.25,
+          onChange: event => { writeLsp({ budgetRatio: clampBudgetRatio(event.target.value) }) },
+        })),
+      React.createElement(Row, { label: t('settings.lspFreeMemory'), hint: t('settings.lspFreeMemoryHint') },
         React.createElement('input', {
           type: 'number',
           min: 0,
-          'aria-label': `${languageId} ${t('settings.lspServerMemoryLimit')}`,
-          title: t('settings.lspServerMemoryLimitHint'),
-          value: shown,
-          onChange: event => {
-            const raw = event.target.value
-            const value = Number(raw)
-            // An empty field means "no ceiling of its own": a number the
-            // user did not type - and no zero - may not be written.
-            if (raw !== '' && !Number.isFinite(value)) return
-            setCeilings(current => ({ ...current, [languageId]: raw }))
-            // An empty field means "no ceiling of its own": the number goes
-            // away, so the global ceiling applies again.
-            writeLanguage(raw === '' ? { memoryLimitMB: undefined } : { memoryLimitMB: value })
+          value: lsp.freeMemoryThresholdMB ?? 512,
+          onChange: event => { writeLsp({ freeMemoryThresholdMB: Number(event.target.value) }) },
+        })),
+      React.createElement(Row, { label: t('settings.lspHeadroom'), hint: t('settings.lspHeadroomHint') },
+        React.createElement('input', {
+          type: 'number',
+          step: '0.1',
+          min: '1',
+          value: lsp.memoryHeadroom ?? 1.5,
+          onChange: event => { writeLsp({ memoryHeadroom: Number(event.target.value) }) },
+        })),
+      React.createElement(Row, { label: t('settings.lspHardFloor'), hint: t('settings.lspHardFloorHint') },
+        React.createElement('input', {
+          type: 'number',
+          min: 0,
+          value: lsp.memoryHardFloorMB ?? 256,
+          onChange: event => { writeLsp({ memoryHardFloorMB: Number(event.target.value) }) },
+        })),
+    ),
+
+    React.createElement(SectionCard, { title: t('settings.lspServersGroup'), hint: t('settings.lspServersGroupHint') },
+      ...languages.map(language => {
+        const languageId = typeof language?.languageId === 'string' ? language.languageId : ''
+        if (languageId === '') return null
+        const isAvailable = (servers.available ?? []).some(item => item?.languageId === languageId)
+        const toolchain = language?.toolchain ?? null
+        const job = state?.toolchainJobs?.[languageId] ?? null
+        const isInstalling = job?.status === 'running'
+        const isManaged = language?.source === 'managed' || toolchain?.managed === true
+        const badgeLabel = isAvailable
+          ? (language.source === 'bundled'
+              ? t('lsp.toolchain.sourceBundled')
+              : isManaged
+                ? `${t('lsp.toolchain.sourceManaged')}${toolchain?.managedVersion ? ` ${toolchain.managedVersion}` : ''}`
+                : language.source === 'jdtls'
+                  ? t('lsp.toolchain.sourceJava')
+                  : t('lsp.toolchain.sourcePath'))
+          : t('lsp.toolchain.sourceMissing')
+        const badgeClass = isAvailable
+          ? (isManaged ? 'iwb-settings-lang-badge iwb-settings-lang-badge-managed' : 'iwb-settings-lang-badge iwb-settings-lang-badge-ok')
+          : 'iwb-settings-lang-badge'
+        const entry = (lsp.servers ?? {})[languageId] ?? {}
+        const ceiling = Number.isFinite(entry.memoryLimitMB) ? entry.memoryLimitMB : null
+        const written = ceilings[languageId]
+        const shown = written !== undefined
+          ? written
+          : (ceiling === null ? '' : String(ceiling))
+        const writeLanguage = (patch) => {
+          const servers = { ...(lsp.servers ?? {}) }
+          servers[languageId] = { ...entry, ...patch }
+          writeLsp({ servers })
+        }
+        return React.createElement('div', {
+          key: languageId,
+          className: 'iwb-settings-language',
+        },
+          React.createElement('div', {
+            className: 'iwb-settings-language-toggle',
+            title: typeof language.hint === 'string' ? language.hint : '',
           },
-        }))
-    }),
-    // The languages that are wanted but not installed: they are announced
-    // here, because the status bar of the plugin filters the languages the
-    // user switched off - and the two interfaces must not use the same word
-    // for two different things (review R6-3).
+            CapsuleSwitch({
+              checked: switches[languageId] !== undefined
+                ? switches[languageId]
+                : (entry.enabled !== false && language.enabled !== false),
+              ariaLabel: languageId,
+              onChange: event => {
+                setSwitches(current => ({ ...current, [languageId]: event.target.checked }))
+                writeLanguage({ enabled: event.target.checked })
+              },
+            }),
+            React.createElement('span', { className: 'iwb-settings-language-name' }, languageId),
+            React.createElement('span', { className: badgeClass, title: language.resolvedPath || language.hint || '' }, badgeLabel)),
+          React.createElement('div', { className: 'iwb-settings-language-right' },
+            toolchain?.installable === true
+              ? React.createElement('div', { className: 'iwb-settings-lang-actions' },
+                  isInstalling
+                    ? React.createElement(React.Fragment, null,
+                        React.createElement('span', { className: 'iwb-settings-lang-badge iwb-settings-lang-badge-managed' },
+                          interpolate(t('lsp.toolchain.installing'), { percent: job.percent ?? 0 })),
+                        React.createElement('button', {
+                          type: 'button',
+                          className: 'iwb-textbtn iwb-small',
+                          onClick: () => { void store.cancelToolchainInstall?.(languageId) },
+                        }, t('common.cancel')))
+                    : (!isAvailable
+                        ? React.createElement(React.Fragment, null,
+                            React.createElement('button', {
+                              type: 'button',
+                              className: 'iwb-textbtn iwb-small iwb-primary',
+                              disabled: languageId === 'go' && toolchain.prerequisiteOk === false,
+                              title: toolchain.prerequisiteHint || '',
+                              onClick: () => { void store.installToolchain?.(languageId) },
+                            }, t('lsp.toolchain.installBtn')),
+                            React.createElement('button', {
+                              type: 'button',
+                              className: 'iwb-textbtn iwb-small',
+                              onClick: () => store.openImportToolchainPopup?.(languageId, language.command),
+                            }, t('lsp.toolchain.importBtn')))
+                        : (isManaged
+                            ? React.createElement('button', {
+                                type: 'button',
+                                className: 'iwb-textbtn iwb-small',
+                                onClick: () => { void store.uninstallToolchain?.(languageId) },
+                              }, t('lsp.toolchain.uninstallBtn'))
+                            : null)))
+              : null,
+            React.createElement('input', {
+              type: 'number',
+              min: 0,
+              placeholder: String(lsp.memoryLimitMB ?? 2048),
+              'aria-label': `${languageId} ${t('settings.lspServerMemoryLimit')}`,
+              title: t('settings.lspServerMemoryLimitHint'),
+              value: shown,
+              onChange: event => {
+                const raw = event.target.value
+                const value = Number(raw)
+                if (raw !== '' && !Number.isFinite(value)) return
+                setCeilings(current => ({ ...current, [languageId]: raw }))
+                writeLanguage(raw === '' ? { memoryLimitMB: undefined } : { memoryLimitMB: value })
+              },
+            }),
+            React.createElement('span', { className: 'iwb-settings-language-unit' }, 'MB'),
+          ))
+      }),
+    ),
+
     missingLanguages.length === 0
       ? null
-      : React.createElement(React.Fragment, null,
-          React.createElement('div', { className: 'iwb-settings-group-title' }, t('settings.lspServersMissing')),
-          React.createElement('div', { className: 'iwb-settings-group-hint' }, t('settings.lspServersMissingHint')),
+      : React.createElement(SectionCard, { title: t('settings.lspServersMissing'), hint: t('settings.lspServersMissingHint') },
           ...missingLanguages.map(language => React.createElement('div', {
             key: language.languageId,
-            className: 'iwb-settings-value',
-          }, `${language.languageId} 閳?${typeof language.hint === 'string' ? language.hint : ''}`))),
-    React.createElement('div', { className: 'iwb-settings-group-title' }, t('settings.shortcuts')),
-    ...[
-      ['goToDefinition', t('settings.goToDefinitionShortcut'), t('settings.goToDefinitionShortcutHint')],
-      ['findUsages', t('settings.findUsagesShortcut'), t('settings.findUsagesShortcutHint')],
-      ['findUsagesText', t('settings.findUsagesTextShortcut'), t('settings.findUsagesTextShortcutHint')],
-      ['complete', t('settings.completeShortcut'), t('settings.completeShortcutHint')],
-    ].map(([name, label, hint]) => React.createElement(Row, { key: name, label, hint },
-      React.createElement('input', {
-        type: 'text',
-        value: shortcuts[name] ?? '',
-        onChange: event => { writeShortcut(name, event.target.value) },
-      }))))
+            className: 'iwb-settings-row',
+          },
+            React.createElement('div', {
+              className: 'iwb-settings-value',
+            }, `${language.languageId} — ${typeof language.hint === 'string' ? language.hint : ''}`)))),
+
+    React.createElement(SectionCard, { title: t('settings.shortcuts') },
+      ...[
+        ['goToDefinition', t('settings.goToDefinitionShortcut'), t('settings.goToDefinitionShortcutHint')],
+        ['findUsages', t('settings.findUsagesShortcut'), t('settings.findUsagesShortcutHint')],
+        ['findUsagesText', t('settings.findUsagesTextShortcut'), t('settings.findUsagesTextShortcutHint')],
+        ['complete', t('settings.completeShortcut'), t('settings.completeShortcutHint')],
+      ].map(([name, label, hint]) => React.createElement(Row, { key: name, label, hint },
+        React.createElement('input', {
+          type: 'text',
+          value: shortcuts[name] ?? '',
+          onChange: event => { writeShortcut(name, event.target.value) },
+        })))),
+  )
 }
 
 /**
@@ -446,20 +472,24 @@ export function SettingsForm({ store, state }) {
  *   store of the plugin
  * @returns {React.ReactElement} the group
  */
-export function CodeIntelSettings({ contract, t, store: provided }) {
+export function CodeIntelSettings({ contract, t, store: provided, standalonePage = false }) {
   const fromRegistry = useMemo(() => storeOf(contract, t), [contract, t])
   const store = provided ?? fromRegistry
   const state = useStoreState(store)
   if (store === null || state === null) {
-    return React.createElement('div', { className: 'iwb-settings-group' },
+    return React.createElement('div', { className: 'iwb-settings iwb-codeintel-settings-page' },
       React.createElement('div', { className: 'iwb-settings-note iwb-settings-note-warn' },
         React.createElement('div', { className: 'iwb-settings-note-title' }, t('codeintel.degradedTitle')),
         React.createElement('div', { className: 'iwb-settings-note-body' }, t('codeintel.degradedBody'))))
   }
-  return React.createElement(React.Fragment, null,
+  const inner = React.createElement(React.Fragment, null,
+    standalonePage ? React.createElement('h2', { className: 'iwb-settings-page-title' }, t('codeintel.settingsTitle')) : null,
     React.createElement(Toast, { store, state }),
     React.createElement(ImportToolchainModal, { store, state }),
     React.createElement(SettingsForm, { store, state }))
+  return standalonePage
+    ? React.createElement('div', { className: 'iwb-settings iwb-codeintel-settings-page' }, inner)
+    : inner
 }
 
 
