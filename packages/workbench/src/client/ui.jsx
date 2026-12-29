@@ -52,7 +52,7 @@ export function ContextMenu({ x, y, items, onClose, depth = 0, extra = null, ini
       window.removeEventListener('blur', onClose)
     }
   }, [onClose, depth])
-  const width = 264
+  const width = 236
   const estimated = items.reduce((total, item) => {
     if (item === null) return total + 9
     if (item.label !== undefined && item.action === undefined) return total + 22

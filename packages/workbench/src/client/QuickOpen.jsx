@@ -597,10 +597,9 @@ export function QuickOpen({ store, state }) {
       React.createElement('div', { className: 'iwb-quick-head' },
         React.createElement('span', { className: 'iwb-quick-lead-icon', 'aria-hidden': true },
           effectiveTab === 'actions'
-            ? React.createElement(IconCommand, { width: 14, height: 14 })
-            : React.createElement(IconSearch, { width: 14, height: 14 }),
+            ? React.createElement(IconCommand, { width: 15, height: 15 })
+            : React.createElement(IconSearch, { width: 15, height: 15 }),
         ),
-        React.createElement('span', { className: 'iwb-quick-title' }, headerTitle),
         React.createElement('input', {
           ref: inputRef,
           className: 'iwb-quick-input',
@@ -642,6 +641,8 @@ export function QuickOpen({ store, state }) {
           : unifiedItems.map((entry, position) => {
               if (entry.type === 'action') {
                 const { cmd } = entry
+                const shortCat = String(cmd.category ?? '').replace(/\s*[（(][^）)]*[）)]\s*$/, '').trim()
+                const cleanLabel = String(cmd.label ?? '').replace(/^随处搜索\s*\(Search Everywhere\):\s*/, '跳转到')
                 return React.createElement('button', {
                   key: `act:${cmd.id}`,
                   type: 'button',
@@ -650,8 +651,8 @@ export function QuickOpen({ store, state }) {
                   onClick: () => runCommand(cmd),
                 },
                   React.createElement('span', { className: 'iwb-quick-cmd-icon' }, cmd.icon),
-                  React.createElement('span', { className: 'iwb-quick-cmd-cat' }, cmd.category),
-                  React.createElement('span', { className: 'iwb-quick-name' }, cmd.label),
+                  shortCat !== '' ? React.createElement('span', { className: 'iwb-quick-cmd-cat' }, shortCat) : null,
+                  React.createElement('span', { className: 'iwb-quick-name' }, cleanLabel),
                   React.createElement('span', { className: 'iwb-spacer' }),
                   cmd.shortcut !== '' ? React.createElement(Kbd, null, cmd.shortcut) : null,
                 )

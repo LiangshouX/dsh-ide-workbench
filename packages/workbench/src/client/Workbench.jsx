@@ -68,27 +68,92 @@ function TopBar({ store, state, onOpenSettings }) {
   const ahead = typeof state.status.ahead === 'number' ? state.status.ahead : 0
   const behind = typeof state.status.behind === 'number' ? state.status.behind : 0
   const upstream = typeof state.status.upstream === 'string' ? state.status.upstream : ''
+
+  const splitRunDisplay = (cfg) => {
+    if (!cfg) return { scope: '', name: '' }
+    if (typeof cfg.script === 'string' && cfg.script !== '') {
+      const scope = typeof cfg.projectName === 'string' && cfg.projectName !== ''
+        ? cfg.projectName
+        : (typeof cfg.projectRel === 'string' && cfg.projectRel !== '.' ? cfg.projectRel : '')
+      return { scope, name: cfg.script }
+    }
+    const raw = String(cfg.label ?? '')
+    const slash = raw.indexOf(' / ')
+    if (slash > 0) return { scope: raw.slice(0, slash), name: raw.slice(slash + 3) }
+    return { scope: '', name: raw }
+  }
+
+  const activeRunDisplay = splitRunDisplay(activeRun)
+
+  const groupedRunMenuItems = useMemo(() => {
+    const out = [
+      {
+        key: 'run-anything',
+        text: t('run.anythingTitle'),
+        icon: React.createElement(IconTerminal, { width: 13, height: 13 }),
+        shortcut: 'Ctrl, Ctrl',
+        action: () => store.openRunAnything?.(),
+      },
+    ]
+    if (runConfigs.length === 0) return out
+    const groups = new Map()
+    for (const cfg of runConfigs.slice(0, 24)) {
+      const { scope, name } = splitRunDisplay(cfg)
+      const groupKey = scope || t('common.root')
+      if (!groups.has(groupKey)) {
+        groups.set(groupKey, { contextual: cfg.contextual === true, list: [] })
+      }
+      groups.get(groupKey).list.push({ cfg, name: name || cfg.label })
+    }
+    for (const [groupName, group] of groups.entries()) {
+      out.push(null)
+      out.push({
+        label: group.contextual ? `${groupName} · ${t('run.contextualBadge')}` : groupName,
+      })
+      for (const { cfg, name } of group.list) {
+        const cmdHint = typeof cfg.command === 'string' && cfg.command.length <= 26
+          ? cfg.command
+          : (typeof cfg.command === 'string' ? `${cfg.command.slice(0, 24)}…` : '')
+        out.push({
+          key: cfg.id,
+          text: name,
+          shortcut: cmdHint,
+          checked: activeRun?.id === cfg.id,
+          title: cfg.command ?? cfg.label,
+          // Selecting a configuration only makes it active; clicking the Play
+          // button executes it (standard IDE Run Configuration combo behavior).
+          action: () => { store.selectRunConfig?.(cfg.id, true) },
+        })
+      }
+    }
+    return out
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [runConfigs, activeRun?.id, t])
+
   return React.createElement('div', { className: 'iwb-topbar' },
     React.createElement('button', {
       type: 'button',
       className: 'iwb-project-select',
-      title: state.workspaceRoot,
-      onClick: event => setMenu({ x: event.clientX, y: event.clientY + 8 }),
+      title: state.root || state.workspaceRoot,
+      onClick: event => {
+        const rect = event.currentTarget.getBoundingClientRect()
+        setMenu({ x: Math.max(8, rect.left), y: rect.bottom + 4 })
+      },
     },
-      React.createElement(StripeIcon, { tool: 'project', size: 16 }),
+      React.createElement('span', { className: 'iwb-project-badge' },
+        React.createElement(StripeIcon, { tool: 'project', size: 13 })),
       React.createElement('span', { className: 'iwb-project-name' },
         workspaceTitle,
         showProject ? React.createElement('span', { className: 'iwb-project-current' }, ` / ${projectTitle}`) : null,
       ),
-      React.createElement('span', { className: 'iwb-project-path' }, state.root || state.workspaceRoot),
+      React.createElement('span', { className: 'iwb-project-caret' },
+        React.createElement(ChevronDown, { size: 11 })),
     ),
     state.status.isRepo === true
       ? React.createElement('span', { className: 'iwb-branch-chip', title: state.status.upstream ?? '' },
           React.createElement(IconGit, { width: 12, height: 12 }),
           React.createElement('span', { className: 'iwb-branch-name' }, detached ? (state.status.oid ?? 'HEAD').slice(0, 7) : (branch ?? 'HEAD')),
           detached ? React.createElement('span', { className: 'iwb-behind' }, t('git.detached')) : null,
-          // The "ahead" badge is a button: it is the only place that offers
-          // the push without a terminal (PUSH-02).
           ahead > 0
             ? React.createElement('button', {
                 type: 'button',
@@ -118,7 +183,7 @@ function TopBar({ store, state, onOpenSettings }) {
       React.createElement('button', {
         type: 'button',
         className: 'iwb-run-select',
-        title: t('run.selectConfig'),
+        title: activeRun !== null ? `${activeRun.label} (${activeRun.command ?? ''})` : t('run.selectConfig'),
         onClick: (event) => {
           if (runConfigs.length === 0) {
             store.openRunAnything?.()
@@ -128,17 +193,36 @@ function TopBar({ store, state, onOpenSettings }) {
           setRunMenu({ x: Math.max(8, rect.left), y: rect.bottom + 4 })
         },
       },
-        React.createElement('span', { className: 'iwb-run-select-label' },
-          activeRun !== null ? activeRun.label : t('run.empty'),
-        ),
+        React.createElement('span', { className: 'iwb-run-select-icon' },
+          React.createElement(IconTerminal, { width: 12, height: 12 })),
+        activeRun !== null
+          ? React.createElement(React.Fragment, null,
+              activeRunDisplay.scope !== ''
+                ? React.createElement(React.Fragment, null,
+                    React.createElement('span', { className: 'iwb-run-select-scope' }, activeRunDisplay.scope),
+                    React.createElement('span', { className: 'iwb-run-select-sep' }, '/'),
+                  )
+                : null,
+              React.createElement('span', { className: 'iwb-run-select-label' }, activeRunDisplay.name),
+            )
+          : React.createElement('span', { className: 'iwb-run-select-label iwb-run-select-empty' }, t('run.empty')),
         React.createElement(ChevronDown, { size: 11 }),
       ),
       React.createElement('button', {
         type: 'button',
         className: 'iwb-run-play',
         title: t('run.execute'),
-        onClick: () => { store.runConfiguration?.() },
-      }, React.createElement(IconPlay, { width: 11, height: 11 })),
+        onClick: () => {
+          if (activeRun === null && runConfigs.length === 0) {
+            store.openRunAnything?.()
+            return
+          }
+          store.runConfiguration?.()
+        },
+      },
+        React.createElement(IconPlay, { width: 10, height: 10 }),
+        React.createElement('span', null, label(t, 'run.playBtn', 'Run')),
+      ),
     ),
     // PRD-v8 §4.2: the top bar carries ONE button now.
     //
@@ -194,25 +278,7 @@ function TopBar({ store, state, onOpenSettings }) {
           x: runMenu.x,
           y: runMenu.y,
           onClose: () => setRunMenu(null),
-          items: [
-            {
-              key: 'run-anything',
-              text: t('run.anythingTitle'),
-              shortcut: 'Ctrl, Ctrl',
-              action: () => store.openRunAnything?.(),
-            },
-            null,
-            ...runConfigs.slice(0, 18).map(cfg => ({
-              key: cfg.id,
-              text: cfg.label,
-              shortcut: cfg.contextual ? t('run.contextualBadge') : '',
-              checked: activeRun?.id === cfg.id,
-              action: () => {
-                store.selectRunConfig?.(cfg.id, true)
-                store.runConfiguration?.(cfg)
-              },
-            })),
-          ],
+          items: groupedRunMenuItems,
         })
       : null,
   )
@@ -418,26 +484,26 @@ function StatusBar({ store, state, contract = null, renderSlot = null }) {
       ? React.createElement('span', { className: 'iwb-status-item' }, `${t('editor.line')} ${cursor.line}:${cursor.col}`)
       : null,
     lines !== undefined
-      ? React.createElement('span', { className: 'iwb-status-item' }, `${lines} ${t('editor.lines')}`)
+      ? React.createElement('span', { className: 'iwb-status-item iwb-status-lines-item' }, `${lines} ${t('editor.lines')}`)
       : null,
     // The word count belongs to the Markdown and the plain text files only
     // (A1); the store leaves it out for every other file type.
     words !== undefined
       ? React.createElement('span', {
-          className: 'iwb-status-item',
+          className: 'iwb-status-item iwb-status-words-item',
           // The number has to be explainable: the tooltip says how a mixed
           // document is counted.
           title: label(t, 'status.wordsHint', 'CJK characters count one by one; Latin text counts one word per space'),
         }, `${words} ${t('status.words')}`)
       : null,
     encoding !== undefined
-      ? React.createElement('span', { className: 'iwb-status-item' }, `${encoding} ${eol}`)
+      ? React.createElement('span', { className: 'iwb-status-item iwb-status-encoding-item' }, `${encoding} ${eol}`)
       : null,
-    React.createElement('span', { className: 'iwb-status-item' },
+    React.createElement('span', { className: 'iwb-status-item iwb-status-hint-item' },
       React.createElement(Kbd, null, state.settings?.shortcuts?.project ?? 'Alt+1'),
       React.createElement('span', { style: { marginLeft: 4 } }, t('project.title')),
     ),
-    React.createElement('span', { className: 'iwb-status-item' },
+    React.createElement('span', { className: 'iwb-status-item iwb-status-hint-item' },
       React.createElement(Kbd, null, state.settings?.shortcuts?.terminal ?? 'Alt+F12'),
       React.createElement('span', { style: { marginLeft: 4 } }, t('terminal.title')),
     ),

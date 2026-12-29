@@ -144,13 +144,12 @@ function GraphCell({ row, width, height, offset }) {
 
 function RefChip({ value }) {
   const isHead = value.startsWith('HEAD')
-  const isRemote = value.includes('/')
+  const isTag = value.startsWith('tag:')
+  const isRemote = !isHead && !isTag && value.includes('/')
   return React.createElement('span', {
+    className: `iwb-ref-chip ${isTag ? 'iwb-ref-chip-tag' : (isRemote ? 'iwb-ref-chip-remote' : '')}`.trim(),
     style: {
-      display: 'inline-flex', alignItems: 'center', height: 15, padding: '0 5px', borderRadius: 3, fontSize: 10,
-      background: isHead ? 'rgba(76,154,255,.2)' : isRemote ? 'rgba(127,127,127,.18)' : 'rgba(79,180,119,.2)',
-      color: isHead ? 'var(--iwb-accent)' : isRemote ? 'var(--iwb-muted)' : 'var(--iwb-success)',
-      maxWidth: 110, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap',
+      maxWidth: 120, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap',
     },
   }, value)
 }
@@ -954,6 +953,19 @@ function CommitDrawer({ store, git, narrow, width, onResizeStart, onClose }) {
 
   const copy = useCallback((text) => copyToClipboard(store, t, text), [store, t])
 
+  const extraBody = useMemo(() => {
+    if (!detail) return ''
+    const subj = String(detail.subject ?? '').trim()
+    let rawBody = String(detail.body ?? '').trim()
+    if (rawBody === '' || rawBody === subj) return ''
+    if (subj !== '' && rawBody.startsWith(subj)) {
+      rawBody = rawBody.slice(subj.length).trim()
+    }
+    return rawBody
+  }, [detail])
+
+  const authorInitial = detail?.author ? String(detail.author).trim().slice(0, 1).toUpperCase() : '?'
+
   return React.createElement(React.Fragment, null,
     narrow
       ? React.createElement('div', { className: 'iwb-git-drawer-backdrop', onMouseDown: onClose })
@@ -966,14 +978,27 @@ function CommitDrawer({ store, git, narrow, width, onResizeStart, onClose }) {
     },
       narrow ? null : React.createElement('div', { className: 'iwb-git-drawer-resizer', onPointerDown: onResizeStart }),
       React.createElement('div', { className: 'iwb-git-drawer-head' },
-        React.createElement('span', { className: 'iwb-git-drawer-title', title: detail?.subject ?? '' },
-          detail?.subject ?? (git.detailLoading ? t('common.loading') : '')),
+        React.createElement('span', { className: 'iwb-git-drawer-title' },
+          git.detailLoading && detail === null ? t('common.loading') : t('git.detailTitle')),
+        detail !== null
+          ? React.createElement('button', {
+              type: 'button',
+              className: 'iwb-git-drawer-sha-pill',
+              title: `${t('git.copySha')} (${detail.hash})`,
+              onClick: () => { void copy(detail.hash) },
+            },
+              React.createElement('span', null, detail.shortHash),
+              React.createElement(IconCopy, { width: 11, height: 11 }),
+            )
+          : null,
         React.createElement('span', { className: 'iwb-spacer' }),
         detail !== null
           ? React.createElement('button', {
-              type: 'button', className: 'iwb-iconbtn', title: t('git.copySha'),
-              onClick: () => { void copy(detail.hash) },
-            }, React.createElement(IconCopy, { width: 12, height: 12 }))
+              type: 'button',
+              className: 'iwb-textbtn iwb-small',
+              title: t('git.openFull'),
+              onClick: () => { void store.openCommit(detail.hash) },
+            }, t('git.openFull'))
           : null,
         React.createElement('button', {
           ref: closeRef,
@@ -986,30 +1011,50 @@ function CommitDrawer({ store, git, narrow, width, onResizeStart, onClose }) {
         : (detail === null
             ? React.createElement('div', { className: 'iwb-git-drawer-body' }, React.createElement('div', { className: 'iwb-empty' }, t('git.selectCommit')))
             : React.createElement('div', { className: 'iwb-git-drawer-body' },
-                React.createElement('div', { className: 'iwb-git-drawer-meta' },
-                  React.createElement('span', { className: 'iwb-git-drawer-sha', title: detail.hash }, detail.shortHash),
-                  React.createElement('span', null, detail.author),
-                  detail.email !== '' ? React.createElement('span', { className: 'iwb-git-detail-dim' }, detail.email) : null,
-                  React.createElement('span', { className: 'iwb-git-detail-dim' }, detail.date),
-                  ...(detail.refs ?? []).map(ref => React.createElement('span', { key: ref, className: 'iwb-ref-chip' }, ref)),
-                  detail.parents?.length > 0
-                    ? React.createElement('span', { className: 'iwb-git-detail-dim' }, `${t('git.parents')}: ${detail.parents.map(parent => parent.slice(0, 7)).join(', ')}`)
+                React.createElement('div', { className: 'iwb-git-commit-hero' },
+                  React.createElement('h3', { className: 'iwb-git-commit-subject' }, detail.subject),
+                  extraBody !== ''
+                    ? React.createElement('pre', { className: 'iwb-git-drawer-body-text' }, extraBody)
+                    : null,
+                  Array.isArray(detail.refs) && detail.refs.length > 0
+                    ? React.createElement('div', { className: 'iwb-git-commit-refs' },
+                        detail.refs.map(ref => React.createElement(RefChip, { key: ref, value: ref })),
+                      )
                     : null,
                 ),
-                React.createElement('button', {
-                  type: 'button', className: 'iwb-textbtn iwb-small iwb-git-open-full', title: t('git.openFull'),
-                  onClick: () => { void store.openCommit(detail.hash) },
-                }, t('git.openFull')),
-                detail.body !== ''
-                  ? React.createElement('pre', { className: 'iwb-git-drawer-body-text' }, detail.body)
-                  : null,
+                React.createElement('div', { className: 'iwb-git-drawer-meta' },
+                  React.createElement('div', { className: 'iwb-git-meta-row' },
+                    React.createElement('span', { className: 'iwb-git-author-avatar', 'aria-hidden': true }, authorInitial),
+                    React.createElement('span', { className: 'iwb-git-author-name' }, detail.author),
+                    detail.email !== ''
+                      ? React.createElement('span', { className: 'iwb-git-author-email' }, `<${detail.email}>`)
+                      : null,
+                  ),
+                  React.createElement('div', { className: 'iwb-git-meta-row' },
+                    React.createElement('span', { className: 'iwb-git-meta-time' }, detail.date),
+                    detail.parents?.length > 0
+                      ? React.createElement(React.Fragment, null,
+                          React.createElement('span', { className: 'iwb-git-meta-sep' }, '·'),
+                          React.createElement('span', null, `${t('git.parents')}:`),
+                          ...detail.parents.map(parent => React.createElement('span', {
+                            key: parent,
+                            className: 'iwb-git-parent-sha',
+                            title: parent,
+                          }, parent.slice(0, 7))),
+                        )
+                      : null,
+                  ),
+                ),
                 React.createElement('div', { className: 'iwb-git-drawer-section-title' },
-                  `${t('git.fileList')} · ${files.length}`,
-                  React.createElement('span', { className: 'iwb-additions' }, ` +${additions}`),
-                  React.createElement('span', { className: 'iwb-deletions' }, ` -${deletions}`),
+                  React.createElement('span', null, t('git.fileList')),
+                  React.createElement('span', { className: 'iwb-git-files-count' }, String(files.length)),
+                  React.createElement('span', { className: 'iwb-git-files-stat' },
+                    React.createElement('span', { className: 'iwb-additions' }, `+${additions}`),
+                    React.createElement('span', { className: 'iwb-deletions' }, `-${deletions}`),
+                  ),
                 ),
                 files.length === 0
-                  ? React.createElement('div', { className: 'iwb-git-detail-dim' }, t('git.noFiles'))
+                  ? React.createElement('div', { className: 'iwb-git-detail-dim', style: { padding: '4px 14px' } }, t('git.noFiles'))
                   : React.createElement(ChangedFileTree, { store, hash: detail.hash, files, width }),
               )),
     ),
@@ -1304,14 +1349,20 @@ export function GitPanel({ store, state }) {
               disabled: git.fetching === true,
               title: t('git.fetch'),
               onClick: () => { void store.fetchRemote?.() },
-            }, t('git.fetch')),
+            },
+              React.createElement(IconRefresh, { width: 12, height: 12 }),
+              React.createElement('span', null, t('git.fetch')),
+            ),
             React.createElement('button', {
               type: 'button',
               className: 'iwb-git-cluster-btn',
               disabled: git.pulling === true,
               title: t('git.pull'),
               onClick: () => { void store.pull?.() },
-            }, React.createElement(IconGitPull, { width: 12, height: 12 }), React.createElement('span', null, t('git.pull'))),
+            },
+              React.createElement(IconGitPull, { width: 12, height: 12 }),
+              React.createElement('span', null, t('git.pull')),
+            ),
             React.createElement('button', {
               type: 'button',
               className: 'iwb-git-cluster-btn iwb-stash-trigger',

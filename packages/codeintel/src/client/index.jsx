@@ -128,17 +128,26 @@ function CodeIntelCommandItems({ contract, t }) {
   const store = storeOf(contract, t)
   const state = useStoreState(store)
   if (store === null || state === null) return null
+  // CodeIntelBridge already registers semantic commands on contract.editor,
+  // which CodeEditor renders directly as structured ContextMenu rows. Avoid
+  // rendering a duplicate horizontal command strip in the extra slot.
+  if (Array.isArray(contract?.editor?.commandItems) && contract.editor.commandItems.length > 0) {
+    return null
+  }
   const commands = codeintelCommands(store)
   return React.createElement('div', { className: 'iwb-codeintel-commands' },
     commands.map(command => React.createElement('button', {
       key: command.key,
       type: 'button',
-      className: 'iwb-textbtn',
+      className: 'iwb-menu-item',
       disabled: command.enabled !== undefined && command.enabled() !== true,
       onClick: () => { command.run() },
-    }, command.shortcut === undefined || command.shortcut === ''
-      ? command.label
-      : `${command.label} (${command.shortcut})`)))
+    },
+      React.createElement('span', { className: 'iwb-menu-check' }, ''),
+      React.createElement('span', { className: 'iwb-menu-icon' }, null),
+      React.createElement('span', { className: 'iwb-menu-text' }, command.label),
+      React.createElement('span', { className: 'iwb-menu-shortcut' }, command.shortcut ?? ''),
+    )))
 }
 
 /**

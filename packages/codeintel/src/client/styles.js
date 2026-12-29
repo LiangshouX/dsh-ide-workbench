@@ -22,6 +22,22 @@ export const CSS = `
   --iwb-fg: var(--dsw-alias-label-primary, #ccd2da);
   --iwb-muted: var(--dsw-alias-label-secondary, #8a93a1);
   --iwb-accent: var(--dsw-alias-brand-primary, #4c9aff);
+  --iwb-brand: light-dark(#2563eb, #5c9cff);
+  --iwb-brand-soft: light-dark(rgba(37, 99, 235, .09), rgba(92, 156, 255, .16));
+  --iwb-brand-border: light-dark(rgba(37, 99, 235, .28), rgba(92, 156, 255, .38));
+  --iwb-elevated: light-dark(#ffffff, #1d2129);
+  --iwb-canvas-subtle: light-dark(#f6f8fa, #15181f);
+  --iwb-card-fill: light-dark(#ffffff, #1b1f27);
+  --iwb-control-fill: light-dark(#ffffff, #262c36);
+  --iwb-border-subtle: light-dark(#e5e8ef, #282d37);
+  --iwb-border-crisp: light-dark(#d4d9e2, #363d4a);
+  --iwb-ink-2: light-dark(#4b5563, #9ca3af);
+  --iwb-ink-3: light-dark(#6b7280, #7d8694);
+  --iwb-scrim: light-dark(rgba(15, 23, 42, .24), rgba(0, 0, 0, .54));
+  --iwb-popover-shadow: light-dark(
+    0 20px 46px -10px rgba(15, 23, 42, .17), 0 4px 14px -2px rgba(15, 23, 42, .08),
+    0 24px 56px -10px rgba(0, 0, 0, .58), 0 4px 14px -2px rgba(0, 0, 0, .36)
+  );
   --iwb-error: var(--dsw-alias-state-error-primary, #e2686f);
   --iwb-success: var(--dsw-alias-state-success-primary, #4fb477);
   --iwb-warn: var(--dsw-alias-state-warn-primary, #d7a24a);
@@ -138,12 +154,16 @@ export const CSS = `
 
 .iwb-textbtn.iwb-small { height: 22px; padding: 0 8px; font-size: 11.5px; }
 
-.iwb-status-item { display: inline-flex; align-items: center; gap: 4px; }
+.iwb-status-item { display: inline-flex; align-items: center; gap: 4px; white-space: nowrap; flex: 0 0 auto; }
 
 /* ── semantic analysis status (PRD-v5 §4.3) ───────────────────────────── */
-.iwb-lsp-status { display: inline-flex; align-items: center; gap: 5px; color: var(--iwb-muted); }
+.iwb-lsp-status,
+.iwb-status-item.iwb-lsp-status {
+  display: inline-flex; align-items: center; gap: 5px; color: var(--iwb-ink-2);
+  min-width: 0; max-width: 360px; flex: 0 1 auto; overflow: hidden; white-space: nowrap;
+}
 
-.iwb-lsp-status-dot { width: 6px; height: 6px; border-radius: 50%; background: currentColor; }
+.iwb-lsp-status-dot { width: 6px; height: 6px; flex: 0 0 6px; border-radius: 50%; corner-shape: round; background: currentColor; }
 
 .iwb-lsp-status-ready { color: var(--iwb-success); }
 
@@ -151,13 +171,18 @@ export const CSS = `
 
 .iwb-lsp-status-error { color: var(--iwb-error); }
 
-.iwb-lsp-status-muted { color: var(--iwb-muted); }
+.iwb-lsp-status-muted { color: var(--iwb-ink-2); }
 
-.iwb-lsp-status-label { white-space: nowrap; }
+.iwb-lsp-status-label { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
 
 .iwb-lsp-cancel {
-  border: 1px solid var(--iwb-border-strong); border-radius: 999px; padding: 0 7px;
+  border: 1px solid var(--iwb-border-crisp); border-radius: 999px; corner-shape: round; padding: 0 7px;
   background: transparent; color: var(--iwb-warn); font-size: 10px; line-height: 15px; cursor: pointer;
+  white-space: nowrap; flex: 0 0 auto;
+}
+
+.iwb-codeintel-commands {
+  display: flex; flex-direction: column; gap: 1px; width: 100%;
 }
 
 .iwb-lsp-cancel:hover { background: rgba(215, 162, 74, .14); }
@@ -220,19 +245,19 @@ export const CSS = `
 }
 
 .iwb-codeintel-settings-stack .iwb-settings-group-desc {
-  margin: 2px 0 0; max-width: 62ch; color: var(--iwb-muted); font-size: 12px; line-height: 1.45;
+  margin: 2px 0 0; max-width: 62ch; color: var(--iwb-ink-2); font-size: 12px; line-height: 1.5;
 }
 
 .iwb-codeintel-settings-stack .iwb-settings-rows {
   display: flex; flex-direction: column; margin-top: 4px;
-  background: var(--iwb-panel); border: 1px solid var(--iwb-border);
+  background: var(--iwb-card-fill); border: 1px solid var(--iwb-border-subtle);
   border-radius: 10px; padding: 2px 16px;
 }
 
 .iwb-codeintel-settings-stack .iwb-settings-row {
   display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center;
   gap: 4px 16px; padding: 13px 0;
-  border-bottom: 1px solid color-mix(in srgb, var(--iwb-border) 65%, transparent);
+  border-bottom: 1px solid var(--iwb-border-subtle);
 }
 
 .iwb-codeintel-settings-stack .iwb-settings-rows > .iwb-settings-row:last-child {
@@ -241,7 +266,7 @@ export const CSS = `
 
 .iwb-codeintel-settings-stack .iwb-settings-label { grid-column: 1; min-width: 0; }
 .iwb-codeintel-settings-stack .iwb-settings-title { color: var(--iwb-fg); font-size: 13.5px; font-weight: 500; line-height: 1.45; }
-.iwb-codeintel-settings-stack .iwb-settings-hint { margin-top: 3px; max-width: 62ch; color: var(--iwb-muted); font-size: 12px; line-height: 1.45; }
+.iwb-codeintel-settings-stack .iwb-settings-hint { margin-top: 3px; max-width: 62ch; color: var(--iwb-ink-2); font-size: 12px; line-height: 1.5; }
 
 .iwb-codeintel-settings-stack .iwb-settings-control {
   grid-column: 2; justify-self: end;
@@ -253,7 +278,7 @@ export const CSS = `
 .iwb-codeintel-settings-stack .iwb-settings-control select,
 .iwb-codeintel-settings-stack .iwb-settings-language input[type="number"] {
   height: 30px; min-width: 0; padding: 0 10px; color: var(--iwb-fg);
-  border: 1px solid var(--iwb-border-strong); border-radius: 6px; background: var(--iwb-panel-2);
+  border: 1px solid var(--iwb-border-crisp); border-radius: 6px; background: var(--iwb-control-fill);
   font-size: 12.5px; outline: none; transition: border-color .12s ease, box-shadow .12s ease;
 }
 
@@ -337,7 +362,7 @@ export const CSS = `
 }
 
 .iwb-modal-backdrop {
-  position: absolute; inset: 0; background: rgba(0, 0, 0, .45); display: flex; align-items: center; justify-content: center; z-index: 50;
+  position: absolute; inset: 0; background: var(--iwb-scrim); display: flex; align-items: center; justify-content: center; z-index: 50;
 }
 
 /* A blocking confirmation has to be above the dialog it answers: the
@@ -348,13 +373,13 @@ export const CSS = `
 .iwb-modal-backdrop.iwb-confirm-backdrop { z-index: 55; background: rgba(0, 0, 0, .6); }
 
 .iwb-modal {
-  width: min(440px, calc(100% - 40px)); border-radius: 10px; border: 1px solid var(--iwb-border-strong);
-  background: var(--iwb-overlay); box-shadow: 0 24px 60px rgba(0, 0, 0, .45); padding: 16px 18px;
+  width: min(440px, calc(100% - 40px)); border-radius: 12px; border: 1px solid var(--iwb-border-crisp);
+  background: var(--iwb-elevated); box-shadow: var(--iwb-popover-shadow); padding: 18px 20px;
 }
 
-.iwb-modal h2 { font-size: 15px; margin: 0 0 8px; }
+.iwb-modal h2 { font-size: 15px; font-weight: 600; margin: 0 0 8px; }
 
-.iwb-modal p { margin: 0 0 16px; color: var(--iwb-muted); font-size: 12.5px; white-space: pre-wrap; user-select: text; }
+.iwb-modal p { margin: 0 0 16px; color: var(--iwb-ink-2); font-size: 12.5px; line-height: 1.55; white-space: pre-wrap; user-select: text; }
 
 /* Long forms (settings) keep their title, close control and save feedback in
    place while the body scrolls; the body owns the scroll, not the modal. */
@@ -446,33 +471,33 @@ export const CSS = `
 
 .iwb-search-error { padding: 12px; color: var(--iwb-error); font-size: 12px; white-space: pre-wrap; }
 
-.iwb-quick-backdrop { position: absolute; inset: 0; z-index: 70; background: rgba(0,0,0,.38); display: flex; align-items: flex-start; justify-content: center; padding-top: 9vh; }
+.iwb-quick-backdrop { position: absolute; inset: 0; z-index: 70; background: var(--iwb-scrim); display: flex; align-items: flex-start; justify-content: center; padding-top: 8vh; }
 
 .iwb-quick {
-  width: min(680px, calc(100% - 32px)); max-height: 72%; display: flex; flex-direction: column;
-  border-radius: 10px; border: 1px solid var(--iwb-border-strong); background: var(--iwb-overlay);
-  box-shadow: 0 24px 70px rgba(0,0,0,.5); overflow: hidden;
+  width: min(680px, calc(100% - 32px)); max-height: 74%; display: flex; flex-direction: column;
+  border-radius: 12px; border: 1px solid var(--iwb-border-crisp); background: var(--iwb-elevated);
+  box-shadow: var(--iwb-popover-shadow); overflow: hidden;
 }
 
-.iwb-quick-head { display: flex; align-items: center; gap: 8px; padding: 9px 10px; border-bottom: 1px solid var(--iwb-border); }
+.iwb-quick-head { display: flex; align-items: center; gap: 8px; padding: 10px 14px; border-bottom: 1px solid var(--iwb-border-subtle); background: var(--iwb-elevated); }
 
-.iwb-quick-title { color: var(--iwb-muted); font-size: 11px; white-space: nowrap; }
+.iwb-quick-title { color: var(--iwb-ink-2); font-size: 12px; font-weight: 600; white-space: nowrap; }
 
-.iwb-quick-input { flex: 1; min-width: 80px; height: 30px; padding: 0 7px; border: 0; background: transparent; color: var(--iwb-fg); outline: none; font-size: 14px; user-select: text; }
+.iwb-quick-input { flex: 1; min-width: 80px; height: 30px; padding: 0 6px; border: 0; background: transparent; color: var(--iwb-fg); outline: none; font-size: 13.5px; user-select: text; }
 
-.iwb-quick-list { overflow: auto; padding: 4px; min-height: 40px; }
+.iwb-quick-list { overflow: auto; padding: 6px; min-height: 44px; background: var(--iwb-elevated); }
 
-.iwb-quick-row { display: flex; align-items: center; gap: 10px; width: 100%; height: 27px; padding: 0 9px; border-radius: 5px; text-align: left; }
+.iwb-quick-row { display: flex; align-items: center; gap: 10px; width: 100%; height: 32px; padding: 0 10px; border-radius: 7px; text-align: left; }
 
-.iwb-quick-row.iwb-selected { background: rgba(76,154,255,.2); }
+.iwb-quick-row.iwb-selected { background: var(--iwb-brand-soft); }
 
-.iwb-quick-name { font-size: 12.5px; white-space: nowrap; }
+.iwb-quick-name { font-size: 13px; color: var(--iwb-fg); white-space: nowrap; }
 
-.iwb-quick-dir { color: var(--iwb-muted); font-size: 10.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.iwb-quick-dir { color: var(--iwb-ink-2); font-size: 11.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
-.iwb-quick-empty { padding: 18px; text-align: center; color: var(--iwb-muted); font-size: 12px; }
+.iwb-quick-empty { padding: 24px 18px; text-align: center; color: var(--iwb-ink-2); font-size: 12.5px; }
 
-.iwb-quick-foot { padding: 6px 10px; border-top: 1px solid var(--iwb-border); color: var(--iwb-muted); font-size: 10.5px; }
+.iwb-quick-foot { padding: 7px 14px; border-top: 1px solid var(--iwb-border-subtle); background: var(--iwb-canvas-subtle); color: var(--iwb-ink-2); font-size: 11px; }
 
 /* ── Find in Files popup (FIND-01 / FIND-02) ───────────────────────────── */
 /* The popup reuses the Quick Open skeleton: the same backdrop (z-index 70,

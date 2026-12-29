@@ -611,7 +611,7 @@ export function CodeEditor({
   onSendToChat, onCompareClipboard = null, onOpenStructure = null, onOpenLocalHistory = null,
   onAnnotateBlame = null, annotateLabel = 'Annotate with Git Blame',
   blame = null, onBlameCommit = null, onBlameClose = null, closeAnnotateLabel = 'Close Git Blame',
-  chatLabels = {}, jbLabels = {}, contract = null, renderSlot = null,
+  chatLabels = {}, jbLabels = {}, contract = null, renderSlot = null, onScrollDom = null,
 }) {
   // The seam of the editor: the extensions, the key bindings and the commands
   // of the plugins arrive through it.
@@ -676,6 +676,8 @@ export function CodeEditor({
     setTimeout(() => { goToInputRef.current?.focus(); goToInputRef.current?.select?.() }, 0)
   })
   const onReadyRef = useRef(onReady)
+  const onScrollDomRef = useRef(onScrollDom)
+  onScrollDomRef.current = onScrollDom
   const getSessionRef = useRef(getSession)
   const saveSessionRef = useRef(saveSession)
   const highlightEnabledRef = useRef(highlightEnabled)
@@ -948,6 +950,7 @@ export function CodeEditor({
       getSymbols: () => extractFileSymbols(view.state.doc.toString(), pathRef.current, view.state),
     }
     onReadyRef.current?.(api)
+    onScrollDomRef.current?.(view.scrollDOM ?? null, view)
     // The grammar of the document is fetched on demand (PERF-03): the editor
     // renders without highlighting until the package arrives, and the
     // compartment then takes the grammar in place. The load belongs to this
@@ -989,6 +992,7 @@ export function CodeEditor({
           /* best-effort session snapshot */
         }
       }
+      onScrollDomRef.current?.(null, null)
       viewRef.current = null
       view.destroy()
     }

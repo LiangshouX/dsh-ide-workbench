@@ -11,6 +11,7 @@ import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useSta
 import { CodeEditor } from './CodeEditor.jsx'
 import { ImageViewer } from './ImageViewer.jsx'
 import { MarkdownView } from './MarkdownView.jsx'
+import { extractHeadingLines, interpolateScrollAnchors } from './markdown-outline.js'
 import { PdfViewer } from './PdfViewer.jsx'
 import { isPdfPath } from './pdf-view.js'
 import { DiffView } from './DiffView.jsx'
@@ -102,28 +103,19 @@ function Welcome({ store, slice }) {
     React.createElement('div', { className: 'iwb-welcome-card' },
       React.createElement('div', { className: 'iwb-welcome-hero' },
         React.createElement('div', { className: 'iwb-welcome-mark' },
-          React.createElement(WorkbenchMark, { size: 28 })),
+          React.createElement(WorkbenchMark, { size: 24 })),
         React.createElement('h1', { className: 'iwb-welcome-title' }, t('welcome.title')),
         React.createElement('p', { className: 'iwb-welcome-sub' }, t('welcome.subtitle')),
-        slice.root
-          ? React.createElement('div', { className: 'iwb-welcome-context-bar' },
-              React.createElement('span', { className: 'iwb-welcome-chip', title: slice.root },
-                React.createElement(IconFolder, { width: 13, height: 13 }),
-                React.createElement('span', { className: 'iwb-welcome-meta-path' }, slice.root)),
-              slice.status?.isRepo === true
-                ? React.createElement('span', { className: 'iwb-welcome-chip iwb-welcome-chip-repo' },
-                    React.createElement(IconBranch, { width: 12, height: 12 }),
-                    React.createElement('span', { className: 'iwb-welcome-meta-value' },
-                      slice.status.detached === true ? t('git.detached') : (branch ?? 'HEAD')))
-                : React.createElement('span', { className: 'iwb-welcome-chip iwb-welcome-chip-muted' }, t('welcome.noRepo')),
-              slice.status?.isRepo !== true && repoProjects.length > 0
-                ? React.createElement('button', {
-                    type: 'button',
-                    className: 'iwb-welcome-chip iwb-welcome-chip-btn',
-                    onClick: () => store.openProjectPicker(),
-                  }, t('project.chooseRepo'))
-                : null,
-            )
+        slice.root && slice.status?.isRepo !== true && repoProjects.length > 0
+          ? React.createElement('div', { className: 'iwb-welcome-repo-action' },
+              React.createElement('button', {
+                type: 'button',
+                className: 'iwb-welcome-chip',
+                onClick: () => store.openProjectPicker(),
+              },
+                React.createElement(IconBranch, { width: 12, height: 12 }),
+                React.createElement('span', null, t('project.chooseRepo')),
+              ))
           : null,
       ),
 
@@ -140,15 +132,13 @@ function Welcome({ store, slice }) {
         )),
       ),
 
-      React.createElement('div', { className: 'iwb-welcome-grid' },
+      React.createElement('div', { className: 'iwb-welcome-dock-bar' },
         actions.map(action => React.createElement('button', {
-          key: action.key, type: 'button', className: 'iwb-welcome-action', onClick: action.onClick,
+          key: action.key, type: 'button', className: 'iwb-welcome-dock-btn', onClick: action.onClick,
         },
-          React.createElement('span', { className: 'iwb-welcome-action-icon' },
-            React.createElement(StripeIcon, { tool: action.icon, size: 18 })),
-          React.createElement('span', { className: 'iwb-welcome-action-body' },
-            React.createElement('span', { className: 'iwb-welcome-action-name' }, action.title),
-            React.createElement('span', { className: 'iwb-welcome-action-key' }, action.shortcut)),
+          React.createElement(StripeIcon, { tool: action.icon, size: 13 }),
+          React.createElement('span', null, action.title),
+          React.createElement('span', { className: 'iwb-welcome-dock-key' }, action.shortcut),
         )),
       ),
     ),
@@ -158,7 +148,108 @@ function Welcome({ store, slice }) {
 function FilePreview({ store, slice, tab, onEditorReady, onFindRequest, onFindInFiles, previewFind, previewSeed, onPreviewFindRequest, onClosePreviewFind, contract, renderSlot }) {
   const t = store.t
   const scrollTimer = useRef(null)
+  const [splitCodeHandle, setSplitCodeHandle] = useState(null)
+  const [splitPreviewEl, setSplitPreviewEl] = useState(null)
+  const syncLockRef = useRef({ source: null, until: 0 })
   useEffect(() => () => { if (scrollTimer.current !== null) clearTimeout(scrollTimer.current) }, [])
+
+  const rawPayload = tab?.payload
+  const liveDocText = rawPayload?.kind === 'text'
+    ? (tab.dirty === true ? (tab.draft ?? rawPayload.content ?? '') : (rawPayload.content ?? ''))
+    : ''
+  const isMdSplit = tab !== undefined
+    && tab !== null
+    && isMarkdownPath(tab.path)
+    && (tab.view ?? 'preview') === 'split'
+    && rawPayload?.kind === 'text'
+    && rawPayload?.truncated !== true
+  const splitHeadingLines = useMemo(
+    () => (isMdSplit ? extractHeadingLines(liveDocText) : []),
+    [isMdSplit, liveDocText],
+  )
+
+  useEffect(() => {
+    if (!isMdSplit || !splitCodeHandle?.dom || !splitPreviewEl) return undefined
+    const codeDom = splitCodeHandle.dom
+    const cmView = splitCodeHandle.view
+    const previewDom = splitPreviewEl
+    let rafCode = 0
+    let rafPreview = 0
+
+    const collectAnchorPairs = (codeMax, previewMax) => {
+      if (!cmView || splitHeadingLines.length === 0) return []
+      const headingEls = previewDom.querySelectorAll('h1, h2, h3, h4, h5, h6')
+      if (!headingEls || headingEls.length === 0) return []
+      const previewTopBase = previewDom.getBoundingClientRect().top - previewDom.scrollTop
+      const docLines = cmView.state.doc.lines
+      const pairs = []
+      const count = Math.min(splitHeadingLines.length, headingEls.length)
+      for (let i = 0; i < count; i += 1) {
+        const ln = Math.max(1, Math.min(docLines, splitHeadingLines[i].line))
+        let srcY = 0
+        try {
+          const linePos = cmView.state.doc.line(ln).from
+          srcY = cmView.lineBlockAt(linePos).top
+        } catch {
+          srcY = ((ln - 1) / Math.max(1, docLines - 1)) * codeMax
+        }
+        const dstY = Math.max(0, headingEls[i].getBoundingClientRect().top - previewTopBase - 12)
+        pairs.push([srcY, dstY])
+      }
+      return pairs
+    }
+
+    const syncFromCode = () => {
+      rafCode = 0
+      const codeMax = Math.max(0, codeDom.scrollHeight - codeDom.clientHeight)
+      const previewMax = Math.max(0, previewDom.scrollHeight - previewDom.clientHeight)
+      if (codeMax <= 0 || previewMax <= 0) return
+      const pairs = collectAnchorPairs(codeMax, previewMax)
+      const nextTop = interpolateScrollAnchors(codeDom.scrollTop, codeMax, previewMax, pairs)
+      if (Math.abs(previewDom.scrollTop - nextTop) > 1) {
+        syncLockRef.current = { source: 'code', until: Date.now() + 110 }
+        previewDom.scrollTop = nextTop
+      }
+    }
+
+    const syncFromPreview = () => {
+      rafPreview = 0
+      const codeMax = Math.max(0, codeDom.scrollHeight - codeDom.clientHeight)
+      const previewMax = Math.max(0, previewDom.scrollHeight - previewDom.clientHeight)
+      if (codeMax <= 0 || previewMax <= 0) return
+      const pairs = collectAnchorPairs(codeMax, previewMax).map(([s, d]) => [d, s])
+      const nextTop = interpolateScrollAnchors(previewDom.scrollTop, previewMax, codeMax, pairs)
+      if (Math.abs(codeDom.scrollTop - nextTop) > 1) {
+        syncLockRef.current = { source: 'preview', until: Date.now() + 110 }
+        codeDom.scrollTop = nextTop
+      }
+    }
+
+    const onCodeScroll = () => {
+      const lock = syncLockRef.current
+      if (lock.source === 'preview' && Date.now() < lock.until) return
+      if (rafCode === 0) rafCode = requestAnimationFrame(syncFromCode)
+    }
+
+    const onPreviewScroll = () => {
+      const lock = syncLockRef.current
+      if (lock.source === 'code' && Date.now() < lock.until) return
+      if (rafPreview === 0) rafPreview = requestAnimationFrame(syncFromPreview)
+    }
+
+    codeDom.addEventListener('scroll', onCodeScroll, { passive: true })
+    previewDom.addEventListener('scroll', onPreviewScroll, { passive: true })
+    return () => {
+      codeDom.removeEventListener('scroll', onCodeScroll)
+      previewDom.removeEventListener('scroll', onPreviewScroll)
+      if (rafCode !== 0) cancelAnimationFrame(rafCode)
+      if (rafPreview !== 0) cancelAnimationFrame(rafPreview)
+    }
+  }, [isMdSplit, splitCodeHandle, splitPreviewEl, splitHeadingLines])
+
+  const handleSplitCodeDom = useCallback((dom, view) => {
+    setSplitCodeHandle(dom ? { dom, view } : null)
+  }, [])
   // The line a gutter right-click asked about: the file of THIS tab is
   // annotated, never whatever the store happens to consider active by the
   // time the answer arrives (the user may have switched tabs meanwhile).
@@ -258,6 +349,7 @@ function FilePreview({ store, slice, tab, onEditorReady, onFindRequest, onFindIn
       seed: previewSeed,
       onFindRequest: onPreviewFindRequest,
       onCloseFind: onClosePreviewFind,
+      onScrollContainer: setSplitPreviewEl,
       outlineOpen: tab.outlineOpen === true,
       onToggleOutline: () => store.updateActiveTab({ outlineOpen: tab.outlineOpen !== true }),
       labels: {
@@ -295,6 +387,7 @@ function FilePreview({ store, slice, tab, onEditorReady, onFindRequest, onFindIn
     onReplaceRequest: () => onFindRequest?.({ replace: true }),
     onFindInFiles,
     onReady: onEditorReady,
+    onScrollDom: handleSplitCodeDom,
     onChange: editable ? ((value, cursor) => store.updateDraft(tab.id, value, cursor)) : undefined,
     onSave: editable ? (() => { void store.saveTab(tab.id) }) : undefined,
     onCursor: position => store.setCursor(position),

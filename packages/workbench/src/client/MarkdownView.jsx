@@ -105,10 +105,17 @@ function FallbackMarkdown({ text }) {
  */
 export function MarkdownView({
   text, outlineOpen, onToggleOutline, labels = {}, t = (key) => key,
-  findOpen = false, seed = null, onCloseFind, onFindRequest,
+  findOpen = false, seed = null, onCloseFind, onFindRequest, onScrollContainer = null,
 }) {
   const MarkdownText = useMarkdownComponent()
   const containerRef = useRef(null)
+  const onScrollContainerRef = useRef(onScrollContainer)
+  onScrollContainerRef.current = onScrollContainer
+
+  useEffect(() => {
+    onScrollContainerRef.current?.(containerRef.current)
+    return () => { onScrollContainerRef.current?.(null) }
+  }, [])
   const outlineRef = useRef(null)
   const [activeSlug, setActiveSlug] = useState('')
   const headings = useMemo(() => extractHeadings(text), [text])

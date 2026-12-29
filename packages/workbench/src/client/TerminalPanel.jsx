@@ -13,7 +13,7 @@ import { Terminal } from '@xterm/xterm'
 import { FitAddon } from '@xterm/addon-fit'
 import { wsUrl } from './api.js'
 import {
-  FileTypeIcon, IconClose, IconPlus,
+  IconClose, IconFolder, IconPlus,
   IconSearch, IconSparkles, IconSplit, IconTerminal,
 } from './icons.jsx'
 import { ChevronDown, ChevronRight } from './ui.jsx'
@@ -742,6 +742,7 @@ function TerminalView({ store, session, active, visible, controllersRef }) {
     const theme = readHostThemeService(store.ctx) ?? readHostTheme()
     const terminal = new Terminal({
       cursorBlink: true,
+      lineHeight: 1.22,
       fontSize: store.state.settings?.terminal?.fontSize ?? 13,
       fontFamily: '"JetBrains Mono", "Cascadia Code", "SF Mono", Consolas, monospace',
       allowProposedApi: true,
@@ -1138,6 +1139,7 @@ export function TerminalPanel({ store, state, visible = true }) {
           onClick: event => { event.stopPropagation(); void store.closeTerminal(session.key) },
         }, React.createElement(IconClose, { width: 11, height: 11 })),
       )),
+      sessions.length > 0 ? React.createElement('span', { className: 'iwb-term-actions-sep', 'aria-hidden': true }) : null,
       React.createElement('button', {
         type: 'button', className: 'iwb-iconbtn', title: t('terminal.new'), onClick: () => store.addTerminal(),
       }, React.createElement(IconPlus, { width: 13, height: 13 })),
@@ -1150,7 +1152,7 @@ export function TerminalPanel({ store, state, visible = true }) {
           if (active?.kind === 'file') store.addTerminal({ cwd: dirName(active.path) })
           else store.addTerminal()
         },
-      }, React.createElement(FileTypeIcon, { kind: 'folder', size: 13 })),
+      }, React.createElement(IconFolder, { width: 13, height: 13 })),
       sessions.length > 0
         ? React.createElement(React.Fragment, null,
             React.createElement('button', {
@@ -1180,9 +1182,12 @@ export function TerminalPanel({ store, state, visible = true }) {
           )
         : null,
       React.createElement('span', { style: { flex: 1 } }),
-      React.createElement('span', { style: { color: 'var(--iwb-muted)', fontSize: 11, marginRight: 6 } },
-        activeKey !== null ? (sessions.find(session => session.key === activeKey)?.cwd ?? '') : '',
-      ),
+      (() => {
+        const activeCwd = activeKey !== null ? (sessions.find(session => session.key === activeKey)?.cwd ?? '') : ''
+        return activeCwd !== ''
+          ? React.createElement('span', { className: 'iwb-term-cwd', title: activeCwd }, activeCwd)
+          : null
+      })(),
     ),
     React.createElement('div', { className: `iwb-term-panes ${splitKey !== null ? 'iwb-term-split' : ''}` },
       sessions.length === 0
