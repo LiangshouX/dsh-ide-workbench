@@ -7,7 +7,7 @@
  */
 import { spawn } from 'node:child_process'
 import { existsSync } from 'node:fs'
-import { lstat, open, readdir, readFile, realpath, rename, stat, unlink, writeFile } from 'node:fs/promises'
+import { lstat, mkdir, open, readdir, readFile, realpath, rename, stat, unlink, writeFile } from 'node:fs/promises'
 import { basename, dirname, extname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { ApiError } from './wire.js'
 
@@ -594,19 +594,27 @@ export async function writeFileText(root, path, content, encoding = 'utf-8', opt
       409,
     )
   }
+  if (options.allowCreate === true) {
+    const lexicalTarget = resolveInside(root, path)
+    await mkdir(dirname(lexicalTarget), { recursive: true })
+  }
   const absolute = await resolveRealInside(root, path, { followLeaf: false })
-  let info
+  let info = null
   try {
     info = await lstat(absolute)
-  } catch {
-    throw new ApiError('not-found', `file not found: ${toRelative(root, absolute)}`, 404)
+  } catch (err) {
+    if (!(options.allowCreate === true && err?.code === 'ENOENT')) {
+      throw new ApiError('not-found', `file not found: ${toRelative(root, absolute)}`, 404)
+    }
   }
-  if (info.isSymbolicLink()) throw new ApiError('forbidden', 'refusing to write through a symlink', 403)
-  if (info.isDirectory()) throw new ApiError('bad-request', 'path is a directory')
-  if (Number.isFinite(options.expectedMtimeMs) && Math.abs(info.mtimeMs - options.expectedMtimeMs) > 0.5) {
-    // The file changed after the editor read it. Refuse the write instead of
-    // silently clobbering the other program's edit.
-    throw new ApiError('stale-file', `file changed on disk since it was opened (mtime ${info.mtimeMs})`, 409)
+  if (info !== null) {
+    if (info.isSymbolicLink()) throw new ApiError('forbidden', 'refusing to write through a symlink', 403)
+    if (info.isDirectory()) throw new ApiError('bad-request', 'path is a directory')
+    if (Number.isFinite(options.expectedMtimeMs) && Math.abs(info.mtimeMs - options.expectedMtimeMs) > 0.5) {
+      // The file changed after the editor read it. Refuse the write instead of
+      // silently clobbering the other program's edit.
+      throw new ApiError('stale-file', `file changed on disk since it was opened (mtime ${info.mtimeMs})`, 409)
+    }
   }
   const buffer = encodeText(content, encoding)
   if (buffer.length > MAX_WRITE_BYTES) {
@@ -614,7 +622,7 @@ export async function writeFileText(root, path, content, encoding = 'utf-8', opt
   }
   const temp = `${absolute}.dsh-iwb-${process.pid}-${Date.now()}.tmp`
   try {
-    await writeFile(temp, buffer, { mode: info.mode })
+    await writeFile(temp, buffer, info !== null ? { mode: info.mode } : undefined)
     await rename(temp, absolute)
   } catch (error) {
     await unlink(temp).catch(() => {})

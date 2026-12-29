@@ -229,6 +229,10 @@ export function initialState() {
     recentFiles: [],
     recentPopup: { open: false, editedOnly: false },
     structurePopup: { open: false },
+    historyPopup: { open: false, path: '', rel: '', loading: false, entries: [], selectedId: null, detail: null, restoring: false },
+    runPopup: { open: false },
+    scratchPopup: { open: false, loading: false, items: [] },
+    runDiscovery: { projects: [], configs: [], selectedId: '', pinned: false, loading: false },
     tabs: [],
     activeId: null,
     search: {
@@ -250,6 +254,8 @@ export function initialState() {
     },
     searchPopup: { open: false, index: 0, generation: 0 },
     commit: {
+      subTab: 'commit',
+      shelves: [],
       message: '',
       amend: false,
       messages: [],

@@ -2672,4 +2672,90 @@ label.iwb-settings-title { cursor: pointer; }
 .iwb-structure-row .iwb-spacer { flex: 1 1 auto; }
 .iwb-sym-detail { font-size: 10.5px; color: var(--iwb-muted); margin-left: 4px; }
 .iwb-sym-line { font-family: var(--iwb-mono); font-size: 10.5px; color: var(--iwb-muted); }
+
+/* Phase 6: Adaptive Multi-Project Run Bar */
+.iwb-run-bar {
+  display: inline-flex; align-items: center; height: 24px; margin-right: 4px;
+  border: 1px solid var(--iwb-border); border-radius: var(--iwb-radius-sm);
+  background: var(--iwb-panel-2); overflow: hidden;
+}
+.iwb-run-select {
+  display: inline-flex; align-items: center; gap: 5px; height: 100%; padding: 0 8px;
+  max-width: 210px; font-size: 11.5px; color: var(--iwb-fg); cursor: pointer;
+}
+.iwb-run-select:hover { background: var(--iwb-surface-hover); }
+.iwb-run-select-label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.iwb-run-play {
+  display: inline-flex; align-items: center; justify-content: center;
+  width: 25px; height: 100%; border-left: 1px solid var(--iwb-border);
+  color: var(--iwb-success); cursor: pointer;
+}
+.iwb-run-play:hover { background: color-mix(in srgb, var(--iwb-success) 16%, transparent); }
+.iwb-run-icon-accent { color: var(--iwb-success); }
+.iwb-run-play-glyph { color: var(--iwb-success); display: inline-flex; align-items: center; }
+.iwb-run-cwd-select { height: 24px; max-width: 170px; font-size: 11px; padding: 0 6px; }
+.iwb-run-ctx-pill {
+  padding: 1px 6px; border-radius: var(--iwb-radius-pill); corner-shape: round;
+  font-size: 10px; font-weight: 600; color: var(--iwb-accent);
+  background: var(--iwb-surface-selected-soft);
+}
+.iwb-run-modal { width: min(660px, calc(100vw - 32px)); }
+.iwb-scratch-modal { width: min(520px, calc(100vw - 32px)); }
+
+/* Phase 6: Commit / Git Shelf Sub-Tabs */
+.iwb-commit-subtabs {
+  display: flex; align-items: center; gap: 2px; padding: 0 8px;
+  border-bottom: 1px solid var(--iwb-border); background: var(--iwb-panel);
+}
+.iwb-commit-subtab {
+  height: 26px; padding: 0 10px; font-size: 11.5px; font-weight: 500;
+  color: var(--iwb-muted); border-bottom: 2px solid transparent; margin-bottom: -1px; cursor: pointer;
+}
+.iwb-commit-subtab:hover { color: var(--iwb-fg); }
+.iwb-commit-subtab.iwb-on { color: var(--iwb-accent); border-bottom-color: var(--iwb-accent); font-weight: 600; }
+.iwb-shelf-list { padding: 6px; display: flex; flex-direction: column; gap: 6px; }
+.iwb-shelf-card {
+  border: 1px solid var(--iwb-border); border-radius: var(--iwb-radius-sm);
+  background: var(--iwb-surface-raised); overflow: hidden;
+}
+.iwb-shelf-head {
+  display: flex; align-items: center; gap: 6px; padding: 5px 8px;
+  border-bottom: 1px solid var(--iwb-border); background: var(--iwb-panel);
+}
+.iwb-shelf-head .iwb-spacer { flex: 1 1 auto; }
+.iwb-shelf-title { font-size: 12px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.iwb-shelf-branch {
+  padding: 1px 6px; border-radius: var(--iwb-radius-pill); corner-shape: round;
+  font-family: var(--iwb-mono); font-size: 10px; color: var(--iwb-muted); background: var(--iwb-surface-active);
+}
+.iwb-shelf-files { padding: 2px 0; }
+
+/* Phase 6: Local History Modal */
+.iwb-history-modal { width: min(860px, calc(100vw - 32px)); }
+.iwb-history-label-input { width: 180px; height: 24px; font-size: 11.5px; padding: 0 7px; }
+.iwb-history-columns {
+  display: grid; grid-template-columns: 230px minmax(0, 1fr); min-height: 320px; max-height: 460px;
+}
+.iwb-history-revs {
+  border-right: 1px solid var(--iwb-border); padding: 4px; overflow-y: auto; background: var(--iwb-surface-sunken);
+  display: flex; flex-direction: column; gap: 2px;
+}
+.iwb-history-rev-row {
+  display: flex; flex-direction: column; align-items: stretch; gap: 2px; padding: 6px 8px;
+  border-radius: var(--iwb-radius-xs); text-align: left; cursor: pointer;
+}
+.iwb-history-rev-row:hover { background: var(--iwb-surface-hover); }
+.iwb-history-rev-row.iwb-selected { background: var(--iwb-surface-selected); box-shadow: inset 2px 0 0 var(--iwb-accent); }
+.iwb-history-rev-top { display: flex; align-items: center; justify-content: space-between; gap: 6px; }
+.iwb-history-badge { font-size: 11.5px; font-weight: 600; color: var(--iwb-fg); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.iwb-history-size, .iwb-history-time { font-family: var(--iwb-mono); font-size: 10.5px; color: var(--iwb-muted); }
+.iwb-history-diff { display: flex; flex-direction: column; min-width: 0; overflow: hidden; }
+.iwb-history-diff-code {
+  margin: 0; padding: 8px 10px; flex: 1 1 auto; overflow: auto;
+  font-family: var(--iwb-mono); font-size: 11.5px; line-height: 1.48; white-space: pre;
+}
+.iwb-hdiff-hunk { color: var(--iwb-accent); opacity: .85; padding: 2px 0; }
+.iwb-hdiff-add { color: var(--iwb-add); background: color-mix(in srgb, var(--iwb-add) 12%, transparent); }
+.iwb-hdiff-del { color: var(--iwb-del); background: color-mix(in srgb, var(--iwb-del) 12%, transparent); }
+.iwb-hdiff-ctx { color: var(--iwb-fg); opacity: .88; }
 `

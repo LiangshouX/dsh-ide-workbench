@@ -45,6 +45,14 @@ import {
 import { listFiles, searchFiles } from './host/search.js'
 import { scanWorkspaceSymbols } from './host/symbols.js'
 import { replaceInFiles } from './host/replace.js'
+import {
+  listFileHistory, readHistoryRevision, recordFileHistory, snapshotDiskFile,
+} from './host/local-history.js'
+import { discoverRunConfigs } from './host/run-configs.js'
+import {
+  createScratch, createShelf, deleteScratch, deleteShelf, ensureScratchRoot,
+  getShelfDetail, isScratchPathCandidate, listScratches, listShelves, unshelveChanges,
+} from './host/shelf-scratch.js'
 import { StatusCache } from './host/status-cache.js'
 import { guardEmitter } from './host/guard.js'
 import {
@@ -522,8 +530,11 @@ export function apply(ctx) {
     },
 
     'fs.read': async (payload) => {
-      const root = await authorizedRoot(payload.root)
-      return readFileForPreview(root, requireString(payload, 'path'))
+      const targetPath = requireString(payload, 'path')
+      const root = isScratchPathCandidate(targetPath)
+        ? await ensureScratchRoot()
+        : await authorizedRoot(payload.root)
+      return readFileForPreview(root, targetPath)
     },
 
     'fs.files': async (payload) => {
@@ -540,8 +551,11 @@ export function apply(ctx) {
     },
 
     'fs.stat': async (payload) => {
-      const root = await authorizedRoot(payload.root)
-      const absolute = await resolveRealInside(root, requireString(payload, 'path'), { followLeaf: true })
+      const targetPath = requireString(payload, 'path')
+      const root = isScratchPathCandidate(targetPath)
+        ? await ensureScratchRoot()
+        : await authorizedRoot(payload.root)
+      const absolute = await resolveRealInside(root, targetPath, { followLeaf: true })
       try {
         const info = await stat(absolute)
         return { path: toRelative(root, absolute), size: info.size, mtimeMs: info.mtimeMs, isDirectory: info.isDirectory() }
@@ -591,13 +605,19 @@ export function apply(ctx) {
     },
 
     'fs.write': async (payload) => {
-      const root = await authorizedRoot(payload.root)
       const path = requireString(payload, 'path')
+      const isScratch = isScratchPathCandidate(path)
+      const root = isScratch ? await ensureScratchRoot() : await authorizedRoot(payload.root)
       const content = requireString(payload, 'content', { allowEmpty: true })
       const encoding = typeof payload.encoding === 'string' ? payload.encoding : 'utf-8'
       const expectedMtimeMs = Number.isFinite(payload.expectedMtimeMs) ? payload.expectedMtimeMs : undefined
+      const current = await settings.get()
+      await snapshotDiskFile(root, path, 'before-save', current.history)
       const written = await writeFileText(root, path, content, encoding, { expectedMtimeMs })
-      invalidateStatusRoots(root, payload.root)
+      const absTarget = resolveInside(root, path)
+      const label = typeof payload.label === 'string' && payload.label.trim() !== '' ? payload.label : 'save'
+      await recordFileHistory(absTarget, content, { label, policy: current.history }).catch(() => {})
+      if (!isScratch) invalidateStatusRoots(root, payload.root)
       return written
     },
 
@@ -677,8 +697,12 @@ export function apply(ctx) {
     'fs.delete': async (payload) => {
       const root = await authorizedRoot(payload.root)
       const current = await settings.get()
+      const targetPaths = stringArray(payload, 'paths')
+      for (const item of targetPaths) {
+        await snapshotDiskFile(root, item, 'before-delete', current.history)
+      }
       const deleted = await deleteEntries(root, {
-        paths: stringArray(payload, 'paths'),
+        paths: targetPaths,
         trash: optionalBoolean(payload, 'trash', current.delete?.useRecycleBin !== false),
         allowPermanent: optionalBoolean(payload, 'allowPermanent', false),
       })
@@ -792,8 +816,13 @@ export function apply(ctx) {
 
     'git.discard': async (payload) => {
       const env = await repoEnv(payload)
-      const paths = stringArray(payload, 'paths').map(path => toRepoPath(env, path))
+      const current = await settings.get()
+      const rawPaths = stringArray(payload, 'paths')
+      const paths = rawPaths.map(path => toRepoPath(env, path))
       const untracked = stringArray(payload, 'untracked')
+      for (const wsPath of [...rawPaths, ...untracked]) {
+        await snapshotDiskFile(env.workspaceRoot, wsPath, 'before-rollback', current.history)
+      }
       for (const path of untracked) {
         const target = await resolveRealInside(env.workspaceRoot, path, { followLeaf: false })
         await unlink(target).catch(() => {})
@@ -1073,6 +1102,138 @@ export function apply(ctx) {
       await refreshProjectRoot()
       return { value }
     },
+
+    // ── Local History (Phase 6 Tier 2) ───────────────────────────────────
+    'history.list': async (payload) => {
+      const targetPath = requireString(payload, 'path')
+      const root = isScratchPathCandidate(targetPath)
+        ? await ensureScratchRoot()
+        : await authorizedRoot(payload.root)
+      const absTarget = resolveInside(root, targetPath)
+      return listFileHistory(absTarget)
+    },
+
+    'history.get': async (payload) => {
+      const targetPath = requireString(payload, 'path')
+      const id = requireString(payload, 'id')
+      const root = isScratchPathCandidate(targetPath)
+        ? await ensureScratchRoot()
+        : await authorizedRoot(payload.root)
+      const absTarget = resolveInside(root, targetPath)
+      const rev = await readHistoryRevision(absTarget, id)
+      let currentContent = ''
+      try {
+        const preview = await readFileForPreview(root, targetPath)
+        if (preview.kind === 'text') currentContent = preview.content
+      } catch { /* deleted or missing on disk */ }
+      return { ...rev, currentContent }
+    },
+
+    'history.record': async (payload) => {
+      const targetPath = requireString(payload, 'path')
+      const root = isScratchPathCandidate(targetPath)
+        ? await ensureScratchRoot()
+        : await authorizedRoot(payload.root)
+      const absTarget = resolveInside(root, targetPath)
+      const current = await settings.get()
+      const label = typeof payload.label === 'string' && payload.label.trim() !== '' ? payload.label : 'snapshot'
+      const forceLabel = optionalBoolean(payload, 'forceLabel', false)
+      let text = typeof payload.content === 'string' ? payload.content : null
+      if (text === null) {
+        const preview = await readFileForPreview(root, targetPath)
+        if (preview.kind !== 'text') return { entry: null }
+        text = preview.content
+      }
+      const entry = await recordFileHistory(absTarget, text, { label, forceLabel, policy: current.history })
+      return { entry }
+    },
+
+    'history.restore': async (payload) => {
+      const targetPath = requireString(payload, 'path')
+      const id = requireString(payload, 'id')
+      const isScratch = isScratchPathCandidate(targetPath)
+      const root = isScratch ? await ensureScratchRoot() : await authorizedRoot(payload.root)
+      const absTarget = resolveInside(root, targetPath)
+      const current = await settings.get()
+      await snapshotDiskFile(root, targetPath, 'before-restore', current.history)
+      const rev = await readHistoryRevision(absTarget, id)
+      const written = await writeFileText(root, targetPath, rev.content, 'utf-8', { allowCreate: true })
+      await recordFileHistory(absTarget, rev.content, { label: 'restore', policy: current.history }).catch(() => {})
+      if (!isScratch) invalidateStatusRoots(root, payload.root)
+      return { restored: true, content: rev.content, mtimeMs: written.mtimeMs, size: written.size }
+    },
+
+    // ── Multi-Project Adaptive Run Discovery (Phase 6 Tier 2) ────────────
+    'run.discover': async (payload) => {
+      const root = await authorizedRoot(payload.root)
+      const current = await settings.get()
+      const savedRuns = Array.isArray(payload?.customRuns)
+        ? payload.customRuns
+        : (current?.workspaceState?.[root]?.customRuns ?? [])
+      return discoverRunConfigs(root, {
+        activePath: typeof payload?.activePath === 'string' ? payload.activePath : '',
+        customRuns: savedRuns,
+      })
+    },
+
+    // ── Git Shelf (Phase 6 Tier 2) ───────────────────────────────────────
+    'shelf.list': async (payload) => {
+      const env = await repoEnv(payload)
+      if (env.isRepo !== true) return { shelves: [] }
+      return listShelves(env.root)
+    },
+
+    'shelf.detail': async (payload) => {
+      const env = await repoEnv(payload)
+      if (env.isRepo !== true) throw new ApiError('bad-request', 'Workspace is not a Git repository', 400)
+      return getShelfDetail(env.root, requireString(payload, 'id'))
+    },
+
+    'shelf.create': async (payload) => {
+      const env = await repoEnv(payload)
+      const current = await settings.get()
+      const created = await createShelf(env, {
+        name: typeof payload?.name === 'string' ? payload.name : '',
+        paths: stringArray(payload, 'paths'),
+        toRepoPath: p => toRepoPath(env, p),
+        removeChanges: optionalBoolean(payload, 'removeChanges', true),
+        onBeforeDiscard: async (wsPaths) => {
+          for (const wsPath of wsPaths) {
+            await snapshotDiskFile(env.workspaceRoot, wsPath, 'before-shelve', current.history)
+          }
+        },
+      })
+      invalidateStatusRoots(env.root, env.workspaceRoot, payload.root)
+      return created
+    },
+
+    'shelf.unshelve': async (payload) => {
+      const env = await repoEnv(payload)
+      const result = await unshelveChanges(env, {
+        id: requireString(payload, 'id'),
+        paths: stringArray(payload, 'paths'),
+        removeAfterApply: optionalBoolean(payload, 'removeAfterApply', false),
+      })
+      invalidateStatusRoots(env.root, env.workspaceRoot, payload.root)
+      return result
+    },
+
+    'shelf.delete': async (payload) => {
+      const env = await repoEnv(payload)
+      if (env.isRepo !== true) return { deleted: false }
+      return deleteShelf(env.root, requireString(payload, 'id'))
+    },
+
+    // ── Scratch Files (Phase 6 Tier 2) ───────────────────────────────────
+    'scratch.list': async () => listScratches(),
+
+    'scratch.create': async (payload) => createScratch({
+      lang: typeof payload?.lang === 'string' ? payload.lang : 'ts',
+      name: typeof payload?.name === 'string' ? payload.name : '',
+      content: typeof payload?.content === 'string' ? payload.content : '',
+    }),
+
+    'scratch.delete': async (payload) => deleteScratch(requireString(payload, 'name')),
 
   }
 

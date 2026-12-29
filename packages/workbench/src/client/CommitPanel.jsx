@@ -237,6 +237,11 @@ export function CommitPanel({ store, state }) {
       entry.untracked === true
         ? { key: 'ignore', text: t('commit.addToIgnore'), action: () => { void store.ignoreEntry(entry.path) } }
         : null,
+      {
+        key: 'shelve',
+        text: t('shelf.shelveChanges'),
+        action: () => setDialog({ kind: 'shelve', name: '', paths: [entry.path] }),
+      },
       null,
       { key: 'revert', text: t('commit.revert'), danger: true, action: () => store.revertChange(patchEntry) },
     ]
@@ -268,6 +273,9 @@ export function CommitPanel({ store, state }) {
             renderEntries(visibleChanges),
           ))
 
+  const activeSubTab = commit.subTab === 'shelf' ? 'shelf' : 'commit'
+  const shelves = commit.shelves ?? []
+
   return React.createElement('div', { className: 'iwb-commit' },
     React.createElement('div', { className: 'iwb-panel-header' },
       React.createElement('span', { className: 'iwb-panel-title' }, t('commit.title')),
@@ -283,9 +291,23 @@ export function CommitPanel({ store, state }) {
       }, React.createElement(IconFolderTree, { width: 14, height: 14 })),
       React.createElement('button', {
         type: 'button', className: 'iwb-iconbtn', title: t('common.refresh'),
-        onClick: () => { void store.refreshStatus({ initial: true }); void store.loadCommitMessages() },
+        onClick: () => { void store.refreshStatus({ initial: true }); void store.loadCommitMessages(); void store.loadShelves?.() },
       }, React.createElement(IconRefresh, { width: 14, height: 14 })),
     ),
+    slice.isRepo === true
+      ? React.createElement('div', { className: 'iwb-commit-subtabs' },
+          React.createElement('button', {
+            type: 'button',
+            className: `iwb-commit-subtab ${activeSubTab === 'commit' ? 'iwb-on' : ''}`,
+            onClick: () => store.setCommitSubTab?.('commit'),
+          }, t('commit.title')),
+          React.createElement('button', {
+            type: 'button',
+            className: `iwb-commit-subtab ${activeSubTab === 'shelf' ? 'iwb-on' : ''}`,
+            onClick: () => store.setCommitSubTab?.('shelf'),
+          }, shelves.length > 0 ? `${t('shelf.tab')} (${shelves.length})` : t('shelf.tab')),
+        )
+      : null,
     slice.isRepo !== true
       ? React.createElement('div', { className: 'iwb-commit-hint' },
           React.createElement('span', null, t('project.noRepoHint')),
@@ -479,23 +501,76 @@ export function CommitPanel({ store, state }) {
         : null,
       React.createElement('span', { className: 'iwb-spacer' }),
       React.createElement('button', {
+        type: 'button',
+        className: 'iwb-textbtn iwb-small',
+        title: t('shelf.shelveChanges'),
+        disabled: checkedPaths.size === 0 && commit.selectedPath === '',
+        onClick: () => {
+          const targetPaths = checkedPaths.size > 0
+            ? [...checkedPaths]
+            : (commit.selectedPath !== '' ? [commit.selectedPath] : [])
+          if (targetPaths.length > 0) setDialog({ kind: 'shelve', name: '', paths: targetPaths })
+        },
+      }, t('shelf.shelve')),
+      React.createElement('button', {
         type: 'button', className: 'iwb-textbtn iwb-small iwb-danger', title: t('commit.rollback'),
         disabled: checkedPaths.size === 0 && commit.selectedPath === '',
         onClick: rollback,
       }, t('commit.rollback')),
     ),
-    React.createElement('div', { className: 'iwb-groups' },
-      React.createElement('div', { className: 'iwb-group' },
-        React.createElement(GroupHeader, { store, title: t('commit.changes'), entries: visibleChanges, checkedPaths }),
-        changesBody,
-      ),
-      React.createElement('div', { className: 'iwb-group' },
-        React.createElement(GroupHeader, { store, title: t('commit.unversioned'), entries: groups.unversioned, checkedPaths }),
-        groups.unversioned.length === 0
-          ? React.createElement('div', { className: 'iwb-group-empty' }, t('commit.noUnversioned'))
-          : renderEntries(groups.unversioned),
-      ),
-    ),
+    activeSubTab === 'shelf'
+      ? React.createElement('div', { className: 'iwb-groups iwb-shelf-list' },
+          shelves.length === 0
+            ? React.createElement('div', { className: 'iwb-group-empty' }, t('shelf.empty'))
+            : shelves.map(shelf => React.createElement('div', { key: shelf.id, className: 'iwb-shelf-card' },
+                React.createElement('div', { className: 'iwb-shelf-head' },
+                  React.createElement('span', { className: 'iwb-shelf-title', title: shelf.name }, shelf.name),
+                  shelf.branch ? React.createElement('span', { className: 'iwb-shelf-branch' }, shelf.branch) : null,
+                  React.createElement('span', { className: 'iwb-spacer' }),
+                  React.createElement('button', {
+                    type: 'button',
+                    className: 'iwb-textbtn iwb-small iwb-primary',
+                    onClick: () => { void store.unshelveChanges?.(shelf.id, { removeAfterApply: false }) },
+                  }, t('shelf.unshelve')),
+                  React.createElement('button', {
+                    type: 'button',
+                    className: 'iwb-iconbtn',
+                    title: t('project.delete'),
+                    onClick: () => { void store.deleteShelfEntry?.(shelf.id) },
+                  }, React.createElement(IconClose, { width: 12, height: 12 })),
+                ),
+                React.createElement('div', { className: 'iwb-shelf-files' },
+                  (shelf.files ?? []).map(file => {
+                    const fname = file.path.split(/[\\/]/).pop()
+                    const fdir = dirName(file.path)
+                    return React.createElement('div', {
+                      key: file.path,
+                      className: 'iwb-file-row',
+                      title: file.path,
+                      onClick: () => { void store.previewShelfFile?.(shelf.id, file.path) },
+                    },
+                      React.createElement(FileTypeIcon, { path: fname, size: 14 }),
+                      React.createElement('span', { className: 'iwb-file-name' }, fname),
+                      fdir !== '' ? React.createElement('span', { className: 'iwb-file-dir' }, fdir) : null,
+                      React.createElement('span', { className: 'iwb-file-status' }, file.status ?? 'M'),
+                      React.createElement(LineStats, { stats: { additions: file.additions ?? 0, deletions: file.deletions ?? 0 } }),
+                    )
+                  }),
+                ),
+              )),
+        )
+      : React.createElement('div', { className: 'iwb-groups' },
+          React.createElement('div', { className: 'iwb-group' },
+            React.createElement(GroupHeader, { store, title: t('commit.changes'), entries: visibleChanges, checkedPaths }),
+            changesBody,
+          ),
+          React.createElement('div', { className: 'iwb-group' },
+            React.createElement(GroupHeader, { store, title: t('commit.unversioned'), entries: groups.unversioned, checkedPaths }),
+            groups.unversioned.length === 0
+              ? React.createElement('div', { className: 'iwb-group-empty' }, t('commit.noUnversioned'))
+              : renderEntries(groups.unversioned),
+          ),
+        ),
     // The host cuts the file list short when the repository has more entries
     // than the status accepts. The user has to know that the list above is
     // not the whole truth (R17).
@@ -507,20 +582,24 @@ export function CommitPanel({ store, state }) {
     dialog !== null
       ? React.createElement('div', { className: 'iwb-modal-backdrop', onMouseDown: event => { if (event.target === event.currentTarget) setDialog(null) } },
           React.createElement('div', { className: 'iwb-modal', role: 'dialog', 'aria-modal': 'true' },
-            React.createElement('h2', null, t('commit.newChangelist')),
+            React.createElement('h2', null, dialog.kind === 'shelve' ? t('shelf.shelveChanges') : t('commit.newChangelist')),
             React.createElement('label', { className: 'iwb-field' },
-              React.createElement('span', null, t('commit.changelistName')),
+              React.createElement('span', null, dialog.kind === 'shelve' ? t('shelf.namePlaceholder') : t('commit.changelistName')),
               React.createElement('input', {
                 autoFocus: true,
                 value: dialog.name,
+                placeholder: dialog.kind === 'shelve' ? t('shelf.namePlaceholder') : '',
                 onChange: event => setDialog({ ...dialog, name: event.target.value }),
                 onKeyDown: event => {
                   event.stopPropagation()
                   if (event.key === 'Enter') {
                     event.preventDefault()
                     const name = dialog.name.trim()
+                    const kind = dialog.kind
+                    const paths = dialog.paths
                     setDialog(null)
-                    if (name !== '') void store.createChangelist(name, dialog.paths)
+                    if (kind === 'shelve') void store.shelveChanges?.({ name, paths })
+                    else if (name !== '') void store.createChangelist(name, paths)
                   }
                   if (event.key === 'Escape') setDialog(null)
                 },
@@ -532,10 +611,13 @@ export function CommitPanel({ store, state }) {
                 type: 'button', className: 'iwb-textbtn iwb-primary',
                 onClick: () => {
                   const name = dialog.name.trim()
+                  const kind = dialog.kind
+                  const paths = dialog.paths
                   setDialog(null)
-                  if (name !== '') void store.createChangelist(name, dialog.paths)
+                  if (kind === 'shelve') void store.shelveChanges?.({ name, paths })
+                  else if (name !== '') void store.createChangelist(name, paths)
                 },
-              }, t('project.create')),
+              }, dialog.kind === 'shelve' ? t('shelf.shelve') : t('project.create')),
             ),
           ),
         )

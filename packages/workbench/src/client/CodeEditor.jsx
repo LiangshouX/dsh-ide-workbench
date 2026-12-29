@@ -608,7 +608,7 @@ export function CodeEditor({
   value, baseText = null, path, fontSize = 13, keymapPreset = 'jetbrains', resetToken = 0, readOnly = false, revealLine = null, revealColumn = null,
   sessionKey = null, getSession = null, saveSession = null, highlightEnabled = true,
   onFindRequest, onReplaceRequest, onFindInFiles, onReady, onChange, onSave, onCursor,
-  onSendToChat, onCompareClipboard = null, onOpenStructure = null,
+  onSendToChat, onCompareClipboard = null, onOpenStructure = null, onOpenLocalHistory = null,
   onAnnotateBlame = null, annotateLabel = 'Annotate with Git Blame',
   blame = null, onBlameCommit = null, onBlameClose = null, closeAnnotateLabel = 'Close Git Blame',
   chatLabels = {}, jbLabels = {}, contract = null, renderSlot = null,
@@ -636,6 +636,8 @@ export function CodeEditor({
   onCompareClipboardRef.current = onCompareClipboard
   const onOpenStructureRef = useRef(onOpenStructure)
   onOpenStructureRef.current = onOpenStructure
+  const onOpenLocalHistoryRef = useRef(onOpenLocalHistory)
+  onOpenLocalHistoryRef.current = onOpenLocalHistory
   // The annotate command belongs to the workbench, not to this buffer: the
   // ref keeps the menu of an already-open editor pointing at the current one.
   const onAnnotateBlameRef = useRef(onAnnotateBlame)
@@ -759,7 +761,7 @@ export function CodeEditor({
     }
     const range = view.state.selection.main
     const hasSelection = range.empty === false
-    if (!hasSelection && typeof onCompareClipboardRef.current !== 'function' && typeof onOpenStructureRef.current !== 'function' && commandItems.length === 0) return
+    if (!hasSelection && typeof onCompareClipboardRef.current !== 'function' && typeof onOpenStructureRef.current !== 'function' && typeof onOpenLocalHistoryRef.current !== 'function' && commandItems.length === 0) return
     event.preventDefault()
     const fromLine = view.state.doc.lineAt(range.from).number
     const toLine = view.state.doc.lineAt(range.to).number
@@ -1125,6 +1127,13 @@ export function CodeEditor({
           text: jbLabels.structure ?? 'File Structure',
           shortcut: 'Ctrl+F12',
           action: () => { onOpenStructureRef.current?.() },
+        })
+      }
+      if (typeof onOpenLocalHistoryRef.current === 'function') {
+        items.push({
+          key: 'local-history',
+          text: jbLabels.localHistory ?? 'Show Local History',
+          action: () => { onOpenLocalHistoryRef.current?.() },
         })
       }
     }

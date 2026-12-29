@@ -79,11 +79,11 @@
 
 ---
 
-## Phase 6（规划中）：AI 防丢 Local History、多 Project 终端运行栏与 Shelf / Scratch
+## Phase 6：AI 防丢 Local History、多 Project 终端运行栏与 Shelf / Scratch（已完成）
 
-- [ ] **Local History 本地历史快照时间轴**（独立于 Git 的宿主 Profile 内容寻址增量快照，防 AI 误改未提交文件）
-- [ ] **多 Project 自适应 Run Bar（就近构建清单探测 + 持久化 PTY 终端桥接）**
-- [ ] **Git Shelf 书签暂存架 & Scratch Files 临时草稿纸**
+- [x] **Local History 本地历史快照时间轴**：独立于 Git 的宿主 Profile 内容寻址增量快照（`<profileBase>/ide-workbench/local-history/`），在 `fs.write`（保存前后）、`git.discard`（回滚前保护）、`shelf.create`（搁置前保护）、`fs.delete`（删除前保护）及外部/AI 改盘探测时自动留痕，支持手动打书签标签（`Put Label`）、实时差异审阅与一键回退恢复（`Revert to Revision`）。
+- [x] **多 Project 自适应 Run Bar 与 Run Anything（`Ctrl, Ctrl` / `Shift+F10`）**：采用有界双层构建清单探测（从当前活动文件向上回溯父工程 + 工作区深度 ≤ 2 的 `packages/*`、`apps/*`、`services/*`、`crates/*` 扫描，自动识别 `pnpm` / `yarn` / `bun` / `npm`、`Cargo.toml`、`go.mod`、`pyproject.toml`、`Makefile` 及用户自定义固定命令），一键桥接至底部 `TerminalPanel` 指定 `cwd` 的持久化命名 PTY 会话。
+- [x] **Git Shelf 补丁搁置箱 & Scratch Files 临时草稿纸**：Commit 工具窗新增 `Commit | 搁置箱 (Shelf)` 双页签，支持文件级（含未跟踪新文件）命名补丁搁置、差异预览与跨分支恢复；支持 `Ctrl+Alt+Shift+Insert` 创建脱离 Git 工作树的 12 种语言临时草稿缓冲区（`<profileBase>/ide-workbench/scratches/`），复用完整语法高亮与本地历史而不污染 `git status`。
 
 ## Phase 7（规划中）：CodeIntel 多项目多语言池化架构与实时诊断重构
 

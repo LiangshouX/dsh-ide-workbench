@@ -258,6 +258,7 @@ function FilePreview({ store, slice, tab, onEditorReady, onFindRequest, onFindIn
     onSendToChat: selection => store.sendSelectionToChat({ path: tab.path, rel: tab.rel, ...selection }),
     onCompareClipboard: opts => { void store.compareWithClipboard?.(opts) },
     onOpenStructure: () => store.openFileStructure?.(),
+    onOpenLocalHistory: () => { void store.openLocalHistory?.(tab.path) },
     onAnnotateBlame: annotateBlame,
     annotateLabel: t('blame.annotate'),
     ...blameProps,
@@ -265,6 +266,7 @@ function FilePreview({ store, slice, tab, onEditorReady, onFindRequest, onFindIn
     jbLabels: {
       compareClipboard: t('jb.compareWithClipboard'),
       structure: t('jb.structureTitle'),
+      localHistory: t('history.show'),
       goToLine: t('jb.goToLine'),
       goToLinePlaceholder: t('jb.goToLinePlaceholder'),
       vcsRollback: t('jb.vcsRollback'),

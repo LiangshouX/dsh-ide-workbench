@@ -917,26 +917,51 @@ export function apply(ctx) {
     let shiftArmed = false
     let otherKeyDuringShift = false
     let lastShiftTapAt = 0
+    let ctrlArmed = false
+    let otherKeyDuringCtrl = false
+    let lastCtrlTapAt = 0
 
     const onKeyUp = (event) => {
-      if (event.key !== 'Shift') return
-      if (!shiftArmed || otherKeyDuringShift || event.ctrlKey || event.altKey || event.metaKey) {
+      if (event.key === 'Shift') {
+        if (!shiftArmed || otherKeyDuringShift || event.ctrlKey || event.altKey || event.metaKey) {
+          shiftArmed = false
+          return
+        }
         shiftArmed = false
+        if (ctx.sidebarRight.mounted.getSnapshot() === undefined) return
+        const store = activeStore()
+        const target = event.target
+        const inWorkbench = target instanceof Element && target.closest('.iwb-root') !== null
+        if (store?.state.active !== true || !inWorkbench) return
+        const now = Date.now()
+        if (now - lastShiftTapAt <= 380) {
+          lastShiftTapAt = 0
+          event.preventDefault()
+          store.openSearchEverywhere('all')
+        } else {
+          lastShiftTapAt = now
+        }
         return
       }
-      shiftArmed = false
-      if (ctx.sidebarRight.mounted.getSnapshot() === undefined) return
-      const store = activeStore()
-      const target = event.target
-      const inWorkbench = target instanceof Element && target.closest('.iwb-root') !== null
-      if (store?.state.active !== true || !inWorkbench) return
-      const now = Date.now()
-      if (now - lastShiftTapAt <= 380) {
-        lastShiftTapAt = 0
-        event.preventDefault()
-        store.openSearchEverywhere('all')
-      } else {
-        lastShiftTapAt = now
+      if (event.key === 'Control') {
+        if (!ctrlArmed || otherKeyDuringCtrl || event.shiftKey || event.altKey || event.metaKey) {
+          ctrlArmed = false
+          return
+        }
+        ctrlArmed = false
+        if (ctx.sidebarRight.mounted.getSnapshot() === undefined) return
+        const store = activeStore()
+        const target = event.target
+        const inWorkbench = target instanceof Element && target.closest('.iwb-root') !== null
+        if (store?.state.active !== true || !inWorkbench) return
+        const now = Date.now()
+        if (now - lastCtrlTapAt <= 380) {
+          lastCtrlTapAt = 0
+          event.preventDefault()
+          store.openRunAnything()
+        } else {
+          lastCtrlTapAt = now
+        }
       }
     }
 
@@ -949,6 +974,15 @@ export function apply(ctx) {
       } else {
         otherKeyDuringShift = true
         lastShiftTapAt = 0
+      }
+      if (event.key === 'Control' && !event.shiftKey && !event.altKey && !event.metaKey) {
+        if (!event.repeat) {
+          ctrlArmed = true
+          otherKeyDuringCtrl = false
+        }
+      } else {
+        otherKeyDuringCtrl = true
+        lastCtrlTapAt = 0
       }
       if (event.repeat || ctx.sidebarRight.mounted.getSnapshot() === undefined) return
       const store = activeStore()
@@ -1007,6 +1041,20 @@ export function apply(ctx) {
           event.preventDefault()
           event.stopPropagation()
           store.openFileStructure()
+          return
+        }
+        // Shift+F10 runs the selected adaptive Run Configuration in PTY Terminal.
+        if (!event.ctrlKey && !event.metaKey && !event.altKey && event.shiftKey && event.key === 'F10') {
+          event.preventDefault()
+          event.stopPropagation()
+          store.runConfiguration()
+          return
+        }
+        // Ctrl+Alt+Shift+Insert opens JetBrains Scratch File creator / picker.
+        if ((event.ctrlKey || event.metaKey) && event.altKey && event.shiftKey && event.key === 'Insert') {
+          event.preventDefault()
+          event.stopPropagation()
+          void store.openScratchPicker()
           return
         }
         // Ctrl+, opens the Settings modal directly.

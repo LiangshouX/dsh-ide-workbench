@@ -21,7 +21,9 @@ import { TerminalPanel } from './TerminalPanel.jsx'
 import { EditorArea } from './EditorArea.jsx'
 import { SettingsForm } from './SettingsPanel.jsx'
 import { QuickOpen } from './QuickOpen.jsx'
-import { RecentFilesModal, FileStructureModal } from './JetBrainsPopups.jsx'
+import {
+  RecentFilesModal, FileStructureModal, LocalHistoryModal, RunAnythingModal, ScratchPickerModal, IconPlay,
+} from './JetBrainsPopups.jsx'
 import { SearchPopup } from './SearchPopup.jsx'
 import { ChevronDown, ContextMenu, ConfirmModal, ErrorBoundary, Kbd, Toast } from './ui.jsx'
 import { baseName } from './util.js'
@@ -60,6 +62,9 @@ function TopBar({ store, state, onOpenSettings }) {
   const showProject = state.root !== state.workspaceRoot && projectTitle !== ''
   const [menu, setMenu] = useState(null)
   const [pushMenu, setPushMenu] = useState(null)
+  const [runMenu, setRunMenu] = useState(null)
+  const activeRun = store.activeRunConfig?.() ?? null
+  const runConfigs = state.runDiscovery?.configs ?? []
   const ahead = typeof state.status.ahead === 'number' ? state.status.ahead : 0
   const behind = typeof state.status.behind === 'number' ? state.status.behind : 0
   const upstream = typeof state.status.upstream === 'string' ? state.status.upstream : ''
@@ -109,6 +114,32 @@ function TopBar({ store, state, onOpenSettings }) {
         )
       : null,
     React.createElement('div', { className: 'iwb-top-spacer' }),
+    React.createElement('div', { className: 'iwb-run-bar' },
+      React.createElement('button', {
+        type: 'button',
+        className: 'iwb-run-select',
+        title: t('run.selectConfig'),
+        onClick: (event) => {
+          if (runConfigs.length === 0) {
+            store.openRunAnything?.()
+            return
+          }
+          const rect = event.currentTarget.getBoundingClientRect()
+          setRunMenu({ x: Math.max(8, rect.left), y: rect.bottom + 4 })
+        },
+      },
+        React.createElement('span', { className: 'iwb-run-select-label' },
+          activeRun !== null ? activeRun.label : t('run.empty'),
+        ),
+        React.createElement(ChevronDown, { size: 11 }),
+      ),
+      React.createElement('button', {
+        type: 'button',
+        className: 'iwb-run-play',
+        title: t('run.execute'),
+        onClick: () => { store.runConfiguration?.() },
+      }, React.createElement(IconPlay, { width: 11, height: 11 })),
+    ),
     // PRD-v8 §4.2: the top bar carries ONE button now.
     //
     // The three that are gone had a better home each:
@@ -155,6 +186,32 @@ function TopBar({ store, state, onOpenSettings }) {
             ...(behind > 0
               ? [{ key: 'behind', text: interpolate(t('git.behindTitle'), { count: behind }), disabled: true }]
               : []),
+          ],
+        })
+      : null,
+    runMenu !== null
+      ? React.createElement(ContextMenu, {
+          x: runMenu.x,
+          y: runMenu.y,
+          onClose: () => setRunMenu(null),
+          items: [
+            {
+              key: 'run-anything',
+              text: t('run.anythingTitle'),
+              shortcut: 'Ctrl, Ctrl',
+              action: () => store.openRunAnything?.(),
+            },
+            null,
+            ...runConfigs.slice(0, 18).map(cfg => ({
+              key: cfg.id,
+              text: cfg.label,
+              shortcut: cfg.contextual ? t('run.contextualBadge') : '',
+              checked: activeRun?.id === cfg.id,
+              action: () => {
+                store.selectRunConfig?.(cfg.id, true)
+                store.runConfiguration?.(cfg)
+              },
+            })),
           ],
         })
       : null,
@@ -696,6 +753,9 @@ export function Workbench({ store, visible = true, renderSlot = null }) {
     React.createElement(QuickOpen, { store, state }),
     React.createElement(RecentFilesModal, { store, state }),
     React.createElement(FileStructureModal, { store, state }),
+    React.createElement(LocalHistoryModal, { store, state }),
+    React.createElement(RunAnythingModal, { store, state }),
+    React.createElement(ScratchPickerModal, { store, state }),
     // Find in Files is a popup over the whole workbench (PRD-v5 FIND-01):
     // it is a tool, not a document, so it takes no tab and hides no code.
     React.createElement(SearchPopup, { store }),

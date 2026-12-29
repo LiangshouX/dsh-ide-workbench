@@ -670,6 +670,9 @@ function TerminalView({ store, session, active, visible, controllersRef }) {
   const scheduleRef = useRef(null)
   const findInputRef = useRef(null)
   const recentLinesRef = useRef([''])
+  const sessionRef = useRef(session)
+  const lastExecutedSeqRef = useRef(0)
+  sessionRef.current = session
   const [error, setError] = useState(null)
   const [findOpen, setFindOpen] = useState(false)
   const [findQuery, setFindQuery] = useState('')
@@ -843,14 +846,22 @@ function TerminalView({ store, session, active, visible, controllersRef }) {
         let frame
         try { frame = JSON.parse(event.data) } catch { return }
         if (frame.type === 'ready') {
+          const curSession = sessionRef.current
           store.patchTerminal(session.key, {
             id: frame.info.id,
             status: 'running',
             cwd: frame.info.cwd,
             shell: frame.info.shell.id,
-            title: session.titleRenamed === true ? session.title : frame.info.shell.label,
+            title: curSession.titleRenamed === true ? curSession.title : frame.info.shell.label,
           })
           setError(null)
+          if (typeof curSession.pendingCommand === 'string'
+            && curSession.pendingCommand.trim() !== ''
+            && (curSession.commandSeq ?? 0) > lastExecutedSeqRef.current) {
+            lastExecutedSeqRef.current = curSession.commandSeq ?? 1
+            send({ type: 'input', data: `${curSession.pendingCommand}\r` })
+            store.patchTerminal(session.key, { pendingCommand: null })
+          }
         } else if (frame.type === 'data') {
           const chunk = typeof frame.data === 'string' ? frame.data : ''
           recordOutputChunk(chunk)
@@ -996,6 +1007,19 @@ function TerminalView({ store, session, active, visible, controllersRef }) {
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [session.key])
+
+  useEffect(() => {
+    const seq = session.commandSeq ?? 0
+    if (seq > lastExecutedSeqRef.current
+      && typeof session.pendingCommand === 'string'
+      && session.pendingCommand.trim() !== ''
+      && socketRef.current !== null
+      && socketRef.current.readyState === WebSocket.OPEN) {
+      lastExecutedSeqRef.current = seq
+      socketRef.current.send(JSON.stringify({ type: 'input', data: `${session.pendingCommand}\r` }))
+      store.patchTerminal(session.key, { pendingCommand: null })
+    }
+  }, [session.commandSeq, session.pendingCommand, session.key, store])
 
   useEffect(() => {
     if (active === true && visible !== false) {

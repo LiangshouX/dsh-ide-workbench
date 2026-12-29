@@ -125,6 +125,9 @@ export class WorkbenchStore {
     this.autoSaveTimers = new Map()
     this.activeEditorApi = null
     this.symbolsToken = 0
+    this.runDiscoverToken = 0
+    this.historyToken = 0
+    this.shelfDetailCache = new Map()
     this.gitRequestToken = 0
     this.gitDetailToken = 0
     /** Request generation of the blame panel, so a stale answer cannot win. */
@@ -287,6 +290,7 @@ export class WorkbenchStore {
     // away instead of waiting for the next poll (PRD-v4 review L7).
     if (patch.layout?.left === 'commit' && previousLeft !== 'commit') {
       void this.refreshStatus({ silent: true, force: true })
+      void this.loadShelves()
     }
   }
 
@@ -845,6 +849,8 @@ export class WorkbenchStore {
     await this.refreshStatus({ initial: true })
     void this.refreshShells()
     void this.loadLog(true)
+    void this.discoverRunConfigs()
+    void this.loadShelves()
     void this.persistNow()
   }
 
@@ -949,6 +955,8 @@ export class WorkbenchStore {
     await this.refreshStatus({ initial: true })
     void this.refreshShells()
     void this.loadLog(true)
+    void this.discoverRunConfigs()
+    void this.loadShelves()
     void this.persistNow()
   }
 
@@ -1218,8 +1226,10 @@ export class WorkbenchStore {
           })
           return
         }
+        void hostCall('history.record', { root: requestedRoot, path: current.path, label: 'external-change' }).catch(() => {})
         this.#updateTab(current.id, { conflict: { at: Date.now(), message: this.t('editor.conflictBody') } })
       } else {
+        void hostCall('history.record', { root: requestedRoot, path: current.path, label: 'external-change' }).catch(() => {})
         await this.ensureTabContent(current.id, { force: true })
       }
     } catch {
@@ -1819,6 +1829,405 @@ export class WorkbenchStore {
 
   closeSettingsModal() {
     this.set({ settingsOpen: false })
+  }
+
+  // ── Phase 6: Local History, Multi-Project Run Bar, Git Shelf & Scratches ──
+
+  async openLocalHistory(targetPath = '') {
+    const fallback = this.activeTab?.kind === 'file' ? this.activeTab.path : this.state.selectedPath
+    const path = typeof targetPath === 'string' && targetPath.trim() !== '' ? targetPath.trim() : fallback
+    if (typeof path !== 'string' || path === '') return
+    const rel = this.relOf(path) || baseName(path)
+    const token = ++this.historyToken
+    this.set({
+      historyPopup: {
+        open: true,
+        path,
+        rel,
+        loading: true,
+        entries: [],
+        selectedId: null,
+        detail: null,
+        restoring: false,
+      },
+    })
+    try {
+      const res = await hostCall('history.list', { root: this.state.root, path })
+      if (token !== this.historyToken) return
+      const entries = Array.isArray(res?.entries) ? res.entries : []
+      const firstId = entries[0]?.id ?? null
+      this.patch('historyPopup', { loading: false, entries, selectedId: firstId })
+      if (firstId !== null) {
+        await this.selectHistoryRevision(firstId)
+      }
+    } catch (error) {
+      if (token !== this.historyToken) return
+      this.patch('historyPopup', { loading: false })
+      this.toast('error', this.t('common.error'), errorMessage(error))
+    }
+  }
+
+  closeLocalHistory() {
+    if (this.state.historyPopup?.open !== true) return
+    this.historyToken += 1
+    this.patch('historyPopup', { open: false, detail: null })
+  }
+
+  async selectHistoryRevision(id) {
+    const popup = this.state.historyPopup
+    if (!popup?.open || typeof id !== 'string' || id === '') return
+    const token = ++this.historyToken
+    this.patch('historyPopup', { selectedId: id })
+    try {
+      const detail = await hostCall('history.get', { root: this.state.root, path: popup.path, id })
+      if (token !== this.historyToken) return
+      this.patch('historyPopup', { detail })
+    } catch {
+      if (token === this.historyToken) this.patch('historyPopup', { detail: null })
+    }
+  }
+
+  async putLocalHistoryLabel(label) {
+    const popup = this.state.historyPopup
+    const clean = String(label ?? '').trim()
+    if (!popup?.open || clean === '') return false
+    try {
+      await hostCall('history.record', {
+        root: this.state.root,
+        path: popup.path,
+        label: clean,
+        forceLabel: true,
+      })
+      const res = await hostCall('history.list', { root: this.state.root, path: popup.path })
+      const entries = Array.isArray(res?.entries) ? res.entries : []
+      const firstId = entries[0]?.id ?? null
+      this.patch('historyPopup', { entries, selectedId: firstId })
+      if (firstId !== null) await this.selectHistoryRevision(firstId)
+      return true
+    } catch (error) {
+      this.toast('error', this.t('common.error'), errorMessage(error))
+      return false
+    }
+  }
+
+  async restoreLocalHistory(id) {
+    const popup = this.state.historyPopup
+    const revId = typeof id === 'string' && id !== '' ? id : popup?.selectedId
+    if (!popup?.open || !revId) return false
+    this.patch('historyPopup', { restoring: true })
+    try {
+      await hostCall('history.restore', { root: this.state.root, path: popup.path, id: revId })
+      const openTab = this.state.tabs.find(t => t.kind === 'file' && t.path === popup.path)
+      if (openTab !== undefined) {
+        await this.ensureTabContent(openTab.id, { force: true, discardDraft: true })
+      }
+      void this.refreshStatus({ silent: true, force: true })
+      this.toast('success', this.t('history.restored'), baseName(popup.path))
+      await this.openLocalHistory(popup.path)
+      return true
+    } catch (error) {
+      this.patch('historyPopup', { restoring: false })
+      this.toast('error', this.t('common.error'), errorMessage(error))
+      return false
+    }
+  }
+
+  async discoverRunConfigs(activePathOverride = '') {
+    const scanRoot = this.state.workspaceRoot || this.state.root
+    if (scanRoot === '') return []
+    const activePath = typeof activePathOverride === 'string' && activePathOverride !== ''
+      ? activePathOverride
+      : (this.activeTab?.kind === 'file' ? this.activeTab.path : this.state.root)
+    const token = ++this.runDiscoverToken
+    try {
+      const res = await hostCall('run.discover', { root: scanRoot, activePath })
+      if (token !== this.runDiscoverToken) return this.state.runDiscovery?.configs ?? []
+      const projects = Array.isArray(res?.projects) ? res.projects : []
+      const configs = Array.isArray(res?.configs) ? res.configs : []
+      const cur = this.state.runDiscovery ?? {}
+      const keepSelected = cur.pinned === true && configs.some(item => item.id === cur.selectedId)
+      const selectedId = keepSelected ? cur.selectedId : (configs[0]?.id ?? '')
+      this.set({
+        runDiscovery: {
+          projects,
+          configs,
+          selectedId,
+          pinned: keepSelected,
+          loading: false,
+        },
+      })
+      return configs
+    } catch {
+      return []
+    }
+  }
+
+  activeRunConfig() {
+    const rd = this.state.runDiscovery
+    const configs = rd?.configs ?? []
+    if (configs.length === 0) return null
+    return configs.find(item => item.id === rd.selectedId) ?? configs[0] ?? null
+  }
+
+  selectRunConfig(id, pinned = true) {
+    const rd = this.state.runDiscovery ?? { projects: [], configs: [], loading: false }
+    this.set({ runDiscovery: { ...rd, selectedId: id, pinned: pinned === true } })
+  }
+
+  openRunAnything() {
+    this.set({ runPopup: { open: true } })
+    void this.discoverRunConfigs()
+  }
+
+  closeRunAnything() {
+    if (this.state.runPopup?.open !== true) return
+    this.set({ runPopup: { open: false } })
+  }
+
+  runConfiguration(target = null) {
+    const cfg = target ?? this.activeRunConfig()
+    if (cfg === null || typeof cfg?.command !== 'string' || cfg.command.trim() === '') {
+      this.openRunAnything()
+      return false
+    }
+    const command = cfg.command.trim()
+    const cwd = typeof cfg.cwd === 'string' && cfg.cwd !== '' ? cfg.cwd : this.state.root
+    const configId = typeof cfg.id === 'string' && cfg.id !== '' ? cfg.id : `adhoc:${cwd}:${command}`
+    const title = typeof cfg.label === 'string' && cfg.label !== '' ? cfg.label : command
+
+    if (cfg.id && (this.state.runDiscovery?.configs ?? []).some(item => item.id === cfg.id)) {
+      this.selectRunConfig(cfg.id, true)
+    }
+
+    const existing = (this.state.terminal?.sessions ?? []).find(
+      s => s.runConfigId === configId && s.status === 'running',
+    )
+    if (existing !== undefined) {
+      this.patchTerminal(existing.key, {
+        pendingCommand: command,
+        commandSeq: (existing.commandSeq ?? 0) + 1,
+      })
+      this.activateTerminal(existing.key)
+      return true
+    }
+
+    this.addTerminal({
+      title,
+      cwd,
+      runConfigId: configId,
+      command,
+    })
+    return true
+  }
+
+  async saveCustomRunConfig({ label, command, cwd }) {
+    const scanRoot = this.state.workspaceRoot || this.state.root
+    const cleanCmd = String(command ?? '').trim()
+    if (scanRoot === '' || cleanCmd === '') return false
+    const cleanLabel = String(label ?? '').trim() || cleanCmd
+    const targetCwd = typeof cwd === 'string' && cwd.trim() !== '' ? cwd.trim() : this.state.root
+    const existing = Array.isArray(this.state.settings?.workspaceState?.[scanRoot]?.customRuns)
+      ? this.state.settings.workspaceState[scanRoot].customRuns
+      : []
+    const id = `custom:${targetCwd}:${cleanCmd}`
+    const nextRuns = [
+      { id, label: cleanLabel, command: cleanCmd, cwd: targetCwd },
+      ...existing.filter(item => item?.id !== id),
+    ].slice(0, 24)
+    try {
+      const res = await hostCall('settings.update', {
+        patch: { workspaceState: { [scanRoot]: { customRuns: nextRuns } } },
+      })
+      if (res?.value) this.set({ settings: res.value })
+      await this.discoverRunConfigs()
+      this.selectRunConfig(id, true)
+      this.toast('success', this.t('run.pinned'), cleanLabel)
+      return true
+    } catch (error) {
+      this.toast('error', this.t('common.error'), errorMessage(error))
+      return false
+    }
+  }
+
+  setCommitSubTab(subTab) {
+    const valid = subTab === 'shelf' ? 'shelf' : 'commit'
+    this.patch('commit', { subTab: valid })
+    if (valid === 'shelf') void this.loadShelves()
+  }
+
+  async loadShelves() {
+    if (this.state.status?.isRepo !== true || this.gitRoot === '') {
+      if ((this.state.commit?.shelves ?? []).length > 0) this.patch('commit', { shelves: [] })
+      return []
+    }
+    try {
+      const res = await hostCall('shelf.list', { root: this.gitRoot })
+      const shelves = Array.isArray(res?.shelves) ? res.shelves : []
+      this.patch('commit', { shelves })
+      return shelves
+    } catch {
+      return []
+    }
+  }
+
+  async shelveChanges(options = {}) {
+    const explicitPaths = Array.isArray(options.paths) && options.paths.length > 0
+      ? options.paths
+      : null
+    const checked = [...this.checkedCommitPaths]
+    const fallback = this.state.commit?.selectedPath ? [this.state.commit.selectedPath] : []
+    const paths = explicitPaths ?? (checked.length > 0 ? checked : fallback)
+    if (paths.length === 0) return false
+    try {
+      await hostCall('shelf.create', {
+        root: this.gitRoot,
+        name: typeof options.name === 'string' ? options.name : '',
+        paths,
+        removeChanges: options.removeChanges !== false,
+      })
+      await this.refreshStatus({ initial: false, force: true })
+      for (const tab of this.state.tabs) {
+        if (tab.kind === 'file' && tab.dirty !== true) {
+          void this.ensureTabContent(tab.id, { force: true })
+        }
+      }
+      await this.loadShelves()
+      this.patch('commit', { subTab: 'shelf' })
+      this.toast('success', this.t('shelf.shelvedToast'))
+      return true
+    } catch (error) {
+      this.toast('error', this.t('commit.failed'), errorMessage(error))
+      return false
+    }
+  }
+
+  async previewShelfFile(shelfId, filePath) {
+    if (!shelfId || !filePath) return
+    let shelf = this.shelfDetailCache.get(shelfId)
+    if (!shelf) {
+      try {
+        const res = await hostCall('shelf.detail', { root: this.gitRoot, id: shelfId })
+        shelf = res?.shelf
+        if (shelf) this.shelfDetailCache.set(shelfId, shelf)
+      } catch (error) {
+        this.toast('error', this.t('common.error'), errorMessage(error))
+        return
+      }
+    }
+    const file = (shelf?.files ?? []).find(f => f.path === filePath)
+    if (!file) return
+    const tabId = `diff:shelf:${shelfId}:${filePath}`
+    const tab = {
+      id: tabId,
+      kind: 'diff',
+      readOnly: true,
+      path: filePath,
+      rel: filePath,
+      name: `[Shelf] ${baseName(filePath)}`,
+      preview: true,
+      pinned: false,
+      loading: false,
+      error: null,
+      scrollTop: 0,
+      mode: this.state.commit.mode,
+      payload: { untracked: false, diff: file.patch || '' },
+    }
+    const others = this.state.tabs.filter(item => item.id !== tabId)
+    this.set({ tabs: [...others, tab], activeId: tabId })
+  }
+
+  async unshelveChanges(shelfId, options = {}) {
+    if (!shelfId) return false
+    try {
+      const res = await hostCall('shelf.unshelve', {
+        root: this.gitRoot,
+        id: shelfId,
+        paths: Array.isArray(options.paths) ? options.paths : [],
+        removeAfterApply: options.removeAfterApply === true,
+      })
+      if (options.removeAfterApply === true) this.shelfDetailCache.delete(shelfId)
+      await this.refreshStatus({ initial: false, force: true })
+      for (const tab of this.state.tabs) {
+        if (tab.kind === 'file' && tab.dirty !== true) {
+          void this.ensureTabContent(tab.id, { force: true })
+        }
+      }
+      await this.loadShelves()
+      const conflicts = Array.isArray(res?.conflicts) ? res.conflicts : []
+      const applied = Array.isArray(res?.applied) ? res.applied : []
+      if (conflicts.length > 0) {
+        this.toast('error', formatTemplate(this.t('shelf.conflictToast'), { count: conflicts.length }))
+      } else {
+        this.toast('success', formatTemplate(this.t('shelf.unshelvedToast'), { count: applied.length }))
+      }
+      return true
+    } catch (error) {
+      this.toast('error', this.t('commit.failed'), errorMessage(error))
+      return false
+    }
+  }
+
+  async deleteShelfEntry(shelfId) {
+    if (!shelfId) return
+    try {
+      await hostCall('shelf.delete', { root: this.gitRoot, id: shelfId })
+      this.shelfDetailCache.delete(shelfId)
+      await this.loadShelves()
+      this.toast('info', this.t('shelf.deletedToast'))
+    } catch (error) {
+      this.toast('error', this.t('common.error'), errorMessage(error))
+    }
+  }
+
+  async openScratchPicker() {
+    this.set({ scratchPopup: { open: true, loading: true, items: this.state.scratchPopup?.items ?? [] } })
+    await this.loadScratches()
+  }
+
+  closeScratchPicker() {
+    if (this.state.scratchPopup?.open !== true) return
+    this.patch('scratchPopup', { open: false })
+  }
+
+  async loadScratches() {
+    try {
+      const res = await hostCall('scratch.list', {})
+      const items = Array.isArray(res?.scratches) ? res.scratches : []
+      this.patch('scratchPopup', { loading: false, items })
+      return items
+    } catch {
+      this.patch('scratchPopup', { loading: false })
+      return []
+    }
+  }
+
+  async createScratchFile(lang = 'ts', content = '') {
+    try {
+      const res = await hostCall('scratch.create', { lang, content })
+      const scratch = res?.scratch
+      if (!scratch?.path) return null
+      this.closeScratchPicker()
+      this.openFile(scratch.path, { rel: `[Scratch] ${scratch.name}`, preview: false })
+      this.toast('success', this.t('scratch.created'), scratch.name)
+      return scratch
+    } catch (error) {
+      this.toast('error', this.t('common.error'), errorMessage(error))
+      return null
+    }
+  }
+
+  async deleteScratchFile(scratch) {
+    if (!scratch?.name) return
+    try {
+      await hostCall('scratch.delete', { name: scratch.name })
+      if (scratch.path) {
+        const openTab = this.state.tabs.find(t => t.kind === 'file' && t.path === scratch.path)
+        if (openTab) this.closeTab(openTab.id, { force: true })
+      }
+      await this.loadScratches()
+    } catch (error) {
+      this.toast('error', this.t('common.error'), errorMessage(error))
+    }
   }
 
   closeQuickOpen() {
@@ -3016,6 +3425,7 @@ export class WorkbenchStore {
       this.#recordNav(tab.path, tab.revealLine ?? 1, tab.revealColumn ?? 1, true)
       this.#recordRecentFile(tab.path, tab.rel)
       if (this.#shouldAutoSelectOpened()) this.setSelectedPath(tab.path)
+      void this.discoverRunConfigs(tab.path)
     }
     // The panel annotates one document; another document closes it.
     this.#syncBlameToTab(id)
@@ -4220,15 +4630,21 @@ export class WorkbenchStore {
     const shells = this.state.terminal.shells
     const preferred = this.state.settings?.terminal?.shell
     const shell = options.shellId ?? (preferred === 'auto' || preferred === undefined ? shells[0]?.id : preferred)
+    const customTitle = typeof options.title === 'string' && options.title.trim() !== '' ? options.title.trim() : null
+    const pendingCommand = typeof options.command === 'string' && options.command.trim() !== '' ? options.command.trim() : null
     const session = {
       key: id,
       id: undefined,
-      title: shells.find(item => item.id === shell)?.label ?? this.t('terminal.title'),
+      title: customTitle ?? shells.find(item => item.id === shell)?.label ?? this.t('terminal.title'),
+      titleRenamed: customTitle !== null,
       shell: shell ?? '',
       cwd: options.cwd ?? this.state.root,
       status: 'starting',
       exitCode: null,
       error: null,
+      runConfigId: typeof options.runConfigId === 'string' ? options.runConfigId : null,
+      pendingCommand,
+      commandSeq: pendingCommand !== null ? 1 : 0,
     }
     const sessions = [...this.state.terminal.sessions, session]
     const layout = {

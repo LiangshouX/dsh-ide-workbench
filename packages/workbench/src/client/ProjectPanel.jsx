@@ -1454,6 +1454,7 @@ export function ProjectPanel({ store, state: _state, initialScrollTop = 0 }) {
       null,
       { key: 'new-file', text: t('project.newFile'), shortcut: 'Alt+Insert', icon: React.createElement(IconFile, { width: 13, height: 13 }), action: () => beginNew(parentDir, false) },
       { key: 'new-dir', text: t('project.newDir'), shortcut: 'Alt+Shift+Insert', icon: React.createElement(IconFolder, { width: 13, height: 13 }), action: () => beginNew(parentDir, true) },
+      { key: 'new-scratch', text: t('scratch.new'), shortcut: 'Ctrl+Alt+Shift+Insert', icon: React.createElement(IconFile, { width: 13, height: 13 }), action: () => { void store.openScratchPicker?.() } },
       null,
       { key: 'cut', text: t('project.cut'), shortcut: shortcut('cut') || 'Ctrl+X', disabled: currentPaths.length === 0, action: () => store.setFileClipboard(currentPaths, true) },
       { key: 'copy', text: t('project.copy'), shortcut: shortcut('copy') || 'Ctrl+C', disabled: currentPaths.length === 0, action: () => store.setFileClipboard(currentPaths, false) },
@@ -1499,6 +1500,13 @@ export function ProjectPanel({ store, state: _state, initialScrollTop = 0 }) {
       },
       { ...openInIdeMenu(store, entry?.path, isDir), icon: React.createElement(IconExternal, { width: 13, height: 13 }) },
       { key: 'reveal', text: t('project.reveal'), icon: React.createElement(IconExternal, { width: 13, height: 13 }), disabled: entry === undefined, action: () => { void store.reveal(entry.path) } },
+      entry !== undefined && !isDir
+        ? {
+            key: 'local-history',
+            text: t('history.show'),
+            action: () => { void store.openLocalHistory?.(entry.path) },
+          }
+        : null,
       entry !== undefined && !isDir
         ? {
             key: 'compare-clipboard',
