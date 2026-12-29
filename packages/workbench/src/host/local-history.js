@@ -14,7 +14,7 @@ import { createHash, randomUUID } from 'node:crypto'
 import { mkdir, readFile, rename, stat, unlink, writeFile } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
 import { profileBase } from './settings-store.js'
-import { readFileForPreview, resolveInside } from './workspace.js'
+import { expandWin32ShortPath, readFileForPreview, resolveInside } from './workspace.js'
 import { ApiError } from './wire.js'
 
 /** Maximum single-file text size eligible for Local History (2 MiB). */
@@ -43,7 +43,9 @@ function indexDir() {
  * @returns {string}
  */
 export function normalizeHistoryKey(absolutePath) {
-  const resolved = resolve(String(absolutePath ?? '')).replace(/\\/g, '/')
+  const raw = resolve(String(absolutePath ?? ''))
+  const expanded = process.platform === 'win32' && raw.includes('~') ? expandWin32ShortPath(raw) : raw
+  const resolved = expanded.replace(/\\/g, '/')
   return process.platform === 'win32' ? resolved.toLowerCase() : resolved
 }
 

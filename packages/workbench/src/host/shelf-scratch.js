@@ -17,7 +17,7 @@ import { mkdir, readFile, readdir, realpath, rename, stat, unlink, writeFile } f
 import { basename, extname, join, resolve } from 'node:path'
 import { profileBase } from './settings-store.js'
 import { discard as gitDiscard, diff as gitDiff, runGit, status as gitStatus } from './git.js'
-import { isInsidePath, readFileForPreview, resolveRealInside, samePath, writeFileText } from './workspace.js'
+import { expandWin32ShortPath, isInsidePath, readFileForPreview, resolveRealInside, samePath, writeFileText } from './workspace.js'
 import { ApiError } from './wire.js'
 
 function shelvesDir() {
@@ -29,7 +29,9 @@ export function scratchesDir() {
 }
 
 function normalizeRepoKey(root) {
-  const resolved = resolve(String(root ?? '')).replace(/\\/g, '/')
+  const raw = resolve(String(root ?? ''))
+  const expanded = process.platform === 'win32' && raw.includes('~') ? expandWin32ShortPath(raw) : raw
+  const resolved = expanded.replace(/\\/g, '/')
   return process.platform === 'win32' ? resolved.toLowerCase() : resolved
 }
 

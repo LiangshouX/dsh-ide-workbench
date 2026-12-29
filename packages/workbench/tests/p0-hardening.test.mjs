@@ -21,7 +21,10 @@ import { history, historyField, undo } from '@codemirror/commands'
 
 import { apply } from '../src/index.js'
 import { assertSafeGitRef, checkout, diffRefs, diffRev, log as gitLog } from '../src/host/git.js'
-import { canonicalRoot, readFileForPreview, writeFileText } from '../src/host/workspace.js'
+import {
+  canonicalRoot, expandWin32ShortPath, isInsidePath, readFileForPreview,
+  resolveInside, resolveRealInside, samePath, writeFileText,
+} from '../src/host/workspace.js'
 import { createEntry, deleteEntries, moveEntries, renameEntry } from '../src/host/fileops.js'
 import { openExternalUrl } from '../src/host/shell.js'
 import { StatusCache } from '../src/host/status-cache.js'
@@ -675,5 +678,45 @@ export { ProjectPanel } from './src/client/ProjectPanel.jsx'
     projectSource,
     /isDir\s*\?\s*React\.createElement\('span',\s*\{\s*className:\s*'iwb-tree-name iwb-dir'\s*\}/,
     'folder rows must not bypass the editing rename input branch',
+  )
+})
+
+test('P0-02b: Windows 8.3 short paths (RUNNER~1) resolve inside canonical workspace without weakening junction checks', async (t) => {
+  const base = await mkdtemp(join(tmpdir(), 'iwb-8dot3-'))
+  t.after(() => rm(base, { recursive: true, force: true }))
+  const longWs = join(base, 'runneradmin_shortpath_workspace')
+  const outside = join(base, 'runneradmin_shortpath_outside')
+  await mkdir(join(longWs, 'sub'), { recursive: true })
+  await mkdir(outside, { recursive: true })
+  await writeFile(join(longWs, 'sub', 'ok.txt'), 'ok', 'utf8')
+  await writeFile(join(outside, 'secret.txt'), 'secret', 'utf8')
+
+  const canonWs = await canonicalRoot(longWs)
+  let shortWs = longWs
+  if (process.platform === 'win32') {
+    try {
+      const queried = execFileSync(
+        'cmd.exe',
+        ['/d', '/c', `for %I in ("${longWs}") do @echo %~sI`],
+        { encoding: 'utf8', windowsVerbatimArguments: true },
+      ).trim()
+      if (queried && !queried.includes('"')) shortWs = queried
+    } catch {
+      shortWs = longWs
+    }
+  }
+
+  assert.equal(samePath(shortWs, canonWs), true)
+  assert.equal(isInsidePath(shortWs, join(canonWs, 'sub', 'ok.txt')), true)
+  assert.equal(isInsidePath(canonWs, join(shortWs, 'sub', 'ok.txt')), true)
+  assert.equal(resolveInside(canonWs, join(shortWs, 'sub', 'ok.txt')), join(canonWs, 'sub', 'ok.txt'))
+  assert.equal(expandWin32ShortPath(join(shortWs, 'sub', 'nonexistent.txt')), join(canonWs, 'sub', 'nonexistent.txt'))
+
+  // A junction whose own name contains `~` must NEVER be bypassed by 8.3 expansion.
+  const tildeEscape = join(longWs, 'evil~junction')
+  await symlink(outside, tildeEscape, process.platform === 'win32' ? 'junction' : 'dir')
+  await assert.rejects(
+    () => resolveRealInside(canonWs, join(shortWs, 'evil~junction', 'secret.txt')),
+    error => error.status === 403,
   )
 })

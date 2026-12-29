@@ -6,9 +6,9 @@
  * the project the user opened.
  */
 import { spawn } from 'node:child_process'
-import { existsSync } from 'node:fs'
+import { existsSync, lstatSync, realpathSync } from 'node:fs'
 import { lstat, mkdir, open, readdir, readFile, realpath, rename, stat, unlink, writeFile } from 'node:fs/promises'
-import { basename, dirname, extname, isAbsolute, join, relative, resolve, sep } from 'node:path'
+import { basename, dirname, extname, isAbsolute, join, parse, relative, resolve, sep } from 'node:path'
 import { ApiError } from './wire.js'
 
 /** Image extensions served inline as data URLs. */
@@ -55,11 +55,59 @@ export async function canonicalRoot(input) {
   return real
 }
 
+/**
+ * Expand Windows 8.3 short-name path segments (e.g. `RUNNER~1` -> `runneradmin`
+ * on GitHub Actions `windows-latest` temp directories) without following
+ * symbolic links or NTFS junctions.
+ *
+ * Fast path: zero syscalls on non-Windows or when the path contains no `~`.
+ * @param {string} input
+ * @returns {string}
+ */
+export function expandWin32ShortPath(input) {
+  if (process.platform !== 'win32' || typeof input !== 'string' || !input.includes('~')) {
+    return input
+  }
+  const resolved = resolve(input)
+  if (!resolved.includes('~')) return resolved
+  const { root } = parse(resolved)
+  if (!root) return resolved
+  const parts = resolved.slice(root.length).split(sep).filter(Boolean)
+  let acc = root
+  for (let i = 0; i < parts.length; i += 1) {
+    const seg = parts[i]
+    const next = join(acc, seg)
+    if (!seg.includes('~')) {
+      acc = next
+      continue
+    }
+    try {
+      const info = lstatSync(next)
+      if (!info.isSymbolicLink()) {
+        const real = realpathSync.native(next)
+        if (windowsKey(dirname(real)) === windowsKey(acc)) {
+          acc = join(acc, basename(real))
+          continue
+        }
+      }
+    } catch {
+      return join(next, ...parts.slice(i + 1))
+    }
+    acc = next
+  }
+  return acc
+}
+
 /** Resolve one in-workspace path; absolute inputs must stay inside the root. */
 export function resolveInside(root, input) {
   if (typeof input !== 'string' || input === '') throw new ApiError('bad-request', 'missing path')
-  const absolute = isAbsolute(input) ? resolve(input) : resolve(root, input)
-  const rel = relative(root, absolute)
+  const base = process.platform === 'win32' && root.includes('~')
+    ? expandWin32ShortPath(resolve(root))
+    : resolve(root)
+  const absolute = isAbsolute(input)
+    ? (process.platform === 'win32' && input.includes('~') ? expandWin32ShortPath(resolve(input)) : resolve(input))
+    : resolve(base, input)
+  const rel = relative(base, absolute)
   if (rel === '') return absolute
   if (rel.startsWith('..') || isAbsolute(rel)) {
     throw new ApiError('forbidden', 'path is outside the workspace', 403)
@@ -69,7 +117,9 @@ export function resolveInside(root, input) {
 
 /** POSIX-style workspace-relative path (stable across platforms). */
 export function toRelative(root, absolute) {
-  return relative(root, absolute).split(sep).join('/')
+  const base = process.platform === 'win32' && root.includes('~') ? expandWin32ShortPath(resolve(root)) : root
+  const target = process.platform === 'win32' && absolute.includes('~') ? expandWin32ShortPath(resolve(absolute)) : absolute
+  return relative(base, target).split(sep).join('/')
 }
 
 /** Upper bound on the subdirectory list shown by the project picker. */
@@ -78,11 +128,8 @@ const MAX_PROJECTS = 400
 /**
  * Compare two absolute paths for identity.
  *
- * Windows paths are case-insensitive and accept both separators, so
- * `D:\Code`, `d:\code` and `d:/code` name the same folder. The comparison
- * therefore normalizes the separators as well - a comparison that only
- * folded the case would never match a path that was written with the other
- * separator.
+ * Windows paths are case-insensitive, accept both separators, and may mix
+ * DOS 8.3 short names (`RUNNER~1`) with canonical long names (`runneradmin`).
  *
  * Everywhere else the comparison stays exact.
  * @param {string} left
@@ -90,21 +137,31 @@ const MAX_PROJECTS = 400
  */
 export function samePath(left, right) {
   if (typeof left !== 'string' || typeof right !== 'string') return false
-  if (process.platform === 'win32') return windowsKey(left) === windowsKey(right)
+  if (process.platform === 'win32') {
+    if (windowsKey(left) === windowsKey(right)) return true
+    if (left.includes('~') || right.includes('~')) {
+      return windowsKey(expandWin32ShortPath(left)) === windowsKey(expandWin32ShortPath(right))
+    }
+    return false
+  }
   return left === right
 }
 
 /**
  * Whether `child` is `parent` itself or lexically inside `parent`
- * (case-insensitive and separator-normalized on Windows).
+ * (case-insensitive, separator-normalized, and 8.3 short-path aware on Windows).
  * @param {string} parent
  * @param {string} child
  * @returns {boolean}
  */
 export function isInsidePath(parent, child) {
   if (typeof parent !== 'string' || typeof child !== 'string' || parent === '' || child === '') return false
-  const p = resolve(parent)
-  const c = resolve(child)
+  let p = resolve(parent)
+  let c = resolve(child)
+  if (process.platform === 'win32' && (p.includes('~') || c.includes('~'))) {
+    p = expandWin32ShortPath(p)
+    c = expandWin32ShortPath(c)
+  }
   if (samePath(p, c)) return true
   const rel = relative(p, c)
   return rel !== '' && !rel.startsWith('..') && !isAbsolute(rel)

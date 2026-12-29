@@ -35,6 +35,7 @@ import { constants as osConstants, freemem, setPriority, totalmem } from 'node:o
 import { dirname, join, resolve as resolvePath } from 'node:path'
 import { Worker } from 'node:worker_threads'
 import { ApiError } from './wire.js'
+import { expandWin32ShortPath } from './paths.js'
 import * as javaRuntime from './java-runtime.js'
 import { BUILD_REQUEST_TIMEOUT_MS, DEFAULT_LSP_SETTINGS, IDLE_POLICIES, INDEX_SCOPES } from './settings-defaults.js'
 import { SEMANTIC_METHODS } from './semantic-methods.js'
@@ -545,7 +546,8 @@ export function assertTransition(from, to) {
  * @returns {string}
  */
 export function rootKey(root) {
-  const absolute = resolvePath(String(root))
+  const raw = resolvePath(String(root))
+  const absolute = process.platform === 'win32' && raw.includes('~') ? expandWin32ShortPath(raw) : raw
   const slashed = absolute.replace(/\\/g, '/')
   return process.platform === 'win32' ? slashed.toLowerCase() : slashed
 }
