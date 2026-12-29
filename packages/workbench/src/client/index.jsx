@@ -945,6 +945,21 @@ export function apply(ctx) {
           store.openQuickOpen()
           return
         }
+        // Ctrl+Shift+P / F1 opens the Command Palette (`>` mode in QuickOpen).
+        if (((event.ctrlKey || event.metaKey) && !event.altKey && event.shiftKey && event.key.toLowerCase() === 'p')
+          || (!event.ctrlKey && !event.metaKey && !event.altKey && !event.shiftKey && event.key === 'F1')) {
+          event.preventDefault()
+          event.stopPropagation()
+          store.openCommandPalette()
+          return
+        }
+        // Ctrl+, opens the Settings modal directly.
+        if ((event.ctrlKey || event.metaKey) && !event.altKey && !event.shiftKey && event.key === ',') {
+          event.preventDefault()
+          event.stopPropagation()
+          store.openSettingsModal()
+          return
+        }
         // F8 moves the selection of the Find in Files popup. There is no
         // global handler any more: the popup is a modal and owns the key
         // while it is open (it stops the event), and with the popup closed

@@ -1600,10 +1600,23 @@ export class WorkbenchStore {
     }
   }
 
-  // ── quick open / find in files ────────────────────────────────────────
-  openQuickOpen() {
-    this.set({ quickOpen: true, quickOpenQuery: '', quickOpenIndex: 0 })
+  // ── quick open / command palette / settings modal ────────────────────
+  openQuickOpen(initialQuery = '') {
+    const query = typeof initialQuery === 'string' ? initialQuery : ''
+    this.set({ quickOpen: true, quickOpenQuery: query, quickOpenIndex: 0 })
     void this.loadFileIndex()
+  }
+
+  openCommandPalette() {
+    this.set({ quickOpen: true, quickOpenQuery: '>', quickOpenIndex: 0 })
+  }
+
+  openSettingsModal() {
+    this.set({ settingsOpen: true })
+  }
+
+  closeSettingsModal() {
+    this.set({ settingsOpen: false })
   }
 
   closeQuickOpen() {
@@ -2859,6 +2872,71 @@ export class WorkbenchStore {
       if (tab.id !== id) this.dropEditorSession(tab.id)
     }
     this.set({ tabs: this.state.tabs.filter(tab => tab.id === id), activeId: id })
+    this.persist()
+  }
+
+  /** Reorder tabs via drag-and-drop (`fromId` placed at `toId`'s slot). */
+  reorderTabs(fromId, toId) {
+    if (!fromId || !toId || fromId === toId) return
+    const list = [...this.state.tabs]
+    const fromIdx = list.findIndex(tab => tab.id === fromId)
+    const toIdx = list.findIndex(tab => tab.id === toId)
+    if (fromIdx < 0 || toIdx < 0) return
+    const [moved] = list.splice(fromIdx, 1)
+    list.splice(toIdx, 0, moved)
+    this.set({ tabs: list })
+    this.persist()
+  }
+
+  /** Close all non-dirty tabs to the right of `id`. */
+  closeTabsToRight(id) {
+    const idx = this.state.tabs.findIndex(tab => tab.id === id)
+    if (idx < 0) return
+    const keep = []
+    const drop = []
+    this.state.tabs.forEach((tab, pos) => {
+      if (pos <= idx || tab.dirty === true) keep.push(tab)
+      else drop.push(tab)
+    })
+    if (drop.length === 0) return
+    for (const tab of drop) this.dropEditorSession(tab.id)
+    const activeStillThere = keep.some(tab => tab.id === this.state.activeId)
+    const activeId = activeStillThere ? this.state.activeId : id
+    this.set({ tabs: keep, activeId })
+    this.#syncBlameToTab(activeId)
+    this.persist()
+  }
+
+  /** Close all tabs that have no unsaved edits. */
+  closeSavedTabs() {
+    const keep = []
+    const drop = []
+    for (const tab of this.state.tabs) {
+      if (tab.dirty === true) keep.push(tab)
+      else drop.push(tab)
+    }
+    if (drop.length === 0) return
+    for (const tab of drop) this.dropEditorSession(tab.id)
+    const activeId = keep.some(tab => tab.id === this.state.activeId)
+      ? this.state.activeId
+      : (keep[0]?.id ?? null)
+    this.set({ tabs: keep, activeId })
+    this.#syncBlameToTab(activeId)
+    this.persist()
+  }
+
+  /** Close every open tab (saving or keeping dirty tabs if modified unless forced). */
+  closeAllTabs() {
+    const dirty = this.state.tabs.filter(tab => tab.dirty === true)
+    if (dirty.length > 0) {
+      this.closeSavedTabs()
+      if (dirty[0] !== undefined) this.closeTab(dirty[0].id)
+      return
+    }
+    for (const tab of this.state.tabs) this.dropEditorSession(tab.id)
+    this.#syncNavState({ splitTabId: null })
+    this.set({ tabs: [], activeId: null })
+    this.closeBlame()
     this.persist()
   }
 

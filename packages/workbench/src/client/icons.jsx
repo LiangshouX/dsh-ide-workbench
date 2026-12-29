@@ -543,3 +543,47 @@ export function IconStash(props = {}) {
     path('M6.4 9h3.2', { key: 'slot' }),
   ], props)
 }
+
+export function IconFilter(props = {}) {
+  return svg([
+    path('M2.4 3.4h11.2L9.4 8.2v4.4l-2.8 1V8.2z', { key: 'f' }),
+  ], props)
+}
+
+export function IconFolderTree(props = {}) {
+  return svg([
+    path('M2.2 3.2h3.4l1 1.2h4.2v3H2.2z', { key: 'top' }),
+    path('M4.2 7.6v4.6h3', { key: 'branch' }),
+    React.createElement('rect', { key: 'leaf', x: 7.2, y: 10.2, width: 6.4, height: 3.4, rx: 0.8, fill: 'none', stroke: 'currentColor', strokeWidth: 1.3 }),
+  ], props)
+}
+
+export function IconSliders(props = {}) {
+  return svg([
+    path('M2.4 4.4h11.2M2.4 8h11.2M2.4 11.6h11.2', { key: 'lines' }),
+    React.createElement('circle', { key: 'c1', cx: 5.6, cy: 4.4, r: 1.4, fill: 'var(--iwb-bg, currentColor)', stroke: 'currentColor', strokeWidth: 1.3 }),
+    React.createElement('circle', { key: 'c2', cx: 10.6, cy: 8, r: 1.4, fill: 'var(--iwb-bg, currentColor)', stroke: 'currentColor', strokeWidth: 1.3 }),
+    React.createElement('circle', { key: 'c3', cx: 6.8, cy: 11.6, r: 1.4, fill: 'var(--iwb-bg, currentColor)', stroke: 'currentColor', strokeWidth: 1.3 }),
+  ], props)
+}
+
+export function IconKeyboard(props = {}) {
+  return svg([
+    React.createElement('rect', { key: 'box', x: 1.8, y: 3.6, width: 12.4, height: 8.8, rx: 1.5, fill: 'none', stroke: 'currentColor', strokeWidth: 1.3 }),
+    path('M4.2 6.4h1.2M7.4 6.4h1.2M10.6 6.4h1.2M4.2 9.4h7.6', { key: 'keys' }),
+  ], props)
+}
+
+export function IconTrash(props = {}) {
+  return svg([
+    path('M2.8 4.4h10.4', { key: 'lid' }),
+    path('M6 4.4V3c0-.4.4-.8.8-.8h2.4c.4 0 .8.4.8.8v1.4', { key: 'handle' }),
+    path('M4.2 4.4l.6 8.4c0 .6.5 1 1.1 1h4.2c.6 0 1-.4 1.1-1l.6-8.4', { key: 'can' }),
+  ], props)
+}
+
+export function IconCommand(props = {}) {
+  return svg([
+    path('M5.2 5.2V3.8a1.6 1.6 0 1 0-1.6 1.6h8.8a1.6 1.6 0 1 0-1.6-1.6v8.4a1.6 1.6 0 1 0 1.6-1.6H3.6a1.6 1.6 0 1 0 1.6 1.6V5.2z', { key: 'cmd' }),
+  ], props)
+}

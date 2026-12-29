@@ -44,3 +44,18 @@
 - [x] **AI-Native 深度协同**：状态栏 **Follow Agent** 实时改盘视角跟随（自动避让本地 Dirty 缓冲区防误覆盖）、编辑器 `Mod+L` 选区代码带行号送聊、终端选中输出/最近报错栈一键送 AI 诊断、Pre-commit 任务失败输出一键送 AI 修复、Commit 面板一键 AI 生成 Conventional Commit 提交说明与代码变更审查。
 - [x] **编辑器、导航与跨文件替换进阶**：左右双栏并排分屏编辑器（`Split Editor Right`）、Markdown 与 `.svg` `[预览 | 分栏 | 源码]` 三态实时同步预览、`Ctrl+Shift+H` 全项目跨文件搜索替换（`fs.replace`，支持 `dryRun`、`include/exclude` 文件掩码、正则捕获组与字面量 `$` 安全转义、编码/CRLF 保持及软链防逃逸）、`Mod+D` 多光标逐词扩展、`Alt+Left/Right` 跨文件跳转导航历史栈，以及 `Dockerfile` / C# / Kotlin / Swift / Groovy / Protobuf / GraphQL / Astro / TOML / INI 等扩展语法高亮映射。
 - [x] **四大工具窗全闭环与无障碍升级**：Project 树外部系统文件拖拽 Base64 上传与双文件并排 Compare、QuickOpen CamelHumps 驼峰首字母速查与 `file:line:col` 直达；Git Fetch / Pull / Publish Branch / 分支新建与删除 / Stash（Push / Pop / Apply / Drop）/ Cherry-pick，以及可视化三方合并冲突解决器（`Ours / Result / Theirs` 逐块裁决与保存自动暂存）；Terminal `Ctrl+Shift+F` 缓冲区搜索、`file:line:col` 及 `file(line,col)` 报错栈点击直达代码行、双终端分屏与 WSL / fish / `PATH` Shell 自动发现；`ConfirmModal` Tab 焦点环锁定与 `ContextMenu` 方向键子菜单无障碍导航。
+
+---
+
+## Phase 4：现代视觉设计系统与交互手感全面焕新（已完成）
+
+- [x] **双栏卡片式现代设置页与全局密度联动**：
+  - 将工作台设置弹窗升级为 **左固定导航栏（带矢量分类图标与胶囊计数）+ 右圆角分组卡片流** 双栏布局（宽屏 `840px` 单滚动容器，窄屏容器查询自动折叠为顶栏），彻底根治双滚动条、毛玻璃黑底色块补丁、冗余双 Footer 与 `12px < 13px` 组标题层级倒挂；
+  - 升级设置控件体系：2~3 项枚举直出 `<SegmentedControl>` 胶囊滑块，多选升级自研毛玻璃 `<SelectPopover>`，数值升级带单位 `<NumberStepper>`，快捷键升级拆分式立体键帽 `<ShortcutCapture>`，修改态采用行首 `2px` 品牌色竖线 + 行内零跳动胶囊与一键重置；
+  - 打通 `.iwb-root[data-density="comfortable" | "compact"]` 全局界面密度联动，支持 `Ctrl+,` 全局秒开设置。
+- [x] **全局视觉降噪与去塑料感设计语言**：
+  - 收敛 `--iwb-sheen` / `--iwb-highlight` 过度高光与悬停位移抖动，重构为现代 IDE 哑光微质感；弱化编辑器顶部三层硬横线并瘦身面包屑工具栏，全面替换原生 `<select>` 与残留文本符号图标（如 `'▤'` → `IconFolderTree`）。
+- [x] **高频交互手感跃迁**：
+  - **全局命令面板（`Ctrl+Shift+P` / `F1` / `>`）**：在 `QuickOpen` 内合入 20+ 项实时命令检索与快捷键键帽提示，文件检索同步补齐真实文件类型图标；
+  - **现代编辑器标签栏**：支持鼠标拖拽重排顺序、中键点击关闭、打开标签溢出切换菜单（`Open Tabs`）及关闭右侧 / 关闭已保存 / 关闭全部右键批处理；
+  - **Commit 一体化输入框 + Split 提交按钮 & Diff 连续浏览流**：Commit 输入框内嵌修订开关、历史下拉与 AI 工具条，主操作收敛为 `Commit | ▾` 分体按钮；Diff 工具栏新增 `F7 / Shift+F7` 上下差异块跳转、多变更文件连续翻页及行暂存点击反选。

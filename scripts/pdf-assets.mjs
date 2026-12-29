@@ -63,6 +63,16 @@ export async function pdfWorkerArtifact() {
  * @param {string} jsSource the source of `styles.js`
  * @returns {string}
  */
+function compactCssText(rawCss) {
+  return rawCss
+    .replace(/\/\*[\s\S]*?\*\//g, '')
+    .replace(/\s+/g, ' ')
+    .replace(/\s*([{};,>~])\s*/g, '$1')
+    .replace(/:\s+/g, ':')
+    .replace(/;\}/g, '}')
+    .trim()
+}
+
 function compactStylesModule(jsSource) {
   const placeholder = '/*__DSH_FONT_CSS__*/'
   const token = '__DSH_FONT_CSS_TOKEN__'
@@ -72,16 +82,7 @@ function compactStylesModule(jsSource) {
   const head = jsSource.slice(0, start + 'export const CSS = `'.length)
   const tail = jsSource.slice(end)
   const rawCss = jsSource.slice(start + 'export const CSS = `'.length, end)
-  const compacted = rawCss
-    .replace(placeholder, token)
-    .replace(/\/\*[\s\S]*?\*\//g, '')
-    .replace(/[ \t]+/g, ' ')
-    .replace(/\s*\n\s*/g, '\n')
-    .replace(/\n{2,}/g, '\n')
-    .replace(/\s*([{}:;,>~])\s*/g, '$1')
-    .replace(/;\}/g, '}')
-    .trim()
-    .replace(token, placeholder)
+  const compacted = compactCssText(rawCss.replace(placeholder, token)).replace(token, placeholder)
   return `${head}${compacted}${tail}`
 }
 
@@ -103,6 +104,10 @@ export function pdfVirtualPlugin() {
         build.onLoad({ filter: /src[\\/]client[\\/]styles\.js$/ }, async (args) => {
           const source = await readFile(args.path, 'utf8')
           return { contents: compactStylesModule(source), loader: 'js' }
+        })
+        build.onLoad({ filter: /xterm\.css$/ }, async (args) => {
+          const source = await readFile(args.path, 'utf8')
+          return { contents: compactCssText(source), loader: 'text' }
         })
       }
     },

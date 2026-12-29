@@ -7,7 +7,8 @@
  */
 import React, { useEffect, useMemo, useRef, useState } from 'react'
 import { buildPatch, diffInnerWidth, diffPaneWidths, firstFile, hunkChangeIndexes, hunksToDiffFile, parseUnifiedDiff, sideBySideRows, unifiedRows, wordLevelDefault, wordSegments } from './diff.js'
-import { IconRefresh } from './icons.jsx'
+import { IconArrowLeft, IconArrowRight, IconRefresh } from './icons.jsx'
+import { ChevronDown, ChevronUp } from './ui.jsx'
 import { FindBar } from './FindBar.jsx'
 import { buildFindRegExp } from './find.js'
 import { shallowEqual, useStoreSlice } from './hooks.js'
@@ -95,7 +96,7 @@ export function DiffView({ store, tab }) {
   // re-propagated to the source pane - a shorter pane (its own widest line is
   // nearer) would then drag the longer one back to its own end.
   const echoRef = useRef({ left: null, right: null })
-  const selecting = useRef(false)
+  const selecting = useRef(null)
   const findRowsRef = useRef([])
   const findActiveRef = useRef(-1)
   const rowsRef = useRef([])
@@ -106,7 +107,7 @@ export function DiffView({ store, tab }) {
   }, [tab.id, mode])
 
   useEffect(() => {
-    const onUp = () => { selecting.current = false }
+    const onUp = () => { selecting.current = null }
     window.addEventListener('mouseup', onUp)
     return () => window.removeEventListener('mouseup', onUp)
   }, [])
@@ -228,19 +229,76 @@ export function DiffView({ store, tab }) {
   const end = Math.min(viewRows.length, Math.ceil((scrollTop + viewport) / LINE_HEIGHT) + 8)
   rowsRef.current = viewRows
 
+  const hunkOffsets = useMemo(() => {
+    const list = []
+    viewRows.forEach((row, idx) => {
+      if (row.kind === 'hunk') list.push(idx)
+    })
+    return list
+  }, [viewRows])
+
+  const scrollToOffset = (rowIdx) => {
+    const container = scrollRef.current
+    if (container === null) return
+    const top = Math.max(0, rowIdx * LINE_HEIGHT - 28)
+    container.scrollTop = top
+    if (paneRightRef.current !== null) {
+      echoRef.current.right = { top, left: container.scrollLeft }
+      paneRightRef.current.scrollTop = top
+    }
+    setScrollTop(top)
+  }
+
+  const jumpHunk = (delta) => {
+    if (hunkOffsets.length === 0) return
+    const curRow = Math.round((scrollTop + 32) / LINE_HEIGHT)
+    if (delta > 0) {
+      const next = hunkOffsets.find(offset => offset > curRow + 1) ?? hunkOffsets[0]
+      scrollToOffset(next)
+    } else {
+      let prev = hunkOffsets[hunkOffsets.length - 1]
+      for (let i = hunkOffsets.length - 1; i >= 0; i -= 1) {
+        if (hunkOffsets[i] < curRow - 1) { prev = hunkOffsets[i]; break }
+      }
+      scrollToOffset(prev)
+    }
+  }
+
+  const changedFiles = source.stageable
+    ? (store.state?.status?.entries ?? []).filter(entry => entry.ignored !== true && !String(entry.path ?? '').endsWith('/'))
+    : []
+  const currentFileIdx = source.stageable && typeof tab.rel === 'string'
+    ? changedFiles.findIndex(entry => entry.path === tab.rel)
+    : -1
+  const jumpChangedFile = (delta) => {
+    if (changedFiles.length <= 1 || currentFileIdx < 0) return
+    const nextIdx = (currentFileIdx + delta + changedFiles.length) % changedFiles.length
+    const nextEntry = changedFiles[nextIdx]
+    if (nextEntry === undefined) return
+    if (nextEntry.untracked === true) store.openDiff({ path: nextEntry.path, untracked: true })
+    else store.openDiff({ path: nextEntry.path, against: 'head' })
+  }
+
   useEffect(() => {
     const onKey = (event) => {
-      if (!(event.ctrlKey || event.metaKey) || event.altKey || event.shiftKey) return
-      if (event.key.toLowerCase() !== 'f') return
       const target = event.target
       if (!(target instanceof Element) || target.closest('.iwb-root') === null) return
+      if (!event.ctrlKey && !event.metaKey && !event.altKey && event.key === 'F7') {
+        event.preventDefault()
+        event.stopPropagation()
+        jumpHunk(event.shiftKey ? -1 : 1)
+        return
+      }
+      if (!(event.ctrlKey || event.metaKey) || event.altKey || event.shiftKey) return
+      if (event.key.toLowerCase() !== 'f') return
       event.preventDefault()
       event.stopPropagation()
       setFindOpen(true)
     }
     window.addEventListener('keydown', onKey, true)
     return () => window.removeEventListener('keydown', onKey, true)
-  }, [])
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [hunkOffsets, scrollTop])
 
   useEffect(() => {
     setFindOpen(false)
@@ -335,11 +393,12 @@ export function DiffView({ store, tab }) {
     }
   }, [])
 
-  const addIndex = (index) => {
+  const mutateIndex = (index, modeName) => {
     if (typeof index !== 'number') return
     setSelection(previous => {
       const next = new Set(previous)
-      next.add(index)
+      if (modeName === 'remove') next.delete(index)
+      else next.add(index)
       return next
     })
   }
@@ -347,12 +406,13 @@ export function DiffView({ store, tab }) {
   const onGutterDown = (event, index) => {
     event.preventDefault()
     event.stopPropagation()
-    selecting.current = true
-    addIndex(index)
+    const modeName = selection.has(index) ? 'remove' : 'add'
+    selecting.current = modeName
+    mutateIndex(index, modeName)
   }
 
   const onGutterEnter = (index) => {
-    if (selecting.current) addIndex(index)
+    if (selecting.current !== null) mutateIndex(index, selecting.current)
   }
 
   const applySelection = async (indexes, label) => {
@@ -507,10 +567,34 @@ export function DiffView({ store, tab }) {
   }
 
   const toolbar = React.createElement('div', { className: 'iwb-diff-toolbar' },
-    React.createElement(IconRefresh, { width: 13, height: 13 }),
-    React.createElement('span', { style: { color: 'var(--iwb-fg)', marginLeft: 2 } }, source.path ?? ''),
+    changedFiles.length > 1 && currentFileIdx >= 0
+      ? React.createElement('div', { className: 'iwb-diff-nav-group' },
+          React.createElement('button', {
+            type: 'button', className: 'iwb-iconbtn', title: t('diff.prevFile'),
+            onClick: () => jumpChangedFile(-1),
+          }, React.createElement(IconArrowLeft, { width: 12, height: 12 })),
+          React.createElement('span', { className: 'iwb-diff-nav-count' }, `${currentFileIdx + 1}/${changedFiles.length}`),
+          React.createElement('button', {
+            type: 'button', className: 'iwb-iconbtn', title: t('diff.nextFile'),
+            onClick: () => jumpChangedFile(1),
+          }, React.createElement(IconArrowRight, { width: 12, height: 12 })),
+        )
+      : React.createElement(IconRefresh, { width: 13, height: 13 }),
+    React.createElement('span', { className: 'iwb-diff-path-title', style: { color: 'var(--iwb-fg)', marginLeft: 2 } }, source.path ?? ''),
     React.createElement('span', { className: 'iwb-additions' }, `+${additions}`),
     React.createElement('span', { className: 'iwb-deletions' }, `-${deletions}`),
+    hunkOffsets.length > 0
+      ? React.createElement('div', { className: 'iwb-diff-nav-group' },
+          React.createElement('button', {
+            type: 'button', className: 'iwb-iconbtn', title: `${t('diff.prevHunk')} (Shift+F7)`,
+            onClick: () => jumpHunk(-1),
+          }, React.createElement(ChevronUp, { size: 12 })),
+          React.createElement('button', {
+            type: 'button', className: 'iwb-iconbtn', title: `${t('diff.nextHunk')} (F7)`,
+            onClick: () => jumpHunk(1),
+          }, React.createElement(ChevronDown, { size: 12 })),
+        )
+      : null,
     React.createElement('span', { className: 'iwb-spacer' }),
     tab.kind !== 'commit'
       ? React.createElement('div', { className: 'iwb-seg' },

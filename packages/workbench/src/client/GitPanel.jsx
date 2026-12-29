@@ -11,7 +11,7 @@ import { GRAPH_COLORS, layoutGraph, rowGeometry } from './graph.js'
 import { groupByDirectory } from './commit-model.js'
 import { compactLabel, compactLabelFitted, compactTree, isCompactable, isMergedNode } from './compact-path.js'
 import { shallowEqual, useStoreSlice } from './hooks.js'
-import { ChevronDown, ChevronRight, ContextMenu } from './ui.jsx'
+import { ChevronDown, ChevronRight, ContextMenu, SelectPopover } from './ui.jsx'
 import {
   IconBranch, IconCheck, IconClose, IconCopy, IconGitPull, IconPlus, IconRefresh, IconStash,
 } from './icons.jsx'
@@ -1233,13 +1233,13 @@ export function GitPanel({ store, state }) {
       React.createElement('div', {
         className: 'iwb-git-filter-fields', role: 'group', 'aria-label': t('git.filterLabel'),
       },
-        React.createElement('select', {
-          className: 'iwb-select', title: t('git.dateFilter'),
+        React.createElement(SelectPopover, {
+          compact: true,
+          title: t('git.dateFilter'),
           value: git.filters.since ?? '',
-          onChange: event => store.setGitFilters({ since: event.target.value }),
-        },
-          dateOptions.map(([value, key]) => React.createElement('option', { key: value, value }, t(key))),
-        ),
+          options: dateOptions.map(([value, key]) => ({ value, label: t(key) })),
+          onChange: val => store.setGitFilters({ since: val }),
+        }),
         React.createElement('input', {
           className: 'iwb-input', style: { width: 100 }, placeholder: t('git.authorFilter'),
           value: git.filters.author,
@@ -1297,24 +1297,24 @@ export function GitPanel({ store, state }) {
           }, t('git.openDetails'))
         : null,
       slice.isRepo === true
-        ? React.createElement(React.Fragment, null,
+        ? React.createElement('div', { className: 'iwb-git-action-cluster' },
             React.createElement('button', {
               type: 'button',
-              className: 'iwb-textbtn iwb-small',
+              className: 'iwb-git-cluster-btn',
               disabled: git.fetching === true,
               title: t('git.fetch'),
               onClick: () => { void store.fetchRemote?.() },
             }, t('git.fetch')),
             React.createElement('button', {
               type: 'button',
-              className: 'iwb-textbtn iwb-small',
+              className: 'iwb-git-cluster-btn',
               disabled: git.pulling === true,
               title: t('git.pull'),
               onClick: () => { void store.pull?.() },
-            }, React.createElement(IconGitPull, { width: 12, height: 12 }), t('git.pull')),
+            }, React.createElement(IconGitPull, { width: 12, height: 12 }), React.createElement('span', null, t('git.pull'))),
             React.createElement('button', {
               type: 'button',
-              className: 'iwb-textbtn iwb-small iwb-stash-trigger',
+              className: 'iwb-git-cluster-btn iwb-stash-trigger',
               title: t('git.stash'),
               onClick: event => {
                 void store.loadStashes?.()
@@ -1324,8 +1324,10 @@ export function GitPanel({ store, state }) {
               },
             },
               React.createElement(IconStash, { width: 12, height: 12 }),
-              t('git.stash'),
-              Array.isArray(git.stashes) && git.stashes.length > 0 ? ` (${git.stashes.length})` : '',
+              React.createElement('span', null, t('git.stash')),
+              Array.isArray(git.stashes) && git.stashes.length > 0
+                ? React.createElement('span', { className: 'iwb-git-stash-count' }, String(git.stashes.length))
+                : null,
             ),
           )
         : null,

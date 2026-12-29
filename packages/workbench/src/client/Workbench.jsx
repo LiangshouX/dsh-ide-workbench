@@ -9,7 +9,7 @@
  * them and hands every occupant the contract as a prop - it does not know
  * who occupies them.
  */
-import React, { useEffect, useMemo, useRef, useState } from 'react'
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useWorkbench } from './hooks.js'
 import {
   FileTypeIcon, IconClose, IconGit, IconGear, IconPin, IconRefresh, IconSparkles, IconTerminal, StripeIcon,
@@ -492,16 +492,27 @@ function ProjectPicker({ store, state }) {
 function SettingsModal({ store, state, contract = null, renderSlot = null, onClose }) {
   const t = store.t
   const [status, setStatus] = useState({ saving: false, saved: false })
+  useEffect(() => {
+    const onKey = (event) => {
+      if (event.key === 'Escape') {
+        event.preventDefault()
+        event.stopPropagation()
+        onClose()
+      }
+    }
+    window.addEventListener('keydown', onKey, true)
+    return () => window.removeEventListener('keydown', onKey, true)
+  }, [onClose])
   return React.createElement('div', { className: 'iwb-modal-backdrop', onMouseDown: event => { if (event.target === event.currentTarget) onClose() } },
-    React.createElement('div', { className: 'iwb-modal iwb-settings-modal', role: 'dialog', 'aria-modal': 'true' },
-      // The header and the close control stay put while the long form scrolls;
-      // the save feedback rides along so a toggle never disappears silently.
+    React.createElement('div', { className: 'iwb-modal iwb-settings-modal', role: 'dialog', 'aria-modal': 'true', 'aria-label': t('settings.title') },
       React.createElement('div', { className: 'iwb-modal-head' },
-        React.createElement('h2', null, t('settings.title')),
+        React.createElement('div', { className: 'iwb-settings-modal-heading' },
+          React.createElement('h2', null, t('settings.title')),
+        ),
         status.saving === true
-          ? React.createElement('span', { className: 'iwb-settings-saved', role: 'status', 'aria-live': 'polite' }, t('settings.saving'))
+          ? React.createElement('span', { className: 'iwb-settings-saved-pill', role: 'status', 'aria-live': 'polite' }, t('settings.saving'))
           : (status.saved === true
-              ? React.createElement('span', { className: 'iwb-settings-saved', role: 'status', 'aria-live': 'polite' }, t('settings.saved'))
+              ? React.createElement('span', { className: 'iwb-settings-saved-pill iwb-ok', role: 'status', 'aria-live': 'polite' }, t('settings.saved'))
               : null),
         React.createElement('button', {
           type: 'button', className: 'iwb-iconbtn', title: t('common.close'), 'aria-label': t('common.close'),
@@ -510,9 +521,6 @@ function SettingsModal({ store, state, contract = null, renderSlot = null, onClo
       ),
       React.createElement('div', { className: 'iwb-modal-body' },
         React.createElement(SettingsForm, { store, state, compact: true, contract, renderSlot, onStatusChange: setStatus }),
-      ),
-      React.createElement('div', { className: 'iwb-modal-actions iwb-modal-foot' },
-        React.createElement('button', { type: 'button', className: 'iwb-textbtn', onClick: onClose }, t('common.close')),
       ),
     ),
   )
@@ -533,7 +541,11 @@ export function Workbench({ store, visible = true, renderSlot = null }) {
   // loaded yet (or may predate this option), so only an explicit 'left'
   // moves the stripe: everything else falls back to the default side.
   const entrySide = state.settings?.layout?.entrySide === 'left' ? 'left' : DEFAULT_ENTRY_SIDE
+  const density = state.settings?.ui?.density === 'compact' ? 'compact' : 'comfortable'
   const [settingsOpen, setSettingsOpen] = useState(false)
+  const isSettingsModalOpen = settingsOpen || state.settingsOpen === true
+  const openSettings = useCallback(() => { setSettingsOpen(true); store.openSettingsModal?.() }, [store])
+  const closeSettings = useCallback(() => { setSettingsOpen(false); store.closeSettingsModal?.() }, [store])
   const leftRef = useRef(null)
   const rootRef = useRef(null)
   // The contract of this session. It is built once per store: the editor
@@ -641,8 +653,8 @@ export function Workbench({ store, visible = true, renderSlot = null }) {
   // The side rides on the root so one class switches the whole layout: the
   // stylesheet reorders the body and mirrors its borders, and the left
   // (default) side keeps every existing rule untouched.
-  return React.createElement('div', { className: `iwb-root iwb-side-${entrySide}`, ref: rootRef },
-    React.createElement(TopBar, { store, state, onOpenSettings: () => setSettingsOpen(true) }),
+  return React.createElement('div', { className: `iwb-root iwb-side-${entrySide}`, 'data-density': density, ref: rootRef },
+    React.createElement(TopBar, { store, state, onOpenSettings: openSettings }),
     React.createElement('div', { className: 'iwb-body' },
       React.createElement(Stripe, { store, state }),
       left,
@@ -676,8 +688,8 @@ export function Workbench({ store, visible = true, renderSlot = null }) {
     React.createElement(Toast, { toast: state.toast }),
     React.createElement(RootPicker, { store, state }),
     React.createElement(ProjectPicker, { store, state }),
-    settingsOpen
-      ? React.createElement(SettingsModal, { store, state, contract, renderSlot, onClose: () => setSettingsOpen(false) })
+    isSettingsModalOpen
+      ? React.createElement(SettingsModal, { store, state, contract, renderSlot, onClose: closeSettings })
       : null,
   )
 }

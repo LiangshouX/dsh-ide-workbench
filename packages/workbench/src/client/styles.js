@@ -99,11 +99,11 @@ export const CSS = `/*__DSH_FONT_CSS__*/
      solid that catches light on its top edge and is shaded underneath. The
      sheen is made of white and black - not of the text colour - so it stays
      a highlight in a light theme and a shade in a dark one. */
-  --iwb-sheen: linear-gradient(180deg, color-mix(in srgb, #fff 13%, transparent) 0%, color-mix(in srgb, #000 7%, transparent) 100%);
-  --iwb-highlight: inset 0 1px 0 color-mix(in srgb, #fff 12%, transparent);
-  --iwb-shadow-sm: 0 1px 2px color-mix(in srgb, #000 26%, transparent);
-  --iwb-shadow-md: 0 4px 14px color-mix(in srgb, #000 30%, transparent), 0 1px 2px color-mix(in srgb, #000 22%, transparent);
-  --iwb-shadow-lg: 0 18px 48px color-mix(in srgb, #000 44%, transparent), 0 2px 6px color-mix(in srgb, #000 26%, transparent);
+  --iwb-sheen: linear-gradient(180deg, color-mix(in srgb, #fff 3.5%, transparent) 0%, color-mix(in srgb, #000 1.5%, transparent) 100%);
+  --iwb-highlight: inset 0 1px 0 color-mix(in srgb, #fff 6%, transparent);
+  --iwb-shadow-sm: 0 1px 2px color-mix(in srgb, #000 12%, transparent);
+  --iwb-shadow-md: 0 4px 12px color-mix(in srgb, #000 22%, transparent), 0 1px 2px color-mix(in srgb, #000 14%, transparent);
+  --iwb-shadow-lg: 0 18px 48px color-mix(in srgb, #000 40%, transparent), 0 2px 6px color-mix(in srgb, #000 22%, transparent);
   --iwb-focus-ring: 0 0 0 2px var(--iwb-bg), 0 0 0 4px color-mix(in srgb, var(--iwb-accent) 72%, transparent);
   /* ── the glass of the floating layers (PRD-v8 §2.3.5) ─────────────────────
      The material of the recent system UIs: a surface that is partly
@@ -301,12 +301,12 @@ export const CSS = `/*__DSH_FONT_CSS__*/
   width: 26px; height: 26px; border-radius: var(--iwb-radius-sm); display: inline-flex; align-items: center; justify-content: center;
   color: var(--iwb-muted);
 }
-.iwb-iconbtn:hover:not(:disabled) { background: var(--iwb-surface-hover); color: var(--iwb-fg); transform: translateY(-.5px); }
-.iwb-iconbtn:active:not(:disabled) { background: var(--iwb-surface-active); transform: translateY(0); box-shadow: inset 0 1px 2px color-mix(in srgb, #000 22%, transparent); }
+.iwb-iconbtn:hover:not(:disabled) { background: var(--iwb-surface-hover); color: var(--iwb-fg); }
+.iwb-iconbtn:active:not(:disabled) { background: var(--iwb-surface-active); }
 .iwb-iconbtn:disabled { opacity: .38; }
 .iwb-iconbtn.iwb-on { color: var(--iwb-accent); background: var(--iwb-surface-selected); }
 
-/* The text button: a solid that catches light. */
+/* The text button: refined matte surface without glossy plastic bevels. */
 .iwb-textbtn {
   height: 26px; padding: 0 10px; border-radius: var(--iwb-radius-sm); display: inline-flex; align-items: center; gap: 6px;
   border: 1px solid var(--iwb-border); color: var(--iwb-fg);
@@ -315,11 +315,9 @@ export const CSS = `/*__DSH_FONT_CSS__*/
 }
 .iwb-textbtn:hover:not(:disabled) {
   border-color: var(--iwb-border-strong);
-  background: var(--iwb-sheen), color-mix(in srgb, var(--iwb-fg) 7%, var(--iwb-panel-2));
-  transform: translateY(-.5px);
-  box-shadow: var(--iwb-highlight), var(--iwb-shadow-md);
+  background: var(--iwb-sheen), color-mix(in srgb, var(--iwb-fg) 6%, var(--iwb-panel-2));
 }
-.iwb-textbtn:active:not(:disabled) { transform: translateY(0); box-shadow: inset 0 1px 3px color-mix(in srgb, #000 24%, transparent); }
+.iwb-textbtn:active:not(:disabled) { background: var(--iwb-surface-active); box-shadow: inset 0 1px 2px color-mix(in srgb, #000 18%, transparent); }
 /* The primary button sits on the brand colour, so its text is the host's
    "on brand" label - a pale brand colour would make white text unreadable. */
 .iwb-textbtn.iwb-primary {
@@ -342,11 +340,8 @@ export const CSS = `/*__DSH_FONT_CSS__*/
 .iwb-root ::-webkit-scrollbar-corner { background: transparent; }
 
 .iwb-topbar {
-  height: 36px; flex: 0 0 36px; display: flex; align-items: center; gap: 8px;
-  padding: 0 10px; border-bottom: 1px solid var(--iwb-border); background: var(--iwb-surface-raised);
-  /* The bar is the lid of the workbench: it casts a soft shadow on the body
-     below it, so the body reads as "inside" and the bar as "on top". */
-  box-shadow: 0 1px 0 var(--iwb-border), 0 3px 10px color-mix(in srgb, #000 16%, transparent);
+  height: 34px; flex: 0 0 34px; display: flex; align-items: center; gap: 8px;
+  padding: 0 10px; border-bottom: 1px solid color-mix(in srgb, var(--iwb-border) 80%, transparent); background: var(--iwb-sidebar);
   position: relative; z-index: 6;
 }
 .iwb-topbar button { position: relative; z-index: 7; }
@@ -460,15 +455,20 @@ export const CSS = `/*__DSH_FONT_CSS__*/
 /* The drag handle of the dock faces the editor, which is on its left. */
 .iwb-side-right .iwb-left-resizer { right: auto; left: -3px; }
 .iwb-tabbar {
-  height: 34px; flex: 0 0 34px; display: flex; align-items: stretch; border-bottom: 1px solid var(--iwb-border);
-  background: var(--iwb-surface-raised); overflow-x: auto; overflow-y: hidden; scrollbar-width: none;
+  height: 33px; flex: 0 0 33px; display: flex; align-items: stretch; border-bottom: 1px solid color-mix(in srgb, var(--iwb-border) 75%, transparent);
+  background: var(--iwb-surface-raised); overflow: hidden;
 }
-.iwb-tabbar::-webkit-scrollbar { height: 0; }
+.iwb-tabbar-track {
+  flex: 1 1 auto; min-width: 0; display: flex; align-items: stretch;
+  overflow-x: auto; overflow-y: hidden; scrollbar-width: none;
+}
+.iwb-tabbar-track::-webkit-scrollbar { height: 0; }
 .iwb-tab {
   display: flex; align-items: center; gap: 6px; padding: 0 8px 0 10px; min-width: 90px; max-width: 220px;
-  border-right: 1px solid var(--iwb-border); color: var(--iwb-muted); position: relative; cursor: pointer; flex: 0 0 auto;
+  border-right: 1px solid color-mix(in srgb, var(--iwb-border) 65%, transparent); color: var(--iwb-muted); position: relative; cursor: pointer; flex: 0 0 auto;
   transition: background-color var(--iwb-dur-fast) var(--iwb-ease), color var(--iwb-dur-fast) var(--iwb-ease);
 }
+.iwb-tab.iwb-tab-drop-target { box-shadow: inset 2px 0 0 var(--iwb-accent); background: var(--iwb-surface-selected-soft); }
 .iwb-tab:hover { background: var(--iwb-surface-hover); }
 /* The active tab is the sheet in front of the bar: it takes the colour of
    the editor and carries a hairline of the brand colour on its top edge. */
@@ -503,8 +503,8 @@ export const CSS = `/*__DSH_FONT_CSS__*/
 .iwb-html-action.iwb-chrome { color: #4285f4; }
 .iwb-html-action.iwb-chrome:hover { color: #4285f4; filter: brightness(1.12); }
 .iwb-editor-toolbar {
-  height: 30px; flex: 0 0 30px; display: flex; align-items: center; gap: 8px; padding: 0 10px;
-  border-bottom: 1px solid var(--iwb-border); background: var(--iwb-bg); color: var(--iwb-muted); font-size: 11.5px;
+  height: 27px; flex: 0 0 27px; display: flex; align-items: center; gap: 8px; padding: 0 10px;
+  border-bottom: 1px solid color-mix(in srgb, var(--iwb-border) 55%, transparent); background: var(--iwb-bg); color: var(--iwb-muted); font-size: 11.5px;
 }
 /* One line, always: a squeezed segment must clip, never wrap inside the
    30px toolbar. The breadcrumb takes the free width, so its box is exactly
@@ -1327,67 +1327,81 @@ export const CSS = `/*__DSH_FONT_CSS__*/
 .iwb-settings-group { margin: 0; }
 .iwb-settings-group + .iwb-settings-group {
   margin-top: var(--iwb-settings-group-gap);
-  padding-top: var(--iwb-space-4);
-  border-top: 1px solid var(--iwb-divider);
+  padding-top: var(--iwb-space-2);
 }
+.iwb-settings-group-head {
+  display: flex; align-items: flex-start; gap: var(--iwb-space-2); margin-bottom: var(--iwb-space-2);
+}
+.iwb-settings-group-icon {
+  display: inline-flex; align-items: center; justify-content: center; flex: 0 0 24px;
+  width: 24px; height: 24px; border-radius: var(--iwb-radius-sm);
+  background: var(--iwb-surface-selected-soft); color: var(--iwb-accent);
+}
+.iwb-settings-group-meta { min-width: 0; flex: 1 1 auto; }
 .iwb-settings-group-title {
-  margin: 0; color: var(--iwb-fg); font-size: var(--iwb-text-title); font-weight: 600;
-  line-height: 1.6; letter-spacing: 0; text-transform: none;
+  margin: 0; color: var(--iwb-fg); font-size: 14px; font-weight: 600;
+  line-height: 1.5; letter-spacing: -.01em; text-transform: none;
 }
 .iwb-settings-group-desc {
   margin: 2px 0 0; max-width: var(--iwb-settings-read-measure);
   color: var(--iwb-muted); font-size: var(--iwb-text-label); line-height: 1.5;
 }
-.iwb-settings-rows { display: flex; flex-direction: column; margin-top: var(--iwb-space-1); }
-/* The row is a grid, not a fixed-height box: the height of a row follows its
-   content, so a long explanation is never cut off (ui-ux-pro-max: text
-   reflow and spacing - the line height is content driven). */
+.iwb-settings-rows {
+  display: flex; flex-direction: column; margin-top: var(--iwb-space-1);
+  background: var(--iwb-surface-raised); border: 1px solid var(--iwb-border);
+  border-radius: var(--iwb-radius-md); padding: 2px 14px;
+}
 .iwb-settings-row {
-  display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: start;
-  gap: 2px var(--iwb-settings-row-gap);
+  display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center;
+  gap: 4px var(--iwb-settings-row-gap);
   padding: var(--iwb-settings-row-pad) 0;
-  border-bottom: .5px solid var(--iwb-divider);
+  border-bottom: 1px solid color-mix(in srgb, var(--iwb-border) 65%, transparent);
   scroll-margin-top: var(--iwb-settings-header-height);
 }
 .iwb-settings-rows > .iwb-settings-row:last-child { border-bottom: 0; }
+.iwb-settings-row-changed {
+  box-shadow: inset 2px 0 0 var(--iwb-accent);
+  padding-left: 10px; margin-left: -10px;
+}
 .iwb-settings-row-failed { border-left: 2px solid var(--iwb-error); padding-left: var(--iwb-space-2); }
 .iwb-settings-label { grid-column: 1; min-width: 0; }
+.iwb-settings-title-line { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
 .iwb-settings-title {
-  display: inline-block; color: var(--iwb-fg); font-size: var(--iwb-text-body);
-  line-height: 1.55; cursor: default;
+  display: inline-block; color: var(--iwb-fg); font-size: var(--iwb-text-body); font-weight: 500;
+  line-height: 1.45; cursor: default;
 }
-/* The explanation is the description of the control. Its measure is bounded
-   in characters, not in pixels, so it reflows with the width of the page. */
+label.iwb-settings-title { cursor: pointer; }
 .iwb-settings-hint {
-  margin-top: 2px; max-width: var(--iwb-settings-read-measure);
-  color: var(--iwb-muted); font-size: var(--iwb-text-label); line-height: 1.5;
+  margin-top: 3px; max-width: var(--iwb-settings-read-measure);
+  color: var(--iwb-muted); font-size: var(--iwb-text-label); line-height: 1.45;
 }
 .iwb-settings-control {
   grid-column: 2; grid-row: 1; justify-self: end;
   display: flex; align-items: center; justify-content: flex-end; gap: var(--iwb-space-2);
 }
-/* The inputs of the settings page are painted by ONE rule: a control whose
-   wrapper is missing from the selector list falls back to the browser's own
-   input - a black frame on a white fill, which looks like a hole in the
-   page. */
 .iwb-settings-control input[type="text"], .iwb-settings-control input[type="number"],
 .iwb-settings-control select,
 .iwb-settings-field-control input[type="text"], .iwb-settings-field-control input[type="number"],
 .iwb-settings-field-control select {
-  height: 32px; min-width: 0; padding: 0 10px; color: var(--iwb-fg);
-  border: 1px solid var(--iwb-border-strong); border-radius: 6px; background: var(--iwb-bg);
-  font-size: 13px; outline: none; transition: border-color .12s ease, box-shadow .12s ease;
+  height: 30px; min-width: 0; padding: 0 10px; color: var(--iwb-fg);
+  border: 1px solid var(--iwb-border-strong); border-radius: var(--iwb-radius-sm); background: var(--iwb-panel-2);
+  font-size: 12.5px; outline: none; transition: border-color .12s ease, box-shadow .12s ease;
 }
 .iwb-settings-control :is(input[type="text"], input[type="number"], select):hover,
 .iwb-settings-field-control :is(input[type="text"], input[type="number"], select):hover { border-color: var(--iwb-muted); }
 .iwb-settings-control :is(input[type="text"], input[type="number"], select):focus,
 .iwb-settings-field-control :is(input[type="text"], input[type="number"], select):focus {
-  border-color: var(--iwb-accent); box-shadow: 0 0 0 1px var(--iwb-accent);
+  border-color: var(--iwb-accent); box-shadow: 0 0 0 2px var(--iwb-surface-glow);
 }
-.iwb-settings-control input[type="text"], .iwb-settings-field-control input[type="text"] { width: 300px; }
-.iwb-settings-control select, .iwb-settings-field-control select { width: 220px; padding-right: 26px; }
+.iwb-settings-control input[type="text"], .iwb-settings-field-control input[type="text"] { width: min(220px, 100%); }
+.iwb-settings-control select, .iwb-settings-field-control select { width: 190px; padding-right: 26px; }
 .iwb-settings-control input[type="number"], .iwb-settings-field-control input[type="number"] {
-  width: 96px; padding-right: 8px; text-align: right; font-variant-numeric: tabular-nums;
+  width: 64px; padding-right: 6px; text-align: center; font-variant-numeric: tabular-nums;
+  -moz-appearance: textfield;
+}
+.iwb-settings-control input[type="number"]::-webkit-outer-spin-button,
+.iwb-settings-control input[type="number"]::-webkit-inner-spin-button {
+  -webkit-appearance: none; margin: 0;
 }
 /* The boolean control mirrors the host's own switch instead of the browser
    checkbox: a 36x20 capsule track with a 16px circular thumb that travels
@@ -1446,104 +1460,139 @@ export const CSS = `/*__DSH_FONT_CSS__*/
 .iwb-settings-field-hint { color: var(--iwb-muted); font-size: 11px; line-height: 16px; }
 .iwb-settings-field-control { display: flex; }
 .iwb-settings-shortcut {
-  display: inline-flex; align-items: center; justify-content: center; min-width: 150px; height: 32px; padding: 0 12px;
-  border: 1px solid var(--iwb-border-strong); border-radius: 7px; background: var(--iwb-panel-2);
-  color: var(--iwb-fg); font-family: var(--iwb-mono); font-size: 12px; letter-spacing: .02em;
-  cursor: pointer; transition: border-color .12s ease, background .12s ease, color .12s ease;
+  display: inline-flex; align-items: center; justify-content: center; min-width: 112px; height: 30px; padding: 0 8px;
+  border: 1px solid var(--iwb-border); border-radius: var(--iwb-radius-sm); background: var(--iwb-panel-2);
+  color: var(--iwb-fg); font-family: var(--iwb-mono); font-size: 11.5px;
+  cursor: pointer; transition: border-color .12s ease, background .12s ease, color .12s ease, box-shadow .12s ease;
 }
-.iwb-settings-shortcut:hover { border-color: var(--iwb-muted); background: var(--iwb-bg); }
+.iwb-settings-shortcut:hover { border-color: var(--iwb-border-strong); background: var(--iwb-surface-hover); }
 .iwb-settings-shortcut:focus-visible { outline: 2px solid var(--iwb-accent); outline-offset: 1px; }
 .iwb-settings-shortcut.iwb-capturing {
-  border-color: var(--iwb-accent); color: var(--iwb-accent); background: var(--iwb-bg);
+  border-color: var(--iwb-accent); color: var(--iwb-accent); background: var(--iwb-surface-selected-soft);
+  box-shadow: 0 0 0 2px var(--iwb-surface-glow);
 }
+.iwb-sr-only {
+  position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px;
+  overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; border: 0;
+}
+.iwb-keycaps { display: inline-flex; align-items: center; gap: 3px; }
+.iwb-keycap {
+  display: inline-flex; align-items: center; justify-content: center; min-width: 20px; height: 20px; padding: 0 6px;
+  border-radius: var(--iwb-radius-xs); border: 1px solid var(--iwb-border-strong);
+  background: var(--iwb-surface-raised); color: var(--iwb-fg);
+  box-shadow: 0 1px 0 var(--iwb-border-strong);
+  font-family: var(--iwb-mono); font-size: 10.5px; font-weight: 500; line-height: 1;
+}
+.iwb-keycap-plus { color: var(--iwb-muted); font-size: 10px; opacity: .7; }
+.iwb-number-stepper {
+  display: inline-flex; align-items: center; height: 30px;
+  border: 1px solid var(--iwb-border-strong); border-radius: var(--iwb-radius-sm);
+  background: var(--iwb-panel-2); overflow: hidden;
+}
+.iwb-number-stepper:focus-within { border-color: var(--iwb-accent); box-shadow: 0 0 0 2px var(--iwb-surface-glow); }
+.iwb-number-stepper input[type="number"] {
+  border: 0 !important; background: transparent !important; box-shadow: none !important;
+  height: 28px !important; width: 52px !important; padding: 0 4px !important; text-align: center !important;
+}
+.iwb-stepper-unit { color: var(--iwb-muted); font-size: 11px; padding-right: 6px; font-family: var(--iwb-mono); user-select: none; }
+.iwb-stepper-btn {
+  width: 26px; height: 28px; display: inline-flex; align-items: center; justify-content: center;
+  color: var(--iwb-muted); font-size: 14px; background: transparent;
+}
+.iwb-stepper-btn:hover:not(:disabled) { background: var(--iwb-surface-hover); color: var(--iwb-fg); }
+.iwb-stepper-btn:disabled { opacity: .35; cursor: not-allowed; }
 .iwb-settings .iwb-textbtn {
-  display: inline-flex; align-items: center; gap: 6px; height: 30px; padding: 0 12px; border-radius: 6px;
-  border: 1px solid var(--iwb-border-strong); color: var(--iwb-fg); background: transparent; font-size: 12.5px;
+  display: inline-flex; align-items: center; gap: 6px; height: 28px; padding: 0 11px; border-radius: var(--iwb-radius-sm);
+  border: 1px solid var(--iwb-border); color: var(--iwb-fg); background: var(--iwb-panel-2); font-size: 12px;
 }
-.iwb-settings .iwb-textbtn:hover { border-color: var(--iwb-muted); background: var(--iwb-panel-2); }
+.iwb-settings .iwb-textbtn:hover { border-color: var(--iwb-border-strong); background: var(--iwb-surface-hover); }
 .iwb-settings-footer {
-  display: flex; align-items: center; gap: 12px; margin-top: 22px; padding: 10px 0 6px;
+  display: flex; align-items: center; gap: 12px; margin-top: 12px; padding: 8px 0 4px;
   border-top: 1px solid var(--iwb-divider);
-  /* Keep the save feedback visible while a long settings page scrolls. */
-  position: sticky; bottom: 0; z-index: 2; background: var(--iwb-bg);
+  position: sticky; bottom: 0; z-index: 2; background: transparent;
 }
 .iwb-settings-saved { margin-left: auto; color: var(--iwb-success); font-size: var(--iwb-text-label); }
 .iwb-settings-saved-failed { color: var(--iwb-error); }
 
-/* ── the header of the page ───────────────────────────────────────────────
-   The filter comes first (the workspace design system asks for a prominent
-   search bar) and it sticks to the top of the scroll container, so it is
-   always at hand while the user looks for a setting. */
 .iwb-settings-header {
   position: sticky; top: 0; z-index: 3;
   display: flex; flex-direction: column; gap: var(--iwb-space-2);
-  padding: var(--iwb-space-3) 0 var(--iwb-space-2);
-  background: var(--iwb-bg);
-  border-bottom: 1px solid var(--iwb-divider);
+  padding: var(--iwb-space-2) 0;
+  background: transparent;
+  border-bottom: 1px solid var(--iwb-border);
 }
 .iwb-settings-search { display: flex; align-items: center; gap: var(--iwb-space-2); }
+.iwb-settings-search-box {
+  position: relative; flex: 1 1 auto; min-width: 0; display: flex; align-items: center;
+}
+.iwb-settings-search-icon {
+  position: absolute; left: 10px; display: inline-flex; color: var(--iwb-muted); pointer-events: none;
+}
+.iwb-settings-slash-hint {
+  position: absolute; right: 8px; height: 18px; padding: 0 5px;
+  display: inline-flex; align-items: center; border-radius: var(--iwb-radius-xs);
+  border: 1px solid var(--iwb-border); background: var(--iwb-surface-raised);
+  color: var(--iwb-muted); font-family: var(--iwb-mono); font-size: 10px; pointer-events: none;
+}
 .iwb-settings-filter {
-  flex: 1 1 auto; min-width: 0; height: 32px; padding: 0 10px;
-  color: var(--iwb-fg); background: var(--iwb-bg);
-  border: 1px solid var(--iwb-border-strong); border-radius: var(--iwb-radius-sm);
+  flex: 1 1 auto; width: 100%; min-width: 0; height: 32px; padding: 0 28px 0 30px;
+  color: var(--iwb-fg); background: var(--iwb-panel-2);
+  border: 1px solid var(--iwb-border); border-radius: var(--iwb-radius-md);
   font-size: var(--iwb-text-body); outline: none;
   transition: border-color var(--iwb-dur-fast) var(--iwb-ease), box-shadow var(--iwb-dur-fast) var(--iwb-ease);
 }
 .iwb-settings-filter::placeholder { color: var(--iwb-muted); }
-.iwb-settings-filter:hover { border-color: var(--iwb-muted); }
-.iwb-settings-filter:focus-visible { border-color: var(--iwb-accent); box-shadow: 0 0 0 1px var(--iwb-accent); }
+.iwb-settings-filter:hover { border-color: var(--iwb-border-strong); }
+.iwb-settings-filter:focus-visible { border-color: var(--iwb-accent); box-shadow: 0 0 0 2px var(--iwb-surface-glow); }
 .iwb-settings-count {
   flex: 0 0 auto; color: var(--iwb-muted); font-size: var(--iwb-text-label);
   font-variant-numeric: tabular-nums; white-space: nowrap;
 }
 .iwb-settings-header-row { display: flex; align-items: center; gap: var(--iwb-space-2); }
 .iwb-settings-header-row .iwb-settings-search { flex: 1 1 auto; min-width: 0; }
-/* The reset is a destructive action: its label never wraps (a wrapped button
-   reads as two words), and it never shrinks. */
 .iwb-settings-header-row .iwb-settings-reset,
 .iwb-settings-header-row .iwb-textbtn { flex: 0 0 auto; white-space: nowrap; }
-/* The category bar is ONE row that SCROLLS. Ten chips wrapped into a pile
-   read as noise in a narrow sidebar, and a chip that is cropped away is a
-   category the user cannot find - so the bar is dragged instead of wrapped
-   (the chips keep their own room, and the bar scrolls sideways). */
 .iwb-settings-tabs {
-  display: flex; flex-wrap: nowrap; gap: var(--iwb-space-2);
+  display: flex; flex-wrap: nowrap; gap: 4px;
   flex: 1 1 auto; min-width: 0;
   overflow-x: auto; overflow-y: hidden;
   padding-bottom: var(--iwb-space-1);
   scrollbar-width: thin;
   scrollbar-color: var(--iwb-border-strong) transparent;
 }
-.iwb-settings-tabs::-webkit-scrollbar { height: 6px; }
+.iwb-settings-tabs::-webkit-scrollbar { height: 5px; width: 5px; }
 .iwb-settings-tabs::-webkit-scrollbar-track { background: transparent; }
 .iwb-settings-tabs::-webkit-scrollbar-thumb {
   background: var(--iwb-border-strong); border-radius: 3px;
 }
 .iwb-settings-tabs::-webkit-scrollbar-thumb:hover { background: var(--iwb-muted); }
-/* A chip has room of its own: a category is a place, not a word in a list. */
 .iwb-settings-tab {
   display: inline-flex; align-items: center; gap: 8px; flex: 0 0 auto;
-  height: 32px; padding: 0 14px;
-  border: 1px solid var(--iwb-border); border-radius: var(--iwb-radius-sm);
-  color: var(--iwb-muted); background: var(--iwb-panel-2);
-  font-size: var(--iwb-text-body);
+  height: 30px; padding: 0 10px;
+  border: 1px solid transparent; border-radius: var(--iwb-radius-sm);
+  color: var(--iwb-muted); background: transparent;
+  font-size: 12.5px;
   white-space: nowrap;
   transition: color var(--iwb-dur-fast) var(--iwb-ease), background var(--iwb-dur-fast) var(--iwb-ease), border-color var(--iwb-dur-fast) var(--iwb-ease);
 }
+.iwb-settings-tab-icon { display: inline-flex; align-items: center; color: var(--iwb-muted); flex: 0 0 auto; }
+.iwb-settings-tab-label { overflow: hidden; text-overflow: ellipsis; }
 .iwb-settings-tab:hover { color: var(--iwb-fg); background: var(--iwb-surface-hover); }
-.iwb-settings-tab:focus-visible { outline: 2px solid var(--iwb-accent); outline-offset: 2px; }
+.iwb-settings-tab:focus-visible { outline: 2px solid var(--iwb-accent); outline-offset: 1px; }
 .iwb-settings-tab[aria-selected="true"] {
-  color: var(--iwb-fg); background: var(--iwb-surface-selected); border-color: var(--iwb-accent);
+  color: var(--iwb-fg); background: var(--iwb-surface-selected);
   font-weight: 600;
 }
-.iwb-settings-tab-count { color: var(--iwb-muted); font-size: var(--iwb-text-label); font-variant-numeric: tabular-nums; }
-.iwb-settings-tab[aria-selected="true"] .iwb-settings-tab-count { color: var(--iwb-fg); }
-/* The panel has a HEIGHT, not a minimum: the categories hold a different
-   number of rows, and a panel that follows its content makes the whole
-   window jump every time another category is picked. The rows scroll
-   inside the panel instead. That is the workbench's own modal - the page
-   inside the harness settings flows with that window instead, whose own
-   scroll owns the page. */
+.iwb-settings-tab[aria-selected="true"] .iwb-settings-tab-icon { color: var(--iwb-accent); }
+.iwb-settings-tab-count {
+  margin-left: auto; padding: 0 6px; height: 17px; display: inline-flex; align-items: center;
+  border-radius: var(--iwb-radius-pill); corner-shape: round;
+  background: var(--iwb-surface-hover); color: var(--iwb-muted);
+  font-size: 10.5px; font-variant-numeric: tabular-nums;
+}
+.iwb-settings-tab[aria-selected="true"] .iwb-settings-tab-count {
+  color: var(--iwb-accent); background: var(--iwb-surface-selected-soft);
+}
 .iwb-settings-panel {
   height: auto; overflow-y: visible; overscroll-behavior: contain;
   padding-bottom: var(--iwb-space-4); scroll-margin-top: var(--iwb-settings-header-height);
@@ -1551,24 +1600,52 @@ export const CSS = `/*__DSH_FONT_CSS__*/
 .iwb-root .iwb-settings-panel { height: var(--iwb-settings-panel-height); overflow-y: auto; }
 .iwb-settings-panel:focus-visible { outline: 2px solid var(--iwb-accent); outline-offset: 2px; }
 
-/* The honest states of a row. The colour is the only thing that changes, and
-   it is a state colour of the theme - the page itself stays quiet. */
-.iwb-settings-badges { display: flex; flex-wrap: wrap; align-items: center; gap: var(--iwb-space-1); margin-top: 4px; }
-.iwb-settings-badge {
-  display: inline-flex; align-items: center; height: 18px; padding: 0 6px;
-  border: 1px solid var(--iwb-border); border-radius: var(--iwb-radius-xs);
-  color: var(--iwb-muted); background: var(--iwb-panel-2);
-  font-size: 10.5px; line-height: 1; white-space: nowrap;
+/* Two-column Cursor/Linear settings layout inside the workbench modal */
+.iwb-root .iwb-settings {
+  max-width: none;
+  --iwb-settings-panel-height: min(64vh, 560px);
+  display: grid;
+  grid-template-columns: 196px minmax(0, 1fr);
+  grid-template-rows: auto minmax(0, 1fr);
 }
-.iwb-settings-badge-changed { color: var(--iwb-accent); }
-.iwb-settings-badge-deferred { color: var(--iwb-warn); }
-.iwb-settings-badge-external { color: var(--iwb-accent); }
-.iwb-settings-badge-danger { color: var(--iwb-error); }
-.iwb-settings-badge-failed { color: var(--iwb-error); }
+.iwb-root .iwb-settings-header { display: contents; }
+.iwb-root .iwb-settings-header-row {
+  grid-column: 1 / -1;
+  padding: 12px 18px 10px;
+  border-bottom: 1px solid var(--iwb-border);
+}
+.iwb-root .iwb-settings-tabs {
+  grid-column: 1; grid-row: 2;
+  flex-direction: column;
+  height: var(--iwb-settings-panel-height);
+  overflow-y: auto; overflow-x: hidden;
+  padding: 10px 8px 12px 12px;
+  border-right: 1px solid var(--iwb-border);
+}
+.iwb-root .iwb-settings-tab { width: 100%; justify-content: flex-start; }
+.iwb-root .iwb-settings-panel {
+  grid-column: 2; grid-row: 2;
+  padding: 14px 18px 24px 18px;
+}
+
+.iwb-settings-badges { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 4px; }
+.iwb-settings-badge {
+  display: inline-flex; align-items: center; height: 17px; padding: 0 6px;
+  border: 1px solid transparent; border-radius: var(--iwb-radius-pill); corner-shape: round;
+  color: var(--iwb-muted); background: var(--iwb-surface-hover);
+  font-size: 10px; line-height: 1; white-space: nowrap;
+}
+.iwb-settings-badge-changed { color: var(--iwb-accent); background: var(--iwb-surface-selected-soft); }
+.iwb-settings-badge-deferred { color: var(--iwb-warn); background: color-mix(in srgb, var(--iwb-warn) 13%, transparent); }
+.iwb-settings-badge-external { color: var(--iwb-accent); background: var(--iwb-surface-selected-soft); }
+.iwb-settings-badge-danger { color: var(--iwb-error); background: color-mix(in srgb, var(--iwb-error) 13%, transparent); }
+.iwb-settings-badge-failed { color: var(--iwb-error); background: color-mix(in srgb, var(--iwb-error) 13%, transparent); }
 .iwb-settings-reset-row {
-  height: 18px; padding: 0 6px; border: 1px solid var(--iwb-border);
-  border-radius: var(--iwb-radius-xs); color: var(--iwb-muted); background: transparent;
-  font-size: 10.5px; line-height: 1; white-space: nowrap;
+  display: inline-flex; align-items: center; gap: 3px;
+  height: 17px; padding: 0 6px; border: 1px solid var(--iwb-border);
+  border-radius: var(--iwb-radius-pill); corner-shape: round;
+  color: var(--iwb-muted); background: transparent;
+  font-size: 10px; line-height: 1; white-space: nowrap;
   transition: color var(--iwb-dur-fast) var(--iwb-ease), border-color var(--iwb-dur-fast) var(--iwb-ease);
 }
 .iwb-settings-reset-row:hover { color: var(--iwb-fg); border-color: var(--iwb-muted); }
@@ -1590,14 +1667,19 @@ export const CSS = `/*__DSH_FONT_CSS__*/
 .iwb-settings-empty-hint { margin: var(--iwb-space-1) 0 var(--iwb-space-3); color: var(--iwb-muted); font-size: var(--iwb-text-label); }
 
 @container iwb-settings (max-width: 560px) {
-  /* A narrow page (the modal of the workbench is about 460 px wide): the
-     control moves under its label, so the explanation keeps its measure and
-     the row stays as tall as its content. */
+  .iwb-root .iwb-settings {
+    display: flex; flex-direction: column;
+  }
+  .iwb-root .iwb-settings-tabs {
+    flex-direction: row; height: auto; border-right: 0; border-bottom: 1px solid var(--iwb-border);
+    overflow-x: auto; overflow-y: hidden; padding: 6px 14px;
+  }
+  .iwb-root .iwb-settings-tab { width: auto; }
   .iwb-settings-row { grid-template-columns: minmax(0, 1fr); }
-  .iwb-settings-control { grid-column: 1; grid-row: auto; justify-self: start; }
+  .iwb-settings-control { grid-column: 1; grid-row: auto; justify-self: start; margin-top: 4px; }
   .iwb-settings-control input[type="text"] { width: 100%; }
   .iwb-settings-control select { width: 100%; }
-  .iwb-settings-shortcut { min-width: 132px; }
+  .iwb-settings-shortcut { min-width: 112px; }
 }
 
 .iwb-modal-backdrop {
@@ -1618,13 +1700,24 @@ export const CSS = `/*__DSH_FONT_CSS__*/
 /* Long forms (settings) keep their title, close control and save feedback in
    place while the body scrolls; the body owns the scroll, not the modal. */
 .iwb-modal.iwb-settings-modal {
-  width: min(620px, calc(100% - 40px)); max-height: 82%; padding: 0; overflow: hidden;
+  width: min(840px, calc(100% - 28px)); max-height: min(86vh, 720px); padding: 0; overflow: hidden;
   display: flex; flex-direction: column;
+}
+.iwb-modal.iwb-settings-modal .iwb-modal-body { overflow: hidden; padding: 0; }
+.iwb-settings-modal-heading { flex: 1; min-width: 0; }
+.iwb-settings-modal-heading h2 { margin: 0; font-size: 14.5px; font-weight: 600; }
+.iwb-settings-saved-pill {
+  display: inline-flex; align-items: center; height: 20px; padding: 0 8px;
+  border-radius: var(--iwb-radius-pill); corner-shape: round;
+  font-size: 11px; color: var(--iwb-muted); background: var(--iwb-surface-hover);
+}
+.iwb-settings-saved-pill.iwb-ok {
+  color: var(--iwb-success); background: color-mix(in srgb, var(--iwb-success) 14%, transparent);
 }
 .iwb-modal-head {
   display: flex; align-items: center; gap: 8px; flex: 0 0 auto;
-  padding: 13px 16px 9px 18px; border-bottom: 1px solid var(--iwb-border);
-  background: var(--iwb-overlay); position: relative; z-index: 3;
+  padding: 12px 16px 10px 18px; border-bottom: 1px solid var(--iwb-border);
+  background: transparent; position: relative; z-index: 3;
 }
 .iwb-modal-head h2 { margin: 0; flex: 1; }
 .iwb-modal-body { flex: 1 1 auto; min-height: 0; overflow: auto; padding: 0 18px; }
@@ -2100,7 +2193,8 @@ export const CSS = `/*__DSH_FONT_CSS__*/
   .iwb-modal,
   .iwb-toast,
   .iwb-outline,
-  .iwb-html-actions {
+  .iwb-html-actions,
+  .iwb-select-popover {
     background: var(--iwb-glass);
     -webkit-backdrop-filter: var(--iwb-glass-blur);
     backdrop-filter: var(--iwb-glass-blur);
@@ -2110,6 +2204,7 @@ export const CSS = `/*__DSH_FONT_CSS__*/
   .iwb-toast { box-shadow: var(--iwb-glass-edge), var(--iwb-glass-shadow); }
   .iwb-outline { box-shadow: var(--iwb-glass-edge), var(--iwb-glass-shadow); }
   .iwb-html-actions { box-shadow: var(--iwb-glass-edge), var(--iwb-glass-shadow); }
+  .iwb-select-popover { box-shadow: var(--iwb-glass-edge), var(--iwb-glass-shadow); }
 }
 
 
@@ -2147,21 +2242,7 @@ export const CSS = `/*__DSH_FONT_CSS__*/
   flex: 1 1 auto; min-height: 0; min-width: 0; display: grid;
   grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
 }
-.iwb-editor-split-pane {
-  min-width: 0; min-height: 0; display: flex; flex-direction: column; position: relative;
-}
 .iwb-editor-split-right { border-left: 1px solid var(--iwb-border-strong); }
-.iwb-editor-split-head {
-  display: flex; align-items: center; gap: 6px; height: 28px; padding: 0 8px;
-  border-bottom: 1px solid var(--iwb-border); background: var(--iwb-panel);
-  font-size: 11.5px; color: var(--iwb-fg); flex: 0 0 auto;
-}
-.iwb-editor-split-title {
-  font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
-}
-.iwb-editor-split-hint {
-  color: var(--iwb-muted); font-size: 10.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
-}
 .iwb-doc-split {
   flex: 1 1 auto; min-height: 0; min-width: 0; display: grid;
   grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
@@ -2269,6 +2350,163 @@ export const CSS = `/*__DSH_FONT_CSS__*/
   color: var(--iwb-accent); border-color: var(--iwb-accent);
   background: color-mix(in srgb, var(--iwb-accent) 14%, transparent);
 }
+
+/* ── Phase 4: SelectPopover, SplitEditor fix, Command Palette, Commit Composer, Global Density ── */
+.iwb-editor-split-col {
+  min-width: 0; min-height: 0; display: flex; flex-direction: column; position: relative; overflow: hidden;
+}
+.iwb-split-head {
+  display: flex; align-items: center; gap: 6px; height: 27px; padding: 0 8px;
+  border-bottom: 1px solid var(--iwb-border); background: var(--iwb-panel);
+  font-size: 11.5px; color: var(--iwb-fg); flex: 0 0 auto;
+}
+.iwb-split-title { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.iwb-split-mirror { color: var(--iwb-muted); font-size: 10.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.iwb-doc-split-pane { min-width: 0; min-height: 0; display: flex; flex-direction: column; overflow: hidden; }
+.iwb-doc-split-pane + .iwb-doc-split-pane { border-left: 1px solid var(--iwb-border); }
+
+.iwb-custom-select {
+  display: inline-flex; align-items: center; justify-content: space-between; gap: 6px;
+  height: 30px; min-width: 140px; max-width: 240px; padding: 0 9px;
+  border: 1px solid var(--iwb-border-strong); border-radius: var(--iwb-radius-sm);
+  background: var(--iwb-panel-2); color: var(--iwb-fg); font-size: 12.5px;
+  cursor: pointer; white-space: nowrap;
+}
+.iwb-custom-select:hover:not(:disabled) { border-color: var(--iwb-muted); background: var(--iwb-surface-hover); }
+.iwb-custom-select.iwb-open { border-color: var(--iwb-accent); box-shadow: 0 0 0 2px var(--iwb-surface-glow); }
+.iwb-custom-select-sm {
+  height: 24px; min-width: 88px; max-width: 170px; padding: 0 7px; font-size: 11.5px;
+  border-color: var(--iwb-border);
+}
+.iwb-custom-select-label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: 1 1 auto; text-align: left; }
+.iwb-custom-select-caret { display: inline-flex; color: var(--iwb-muted); flex: 0 0 auto; }
+.iwb-select-popover {
+  position: fixed; z-index: 75; max-height: 260px; overflow-y: auto; padding: 4px;
+  border-radius: var(--iwb-radius-md); border: 1px solid var(--iwb-border-strong);
+  background: var(--iwb-surface-overlay); box-shadow: var(--iwb-highlight), var(--iwb-shadow-lg);
+}
+.iwb-select-option {
+  display: flex; align-items: center; gap: 6px; width: 100%; min-height: 27px; padding: 0 8px 0 6px;
+  border-radius: var(--iwb-radius-xs); text-align: left; font-size: 12px; color: var(--iwb-fg);
+}
+.iwb-select-option:hover, .iwb-select-option.iwb-focused { background: var(--iwb-surface-hover); }
+.iwb-select-option.iwb-on { color: var(--iwb-accent); font-weight: 500; background: var(--iwb-surface-selected-soft); }
+.iwb-select-check { width: 14px; flex: 0 0 14px; display: inline-flex; align-items: center; justify-content: center; color: var(--iwb-accent); }
+.iwb-select-option-text { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: 1 1 auto; }
+
+.iwb-tab-overflow-btn {
+  display: inline-flex; align-items: center; gap: 3px; height: 22px; padding: 0 6px;
+  border-radius: var(--iwb-radius-sm); color: var(--iwb-muted); font-size: 11px;
+}
+.iwb-tab-overflow-btn:hover { background: var(--iwb-surface-hover); color: var(--iwb-fg); }
+.iwb-tab-overflow-btn.iwb-has-overflow {
+  color: var(--iwb-accent); background: var(--iwb-surface-selected-soft);
+}
+.iwb-tab-overflow-count { font-variant-numeric: tabular-nums; font-weight: 600; }
+
+.iwb-quick-lead-icon { display: inline-flex; color: var(--iwb-accent); flex: 0 0 auto; }
+.iwb-quick-mode-pill {
+  display: inline-flex; align-items: center; justify-content: center;
+  width: 22px; height: 22px; border-radius: var(--iwb-radius-xs);
+  border: 1px solid var(--iwb-border); background: var(--iwb-panel-2);
+  color: var(--iwb-muted); font-family: var(--iwb-mono); font-size: 12px; font-weight: 600;
+}
+.iwb-quick-mode-pill:hover { color: var(--iwb-fg); border-color: var(--iwb-border-strong); }
+.iwb-quick-mode-pill.iwb-on { color: var(--iwb-accent); border-color: var(--iwb-accent); background: var(--iwb-surface-selected-soft); }
+.iwb-quick-cmd-row { height: 30px; }
+.iwb-quick-cmd-icon { display: inline-flex; color: var(--iwb-muted); flex: 0 0 16px; }
+.iwb-quick-cmd-row.iwb-selected .iwb-quick-cmd-icon { color: var(--iwb-accent); }
+.iwb-quick-cmd-cat {
+  font-size: 10.5px; color: var(--iwb-muted); padding: 1px 6px;
+  border-radius: var(--iwb-radius-xs); background: var(--iwb-surface-hover); flex: 0 0 auto;
+}
+.iwb-quick-cmd-row .iwb-spacer { flex: 1 1 auto; }
+
+.iwb-diff-nav-group {
+  display: inline-flex; align-items: center; gap: 1px; padding: 0 2px;
+  border: 1px solid var(--iwb-border); border-radius: var(--iwb-radius-sm); background: var(--iwb-panel);
+}
+.iwb-diff-nav-group .iwb-iconbtn { width: 20px; height: 20px; }
+.iwb-diff-nav-count { font-size: 10.5px; color: var(--iwb-muted); padding: 0 4px; font-variant-numeric: tabular-nums; }
+.iwb-diff-path-title { font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+.iwb-commit-composer {
+  display: flex; flex-direction: column;
+  border: 1px solid var(--iwb-border); border-radius: var(--iwb-radius-md);
+  background: var(--iwb-panel-2); overflow: hidden;
+  transition: border-color var(--iwb-dur-fast) var(--iwb-ease), box-shadow var(--iwb-dur-fast) var(--iwb-ease);
+}
+.iwb-commit-composer:focus-within {
+  border-color: var(--iwb-accent); box-shadow: 0 0 0 2px var(--iwb-surface-glow);
+}
+.iwb-commit-composer textarea {
+  border: 0 !important; border-radius: 0 !important; background: transparent !important;
+  min-height: 68px; padding: 8px 10px 4px;
+}
+.iwb-commit-composer-bar {
+  display: flex; align-items: center; gap: 4px; padding: 4px 6px;
+  border-top: 1px solid color-mix(in srgb, var(--iwb-border) 60%, transparent);
+  background: color-mix(in srgb, var(--iwb-panel) 55%, transparent);
+}
+.iwb-commit-composer-bar .iwb-spacer { flex: 1 1 auto; }
+.iwb-commit-amend-pill {
+  display: inline-flex; align-items: center; gap: 4px; height: 20px; padding: 0 7px;
+  border-radius: var(--iwb-radius-xs); border: 1px solid var(--iwb-border);
+  font-size: 11px; color: var(--iwb-muted); cursor: pointer; user-select: none;
+}
+.iwb-commit-amend-pill input { display: none; }
+.iwb-commit-amend-pill:hover:not(.iwb-disabled) { color: var(--iwb-fg); background: var(--iwb-surface-hover); }
+.iwb-commit-amend-pill.iwb-on {
+  color: var(--iwb-accent); border-color: var(--iwb-accent); background: var(--iwb-surface-selected-soft); font-weight: 500;
+}
+.iwb-commit-amend-pill.iwb-disabled { opacity: .4; cursor: not-allowed; }
+.iwb-commit-history-select { height: 20px; min-width: 72px; font-size: 11px; padding: 0 6px; }
+.iwb-composer-ai-btn {
+  display: inline-flex; align-items: center; gap: 4px; height: 20px; padding: 0 6px;
+  border-radius: var(--iwb-radius-xs); color: var(--iwb-muted); font-size: 11px;
+}
+.iwb-composer-ai-btn:hover:not(:disabled) { color: var(--iwb-accent); background: var(--iwb-surface-selected-soft); }
+.iwb-composer-ai-btn:disabled { opacity: .38; }
+
+.iwb-split-btn { display: inline-flex; align-items: stretch; }
+.iwb-split-btn .iwb-split-main {
+  border-top-right-radius: 0; border-bottom-right-radius: 0; padding: 0 12px;
+}
+.iwb-split-btn .iwb-split-caret {
+  border-top-left-radius: 0; border-bottom-left-radius: 0; padding: 0 6px;
+  border-left: 1px solid color-mix(in srgb, var(--iwb-on-accent) 22%, transparent);
+}
+
+.iwb-git-action-cluster {
+  display: inline-flex; align-items: center; height: 24px;
+  border: 1px solid var(--iwb-border); border-radius: var(--iwb-radius-sm);
+  background: var(--iwb-panel); overflow: hidden; flex: 0 0 auto;
+}
+.iwb-git-cluster-btn {
+  display: inline-flex; align-items: center; gap: 4px; height: 22px; padding: 0 8px;
+  font-size: 11.5px; color: var(--iwb-fg); white-space: nowrap;
+}
+.iwb-git-cluster-btn + .iwb-git-cluster-btn { border-left: 1px solid var(--iwb-border); }
+.iwb-git-cluster-btn:hover:not(:disabled) { background: var(--iwb-surface-hover); color: var(--iwb-accent); }
+.iwb-git-cluster-btn:disabled { opacity: .42; }
+.iwb-git-stash-count {
+  display: inline-flex; align-items: center; justify-content: center;
+  min-width: 15px; height: 15px; padding: 0 4px;
+  border-radius: var(--iwb-radius-pill); corner-shape: round;
+  background: var(--iwb-surface-selected); color: var(--iwb-accent); font-size: 10px; font-weight: 600;
+}
+
+/* Global Compact / Comfortable Density Sync (.iwb-root[data-density]) */
+.iwb-root[data-density='compact'] .iwb-topbar { height: 30px; flex-basis: 30px; padding: 0 8px; }
+.iwb-root[data-density='compact'] .iwb-tabbar { height: 29px; flex-basis: 29px; }
+.iwb-root[data-density='compact'] .iwb-tab { padding: 0 6px 0 8px; min-width: 78px; }
+.iwb-root[data-density='compact'] .iwb-editor-toolbar { height: 24px; flex-basis: 24px; padding: 0 8px; }
+.iwb-root[data-density='compact'] .iwb-panel-header { height: 28px; flex-basis: 28px; padding: 0 6px 0 10px; }
+.iwb-root[data-density='compact'] .iwb-bottom-tabs { height: 27px; flex-basis: 27px; }
+.iwb-root[data-density='compact'] .iwb-statusbar { height: 20px; flex-basis: 20px; font-size: 10.5px; }
+.iwb-root[data-density='compact'] .iwb-file-row { height: 21px; }
+.iwb-root[data-density='compact'] .iwb-commit-message { padding: 6px; }
+.iwb-root[data-density='compact'] .iwb-git-filters { padding: 4px 8px; gap: 6px; }
 
 /* ── the section inside the harness settings ────────────────────────────────
    The settings render twice: the workbench modal keeps its filter, its

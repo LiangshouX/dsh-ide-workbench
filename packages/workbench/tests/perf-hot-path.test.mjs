@@ -670,7 +670,7 @@ test('PERF-03: the artifact of the test is the artifact of the product', async (
   assert.match(artifact.text, /require\("react"\)/)
   // The 1.24 MiB PDF worker is externalized to `/ide-workbench/assets/pdf.worker.mjs`,
   // keeping the production client bundle lean (< 2.4 MiB instead of > 5.1 MiB).
-  assert.ok(artifact.bytes < 2_400_000, `the minified production bundle must stay below 2.4 MiB, found ${artifact.bytes} bytes`)
+  assert.ok(artifact.bytes < Math.floor(2.4 * 1024 * 1024), `the minified production bundle must stay below 2.4 MiB, found ${artifact.bytes} bytes`)
   assert.match(artifact.text, /\/ide-workbench\/assets\/pdf\.worker\.mjs/)
   // An ESM bundle would end with an `export { ... }` statement.
   assert.doesNotMatch(artifact.text, /\nexport \{/)

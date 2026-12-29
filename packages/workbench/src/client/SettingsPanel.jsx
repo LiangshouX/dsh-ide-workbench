@@ -15,7 +15,11 @@
  * keeps the behaviour testable on its own.
  */
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { ErrorBoundary, ShortcutCapture } from './ui.jsx'
+import { ErrorBoundary, NumberStepper, SegmentedControl, SelectPopover, ShortcutCapture } from './ui.jsx'
+import {
+  IconBranch, IconCode, IconExternal, IconFolderTree, IconGit, IconKeyboard,
+  IconRestore, IconSearch, IconSliders, IconSplit, IconTerminal, IconTrash,
+} from './icons.jsx'
 import { SLOT_KEYS } from '../contract/index.js'
 import { DEFAULT_ENTRY_SIDE } from './layout.js'
 import { useStoreSlice } from './hooks.js'
@@ -153,70 +157,85 @@ function leafPaths(patch, prefix = '') {
  *
  * @param {{id: string, title: string, description?: string, children: any}} props
  */
+function categoryIconOf(id) {
+  switch (id) {
+    case 'editor': return React.createElement(IconCode, { width: 14, height: 14 })
+    case 'files': return React.createElement(IconFolderTree, { width: 14, height: 14 })
+    case 'deletion': return React.createElement(IconTrash, { width: 14, height: 14 })
+    case 'terminal': return React.createElement(IconTerminal, { width: 14, height: 14 })
+    case 'git': return React.createElement(IconGit, { width: 14, height: 14 })
+    case 'commit': return React.createElement(IconBranch, { width: 14, height: 14 })
+    case 'shortcuts': return React.createElement(IconKeyboard, { width: 14, height: 14 })
+    case 'ide': return React.createElement(IconExternal, { width: 14, height: 14 })
+    case 'layout': return React.createElement(IconSplit, { width: 14, height: 14 })
+    default: return React.createElement(IconSliders, { width: 14, height: 14 })
+  }
+}
+
 function Group({ id, title, description, children }) {
   return React.createElement('section', {
     className: 'iwb-settings-group',
     id: `iwb-settings-group-${id}`,
     'aria-labelledby': `iwb-settings-group-title-${id}`,
   },
-    React.createElement('h3', { className: 'iwb-settings-group-title', id: `iwb-settings-group-title-${id}` }, title),
-    description !== undefined
-      ? React.createElement('p', { className: 'iwb-settings-group-desc' }, description)
-      : null,
+    React.createElement('div', { className: 'iwb-settings-group-head' },
+      React.createElement('span', { className: 'iwb-settings-group-icon', 'aria-hidden': true }, categoryIconOf(id)),
+      React.createElement('div', { className: 'iwb-settings-group-meta' },
+        React.createElement('h3', { className: 'iwb-settings-group-title', id: `iwb-settings-group-title-${id}` }, title),
+        description !== undefined
+          ? React.createElement('p', { className: 'iwb-settings-group-desc' }, description)
+          : null,
+      ),
+    ),
     React.createElement('div', { className: 'iwb-settings-rows' }, children),
   )
 }
 
-/**
- * One settings row: a label with its hint on the left, a control on the right.
- *
- * The label is a real `<label>`: it is bound to the control of the row, so
- * clicking the name of a setting changes it and a screen reader announces
- * the name with the control. The hint is the description of the control
- * (`aria-describedby`), not part of its name.
- *
- * The row is a pure component with stable props, so the filter does not
- * rebuild the rows that stay on the screen.
- *
- * @param {object} props the row
- */
 const Row = React.memo(function Row({
   descriptor, label, hint, changed, deferred, failed, external, danger, control, onReset,
 }) {
   const id = controlId(descriptor.key)
   const hintId = `${id}-hint`
+  const hasBadges = changed === true || deferred === true || danger === true || external === true || failed === true
   return React.createElement('div', {
-    className: `iwb-settings-row${failed === true ? ' iwb-settings-row-failed' : ''}`,
+    className: `iwb-settings-row${changed === true ? ' iwb-settings-row-changed' : ''}${failed === true ? ' iwb-settings-row-failed' : ''}`,
     'data-setting': descriptor.key,
   },
     React.createElement('div', { className: 'iwb-settings-label' },
-      control.labelable === true
-        ? React.createElement('label', { className: 'iwb-settings-title', htmlFor: id }, label)
-        : React.createElement('span', { className: 'iwb-settings-title', id: `${id}-label` }, label),
-      hint !== '' ? React.createElement('div', { className: 'iwb-settings-hint', id: hintId }, hint) : null,
-      React.createElement('div', { className: 'iwb-settings-badges' },
-        changed === true
-          ? React.createElement('span', { className: 'iwb-settings-badge iwb-settings-badge-changed' }, descriptor.changedLabel)
-          : null,
-        deferred === true
-          ? React.createElement('span', { className: 'iwb-settings-badge iwb-settings-badge-deferred' }, descriptor.deferredLabel)
-          : null,
-        danger === true
-          ? React.createElement('span', { className: 'iwb-settings-badge iwb-settings-badge-danger' }, descriptor.dangerLabel)
-          : null,
-        external === true
-          ? React.createElement('span', { className: 'iwb-settings-badge iwb-settings-badge-external' }, descriptor.externalLabel)
-          : null,
-        failed === true
-          ? React.createElement('span', { className: 'iwb-settings-badge iwb-settings-badge-failed' }, descriptor.failedLabel)
-          : null,
-        changed === true
-          ? React.createElement('button', {
-            type: 'button', className: 'iwb-settings-reset-row', title: descriptor.resetLabel,
-            'aria-label': descriptor.resetLabel, onClick: () => onReset(descriptor.key),
-          }, descriptor.resetLabel)
+      React.createElement('div', { className: 'iwb-settings-title-line' },
+        control.labelable === true
+          ? React.createElement('label', { className: 'iwb-settings-title', htmlFor: id }, label)
+          : React.createElement('span', { className: 'iwb-settings-title', id: `${id}-label` }, label),
+        hasBadges
+          ? React.createElement('div', { className: 'iwb-settings-badges' },
+              changed === true
+                ? React.createElement('span', { className: 'iwb-settings-badge iwb-settings-badge-changed' }, descriptor.changedLabel)
+                : null,
+              deferred === true
+                ? React.createElement('span', { className: 'iwb-settings-badge iwb-settings-badge-deferred' }, descriptor.deferredLabel)
+                : null,
+              danger === true
+                ? React.createElement('span', { className: 'iwb-settings-badge iwb-settings-badge-danger' }, descriptor.dangerLabel)
+                : null,
+              external === true
+                ? React.createElement('span', { className: 'iwb-settings-badge iwb-settings-badge-external' }, descriptor.externalLabel)
+                : null,
+              failed === true
+                ? React.createElement('span', { className: 'iwb-settings-badge iwb-settings-badge-failed' }, descriptor.failedLabel)
+                : null,
+              changed === true
+                ? React.createElement('button', {
+                    type: 'button', className: 'iwb-settings-reset-row', title: descriptor.resetLabel,
+                    'aria-label': descriptor.resetLabel, onClick: () => onReset(descriptor.key),
+                  },
+                    React.createElement(IconRestore, { width: 10, height: 10 }),
+                    React.createElement('span', null, descriptor.resetLabel),
+                  )
+                : null,
+            )
           : null,
       ),
+      hint !== '' ? React.createElement('div', { className: 'iwb-settings-hint', id: hintId }, hint) : null,
     ),
     React.createElement('div', {
       className: 'iwb-settings-control',
@@ -601,48 +620,62 @@ export const SettingsForm = React.memo(function SettingsForm({
       case 'number': {
         const factor = spec.view === 'mib' ? 1024 * 1024 : spec.view === 'kb' ? 1024 : 1
         const shown = typeof value === 'number' && Number.isFinite(value) ? Math.round(value / factor) : ''
+        const unit = spec.view === 'mib' ? 'MiB' : spec.view === 'kb' ? 'KB' : (descriptor.key.endsWith('fontSize') ? 'px' : '')
         return {
           labelable,
-          element: React.createElement('input', {
-            type: 'number', id, min: spec.min, max: spec.max, step: spec.step ?? 1,
+          element: React.createElement(NumberStepper, {
+            id,
+            min: spec.min,
+            max: spec.max,
+            step: spec.step ?? 1,
             value: shown,
-            'aria-describedby': described,
-            onChange: event => {
-              const number = Number(event.target.value)
+            unit,
+            ariaDescribedBy: described,
+            onChange: (number) => {
               change(descriptor.key, Number.isFinite(number) ? number * factor : 0)
             },
           }),
         }
       }
       case 'select': {
-        const options = spec.optionsFrom === 'shells'
+        const rawOptions = spec.optionsFrom === 'shells'
           ? [{ value: 'auto', labelKey: 'settings.auto' }, ...shells.map(shell => ({ value: shell.id, label: shell.label }))]
           : spec.options
-        // The row that writes through: the root class of the workbench
-        // follows the saved settings, so the entries move as the user picks
-        // a side instead of waiting for the debounced form save.
+        const resolvedOptions = rawOptions.map(option => ({
+          value: option.value,
+          label: option.label !== undefined ? option.label : t(option.labelKey),
+        }))
         const live = descriptor.writeThrough === 'entrySide'
-        const write = event => {
+        const currentValue = typeof value === 'string' ? value : ''
+        const onSelectEvent = (event) => {
           if (live) {
             void store.updateSettings({ layout: { entrySide: event.target.value === 'left' ? 'left' : 'right' } })
             return
           }
           change(descriptor.key, event.target.value)
         }
-        const control = live
-          ? { id, className: 'iwb-input', value: entrySide, 'aria-describedby': described, onChange: write }
-          : {
-            id,
-            className: 'iwb-input',
-            value: typeof value === 'string' ? value : '',
-            'aria-describedby': described,
-            onChange: write,
+        const onPick = nextValue => onSelectEvent({ target: { value: nextValue } })
+        if (resolvedOptions.length <= 3 && spec.optionsFrom !== 'shells') {
+          return {
+            labelable: false,
+            element: React.createElement(SegmentedControl, {
+              id,
+              ...(live ? { value: entrySide } : { value: currentValue }),
+              options: resolvedOptions,
+              ariaDescribedBy: described,
+              onChange: onPick,
+            }),
           }
+        }
         return {
-          labelable,
-          element: React.createElement('select', control, options.map(option => React.createElement('option', {
-            key: option.value, value: option.value,
-          }, option.label !== undefined ? option.label : t(option.labelKey)))),
+          labelable: true,
+          element: React.createElement(SelectPopover, {
+            id,
+            ...(live ? { value: entrySide } : { value: currentValue }),
+            options: resolvedOptions,
+            ariaDescribedBy: described,
+            onChange: onPick,
+          }),
         }
       }
       case 'shortcut':
@@ -752,18 +785,26 @@ export const SettingsForm = React.memo(function SettingsForm({
     React.createElement('div', { className: 'iwb-settings-header' },
       React.createElement('div', { className: 'iwb-settings-header-row' },
         React.createElement('div', { className: 'iwb-settings-search', role: 'search' },
-          React.createElement('input', {
-            ref: filterRef,
-            type: 'search',
-            id: 'iwb-settings-filter',
-            className: 'iwb-settings-filter',
-            placeholder: t('settings.filterPlaceholder'),
-            'aria-label': t('settings.filterLabel'),
-            'aria-controls': 'iwb-settings-panel',
-            value: filter,
-            onChange: event => setFilter(event.target.value),
-            onKeyDown: onFilterKeyDown,
-          }),
+          React.createElement('div', { className: 'iwb-settings-search-box' },
+            React.createElement('span', { className: 'iwb-settings-search-icon', 'aria-hidden': true },
+              React.createElement(IconSearch, { width: 13, height: 13 }),
+            ),
+            React.createElement('input', {
+              ref: filterRef,
+              type: 'search',
+              id: 'iwb-settings-filter',
+              className: 'iwb-settings-filter',
+              placeholder: t('settings.filterPlaceholder'),
+              'aria-label': t('settings.filterLabel'),
+              'aria-controls': 'iwb-settings-panel',
+              value: filter,
+              onChange: event => setFilter(event.target.value),
+              onKeyDown: onFilterKeyDown,
+            }),
+            filter === ''
+              ? React.createElement('kbd', { className: 'iwb-settings-slash-hint', 'aria-hidden': true }, '/')
+              : null,
+          ),
           React.createElement('span', {
             className: 'iwb-settings-count', role: 'status', 'aria-live': 'polite',
           }, `${counts.total} ${filter === '' ? t('settings.countAll') : t('settings.countMatches')}`),
@@ -800,7 +841,9 @@ export const SettingsForm = React.memo(function SettingsForm({
         tabIndex: category === tab.id ? 0 : -1,
         ref: node => { if (node === null) tabRefs.current.delete(tab.id); else tabRefs.current.set(tab.id, node) },
         onClick: () => selectTab(tab.id),
-      }, tab.label,
+      },
+        React.createElement('span', { className: 'iwb-settings-tab-icon', 'aria-hidden': true }, categoryIconOf(tab.id)),
+        React.createElement('span', { className: 'iwb-settings-tab-label' }, tab.label),
         React.createElement('span', { className: 'iwb-settings-tab-count' }, String(tab.count))))),
     ),
     // ── the panel: the rows of the selected category ──────────────────────

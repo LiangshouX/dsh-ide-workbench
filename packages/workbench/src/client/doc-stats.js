@@ -292,6 +292,7 @@ export function initialState() {
       splitTabId: null,
     },
     followAgent: false,
+    settingsOpen: false,
     blame: emptyBlame(),
     rootPicker: false,
     confirm: null,

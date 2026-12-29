@@ -616,6 +616,22 @@ export const en = {
   'ai.commitMsgPrompt': 'Please draft a concise Conventional Commit message for these changes:',
   'ai.reviewPrompt': 'Please review these changes for bugs, security risks, or regressions:',
   'ai.terminalPrompt': 'Please diagnose this terminal output:',
+
+  // Phase 4 UI & UX polish
+  'common.closeRight': 'Close Tabs to the Right',
+  'common.closeSaved': 'Close Saved Tabs',
+  'common.closeAll': 'Close All Tabs',
+  'editor.openTabsMenu': 'Open Tabs',
+  'quickOpen.commandsTitle': 'Command Palette',
+  'quickOpen.commandsPlaceholder': 'Type a command to run…',
+  'quickOpen.commandsEmpty': 'No matching commands',
+  'quickOpen.commandsHint': 'Enter to run · Esc to close',
+  'quickOpen.commandsToggle': 'Switch between File Search and Command Palette (>)',
+  'diff.prevHunk': 'Previous Change',
+  'diff.nextHunk': 'Next Change',
+  'diff.prevFile': 'Previous Changed File',
+  'diff.nextFile': 'Next Changed File',
+  'commit.moreActions': 'More Commit Actions',
 }
 
 export const zh = {
@@ -1209,4 +1225,20 @@ export const zh = {
   'ai.commitMsgPrompt': '请为以下改动生成简洁规范的 Conventional Commit 提交说明：',
   'ai.reviewPrompt': '请审查以下改动是否存在潜在缺陷、安全风险或回归问题：',
   'ai.terminalPrompt': '请帮忙诊断以下终端报错输出：',
+
+  // Phase 4 UI & UX 全面升级
+  'common.closeRight': '关闭右侧标签页',
+  'common.closeSaved': '关闭已保存标签页',
+  'common.closeAll': '关闭全部标签页',
+  'editor.openTabsMenu': '已打开的标签页',
+  'quickOpen.commandsTitle': '命令面板',
+  'quickOpen.commandsPlaceholder': '输入命令名称快速执行…',
+  'quickOpen.commandsEmpty': '没有匹配的命令',
+  'quickOpen.commandsHint': 'Enter 执行 · Esc 关闭',
+  'quickOpen.commandsToggle': '切换文件搜索与命令面板 (>)',
+  'diff.prevHunk': '上一处改动',
+  'diff.nextHunk': '下一处改动',
+  'diff.prevFile': '上一个变更文件',
+  'diff.nextFile': '下一个变更文件',
+  'commit.moreActions': '更多提交选项',
 }

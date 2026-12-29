@@ -353,13 +353,228 @@ export function ShortcutCapture({
   const name = armed
     ? pressText
     : (typeof value === 'string' && value !== '' ? `${value} · ${hint}` : hint)
+  const chords = !armed && typeof value === 'string' && value !== ''
+    ? value.split('+').filter(Boolean)
+    : null
   return React.createElement('button', {
     type: 'button',
     className: `iwb-settings-shortcut ${armed ? 'iwb-capturing' : ''}`,
     onClick: () => { setArmed(true); onActivate?.(true) },
     title: hint,
     'aria-label': name,
-  }, shown)
+  },
+    chords !== null && chords.length > 0
+      ? React.createElement(React.Fragment, null,
+          React.createElement('span', { className: 'iwb-sr-only' }, shown),
+          React.createElement('span', { className: 'iwb-keycaps', 'aria-hidden': true },
+            chords.map((part, idx) => React.createElement(React.Fragment, { key: `${part}-${idx}` },
+              idx > 0 ? React.createElement('span', { className: 'iwb-keycap-plus' }, '+') : null,
+              React.createElement('kbd', { className: 'iwb-keycap' }, part),
+            )),
+          ),
+        )
+      : shown,
+  )
+}
+
+/**
+ * Custom accessible popover dropdown replacing native `<select>` elements
+ * across Settings, Git filters, and Commit toolbars.
+ */
+export function SelectPopover({
+  id,
+  value,
+  options = [],
+  onChange,
+  disabled = false,
+  title,
+  placeholder = '',
+  className = '',
+  ariaDescribedBy,
+  compact = false,
+  renderTriggerLabel,
+}) {
+  const [open, setOpen] = useState(false)
+  const [anchor, setAnchor] = useState(null)
+  const [activeIndex, setActiveIndex] = useState(0)
+  const triggerRef = useRef(null)
+  const menuRef = useRef(null)
+
+  const selectedIdx = Math.max(0, options.findIndex(opt => opt.value === value))
+  const selectedOpt = options.find(opt => opt.value === value) ?? null
+  const displayLabel = typeof renderTriggerLabel === 'function'
+    ? renderTriggerLabel(selectedOpt)
+    : (selectedOpt !== null ? selectedOpt.label : placeholder)
+
+  useEffect(() => {
+    if (!open) return undefined
+    setActiveIndex(selectedIdx)
+    const onDown = (event) => {
+      if (triggerRef.current?.contains(event.target) || menuRef.current?.contains(event.target)) return
+      setOpen(false)
+    }
+    const onKey = (event) => {
+      if (event.key === 'Escape') {
+        event.preventDefault()
+        event.stopPropagation()
+        setOpen(false)
+        triggerRef.current?.focus()
+      }
+    }
+    window.addEventListener('mousedown', onDown, true)
+    window.addEventListener('keydown', onKey, true)
+    window.addEventListener('blur', () => setOpen(false))
+    return () => {
+      window.removeEventListener('mousedown', onDown, true)
+      window.removeEventListener('keydown', onKey, true)
+    }
+  }, [open, selectedIdx])
+
+  const openDropdown = () => {
+    if (disabled || options.length === 0) return
+    const rect = triggerRef.current?.getBoundingClientRect()
+    if (!rect) { setOpen(prev => !prev); return }
+    const vw = typeof window !== 'undefined' ? window.innerWidth : 1200
+    const vh = typeof window !== 'undefined' ? window.innerHeight : 800
+    const width = Math.max(160, Math.round(rect.width))
+    const estHeight = Math.min(260, options.length * 30 + 10)
+    const left = Math.max(8, Math.min(Math.round(rect.left), vw - width - 8))
+    const top = rect.bottom + 4 + estHeight <= vh
+      ? Math.round(rect.bottom + 4)
+      : Math.max(8, Math.round(rect.top - estHeight - 4))
+    setAnchor({ left, top, width })
+    setOpen(prev => !prev)
+  }
+
+  const pick = (optValue) => {
+    setOpen(false)
+    onChange?.(optValue)
+    triggerRef.current?.focus()
+  }
+
+  return React.createElement(React.Fragment, null,
+    React.createElement('button', {
+      ref: triggerRef,
+      id,
+      type: 'button',
+      disabled,
+      title,
+      'aria-haspopup': 'listbox',
+      'aria-expanded': open,
+      'aria-describedby': ariaDescribedBy,
+      className: `iwb-custom-select ${compact ? 'iwb-custom-select-sm' : ''} ${open ? 'iwb-open' : ''} ${className}`.trim(),
+      onClick: openDropdown,
+      onKeyDown: (event) => {
+        if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+          event.preventDefault()
+          if (!open) openDropdown()
+          else {
+            setActiveIndex(idx => (event.key === 'ArrowDown'
+              ? (idx + 1) % options.length
+              : (idx - 1 + options.length) % options.length))
+          }
+        } else if (open && event.key === 'Enter') {
+          event.preventDefault()
+          const target = options[activeIndex]
+          if (target !== undefined) pick(target.value)
+        }
+      },
+    },
+      React.createElement('span', { className: 'iwb-custom-select-label' }, displayLabel),
+      React.createElement('span', { className: 'iwb-custom-select-caret' }, React.createElement(ChevronDown, { size: 11 })),
+    ),
+    open && anchor !== null
+      ? React.createElement('div', {
+          ref: menuRef,
+          role: 'listbox',
+          className: 'iwb-select-popover',
+          style: { left: `${anchor.left}px`, top: `${anchor.top}px`, minWidth: `${anchor.width}px` },
+        },
+          options.map((option, idx) => {
+            const isSelected = option.value === value
+            return React.createElement('button', {
+              key: String(option.value),
+              type: 'button',
+              role: 'option',
+              'aria-selected': isSelected,
+              className: `iwb-select-option ${isSelected ? 'iwb-on' : ''} ${idx === activeIndex ? 'iwb-focused' : ''}`,
+              onMouseEnter: () => setActiveIndex(idx),
+              onClick: () => pick(option.value),
+            },
+              React.createElement('span', { className: 'iwb-select-check' },
+                isSelected ? React.createElement(IconCheck, { width: 12, height: 12 }) : null),
+              React.createElement('span', { className: 'iwb-select-option-text' }, option.label),
+            )
+          }),
+        )
+      : null,
+  )
+}
+
+/**
+ * Capsule segmented control for 2–3 mutually exclusive choices.
+ */
+export function SegmentedControl({ id, value, options = [], onChange, ariaDescribedBy }) {
+  return React.createElement('div', {
+    id,
+    role: 'radiogroup',
+    'aria-describedby': ariaDescribedBy,
+    className: 'iwb-seg iwb-seg-pill',
+  },
+    options.map(option => {
+      const active = option.value === value
+      return React.createElement('button', {
+        key: String(option.value),
+        type: 'button',
+        role: 'radio',
+        'aria-checked': active,
+        className: active ? 'iwb-on' : '',
+        onClick: () => { if (!active) onChange?.(option.value) },
+      }, option.label)
+    }),
+  )
+}
+
+/**
+ * Precision number stepper (`[ - ] <input type="number" id={id}> unit [ + ]`)
+ * that hides native browser spin buttons while preserving full label binding.
+ */
+export function NumberStepper({ id, value, min = 0, max = 99999, step = 1, unit = '', ariaDescribedBy, onChange }) {
+  const num = typeof value === 'number' && Number.isFinite(value) ? value : Number(value)
+  const stepBy = (delta) => {
+    const base = Number.isFinite(num) ? num : min
+    const clamped = Math.max(min, Math.min(max, base + delta * step))
+    onChange?.(clamped)
+  }
+  return React.createElement('div', { className: 'iwb-number-stepper' },
+    React.createElement('button', {
+      type: 'button',
+      tabIndex: -1,
+      className: 'iwb-stepper-btn',
+      disabled: Number.isFinite(num) && num <= min,
+      'aria-hidden': true,
+      onClick: () => stepBy(-1),
+    }, '−'),
+    React.createElement('input', {
+      type: 'number',
+      id,
+      min,
+      max,
+      step,
+      value,
+      'aria-describedby': ariaDescribedBy,
+      onChange: event => onChange?.(Number(event.target.value)),
+    }),
+    unit !== '' ? React.createElement('span', { className: 'iwb-stepper-unit' }, unit) : null,
+    React.createElement('button', {
+      type: 'button',
+      tabIndex: -1,
+      className: 'iwb-stepper-btn',
+      disabled: Number.isFinite(num) && num >= max,
+      'aria-hidden': true,
+      onClick: () => stepBy(1),
+    }, '+'),
+  )
 }
 
 export function Kbd({ children }) {
@@ -437,4 +652,9 @@ export function ChevronRight({ size = 12 }) {
 export function ChevronDown({ size = 12 }) {
   return React.createElement('svg', { viewBox: '0 0 16 16', width: size, height: size, 'aria-hidden': true },
     React.createElement('path', { d: 'M4 6l4 4 4-4', fill: 'none', stroke: 'currentColor', strokeWidth: 1.6, strokeLinecap: 'round', strokeLinejoin: 'round' }))
+}
+
+export function ChevronUp({ size = 12 }) {
+  return React.createElement('svg', { viewBox: '0 0 16 16', width: size, height: size, 'aria-hidden': true },
+    React.createElement('path', { d: 'M4 10l4-4 4 4', fill: 'none', stroke: 'currentColor', strokeWidth: 1.6, strokeLinecap: 'round', strokeLinejoin: 'round' }))
 }

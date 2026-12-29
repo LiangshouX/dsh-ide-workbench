@@ -366,32 +366,91 @@ function SplitEditorContainer({ store, slice, primaryContent, activeTab, contrac
 function TabBar({ store, slice }) {
   const t = store.t
   const [menu, setMenu] = useState(null)
+  const [overflowMenu, setOverflowMenu] = useState(null)
+  const [dragId, setDragId] = useState(null)
+  const [dropId, setDropId] = useState(null)
+  const [overflowing, setOverflowing] = useState(false)
+  const trackRef = useRef(null)
   const activeIndex = slice.tabs.findIndex(tab => tab.id === slice.activeId)
+
+  useEffect(() => {
+    const el = trackRef.current
+    if (el === null) return undefined
+    const check = () => {
+      setOverflowing(el.scrollWidth > el.clientWidth + 4)
+    }
+    check()
+    if (typeof ResizeObserver !== 'function') return undefined
+    const ro = new ResizeObserver(check)
+    ro.observe(el)
+    return () => ro.disconnect()
+  }, [slice.tabs.length])
+
+  useEffect(() => {
+    if (slice.activeId === null || trackRef.current === null) return
+    const activeNode = trackRef.current.querySelector('.iwb-tab.iwb-active')
+    activeNode?.scrollIntoView?.({ block: 'nearest', inline: 'nearest' })
+  }, [slice.activeId])
+
+  const menuTabIndex = menu !== null ? slice.tabs.findIndex(tab => tab.id === menu.tab.id) : -1
+
   return React.createElement('div', { className: 'iwb-tabbar' },
     React.createElement(EditorNavButtons, { store, activeTabId: slice.activeId }),
-    slice.tabs.map(tab => React.createElement('div', {
-      key: tab.id,
-      className: `iwb-tab ${tab.id === slice.activeId ? 'iwb-active' : ''} ${tab.preview ? 'iwb-preview' : ''} ${tab.dirty ? 'iwb-dirty' : ''}`,
-      title: tab.path,
-      onClick: () => store.activateTab(tab.id),
-      onDoubleClick: () => { if (tab.kind === 'file' && tab.preview) void store.pinTab(tab.id, { silent: true }) },
-      onAuxClick: event => { if (event.button === 1) store.closeTab(tab.id) },
-      onContextMenu: event => { event.preventDefault(); setMenu({ x: event.clientX, y: event.clientY, tab }) },
+    React.createElement('div', {
+      ref: trackRef,
+      className: 'iwb-tabbar-track',
+      onWheel: (event) => {
+        if (trackRef.current !== null && event.deltaY !== 0 && event.deltaX === 0) {
+          trackRef.current.scrollLeft += event.deltaY
+        }
+      },
     },
-      tab.kind === 'commit'
-        ? React.createElement(IconMore, { width: 12, height: 12 })
-        : React.createElement(FileTypeIcon, { path: tab.name, size: 14 }),
-      React.createElement('span', { className: 'iwb-tab-name' }, tab.kind === 'commit' ? tab.hash.slice(0, 8) : tab.name),
-      tab.dirty === true
-        ? React.createElement('span', { className: 'iwb-tab-dirty', title: t('editor.dirty') })
-        : (tab.preview ? React.createElement('span', { className: 'iwb-tab-dot', title: t('common.preview') }) : null),
-      React.createElement('button', {
-        type: 'button',
-        className: 'iwb-tab-close',
-        title: t('common.closeTab'),
-        onClick: event => { event.stopPropagation(); store.closeTab(tab.id) },
-      }, React.createElement(IconClose, { width: 11, height: 11 })),
-    )),
+      slice.tabs.map(tab => React.createElement('div', {
+        key: tab.id,
+        draggable: true,
+        className: `iwb-tab ${tab.id === slice.activeId ? 'iwb-active' : ''} ${tab.preview ? 'iwb-preview' : ''} ${tab.dirty ? 'iwb-dirty' : ''} ${dropId === tab.id && dragId !== tab.id ? 'iwb-tab-drop-target' : ''}`,
+        title: tab.path,
+        onClick: () => store.activateTab(tab.id),
+        onDoubleClick: () => { if (tab.kind === 'file' && tab.preview) void store.pinTab(tab.id, { silent: true }) },
+        onAuxClick: event => { if (event.button === 1) { event.preventDefault(); store.closeTab(tab.id) } },
+        onContextMenu: event => { event.preventDefault(); setMenu({ x: event.clientX, y: event.clientY, tab }) },
+        onDragStart: (event) => {
+          setDragId(tab.id)
+          if (event.dataTransfer) {
+            event.dataTransfer.effectAllowed = 'move'
+            event.dataTransfer.setData('text/plain', tab.id)
+          }
+        },
+        onDragOver: (event) => {
+          if (dragId === null || dragId === tab.id) return
+          event.preventDefault()
+          if (event.dataTransfer) event.dataTransfer.dropEffect = 'move'
+          if (dropId !== tab.id) setDropId(tab.id)
+        },
+        onDrop: (event) => {
+          if (dragId === null || dragId === tab.id) return
+          event.preventDefault()
+          store.reorderTabs?.(dragId, tab.id)
+          setDragId(null)
+          setDropId(null)
+        },
+        onDragEnd: () => { setDragId(null); setDropId(null) },
+      },
+        tab.kind === 'commit'
+          ? React.createElement(IconMore, { width: 12, height: 12 })
+          : React.createElement(FileTypeIcon, { path: tab.name, size: 14 }),
+        React.createElement('span', { className: 'iwb-tab-name' }, tab.kind === 'commit' ? tab.hash.slice(0, 8) : tab.name),
+        tab.dirty === true
+          ? React.createElement('span', { className: 'iwb-tab-dirty', title: t('editor.dirty') })
+          : (tab.preview ? React.createElement('span', { className: 'iwb-tab-dot', title: t('common.preview') }) : null),
+        React.createElement('button', {
+          type: 'button',
+          className: 'iwb-tab-close',
+          title: t('common.closeTab'),
+          onClick: event => { event.stopPropagation(); store.closeTab(tab.id) },
+        }, React.createElement(IconClose, { width: 11, height: 11 })),
+      )),
+    ),
     React.createElement('div', { className: 'iwb-tabbar-actions' },
       activeIndex >= 0 && slice.tabs[activeIndex]?.kind === 'file' && slice.tabs[activeIndex]?.preview
         ? React.createElement('button', {
@@ -399,7 +458,44 @@ function TabBar({ store, slice }) {
             onClick: () => store.pinTab(slice.tabs[activeIndex].id),
           }, React.createElement(IconPin, { width: 14, height: 14 }))
         : null,
+      slice.tabs.length > 1
+        ? React.createElement('button', {
+            type: 'button',
+            className: `iwb-tab-overflow-btn ${overflowing ? 'iwb-has-overflow' : ''}`,
+            title: t('editor.openTabsMenu'),
+            onClick: (event) => {
+              const rect = event.currentTarget.getBoundingClientRect()
+              setOverflowMenu({ x: rect.right - 220, y: rect.bottom + 4 })
+            },
+          },
+            React.createElement('span', { className: 'iwb-tab-overflow-count' }, String(slice.tabs.length)),
+            React.createElement(ChevronDown, { size: 10 }),
+          )
+        : null,
     ),
+    overflowMenu !== null
+      ? React.createElement(ContextMenu, {
+          x: overflowMenu.x,
+          y: overflowMenu.y,
+          onClose: () => setOverflowMenu(null),
+          items: [
+            { label: `${t('editor.openTabsMenu')} (${slice.tabs.length})` },
+            ...slice.tabs.map(tab => ({
+              key: tab.id,
+              text: tab.kind === 'commit' ? tab.hash.slice(0, 8) : (tab.rel || tab.name),
+              checked: tab.id === slice.activeId,
+              icon: tab.kind === 'commit'
+                ? React.createElement(IconMore, { width: 12, height: 12 })
+                : React.createElement(FileTypeIcon, { path: tab.name, size: 13 }),
+              shortcut: tab.dirty === true ? t('editor.dirty') : '',
+              action: () => store.activateTab(tab.id),
+            })),
+            null,
+            { key: 'close-saved', text: t('common.closeSaved'), action: () => store.closeSavedTabs?.() },
+            { key: 'close-all', text: t('common.closeAll'), danger: true, action: () => store.closeAllTabs?.() },
+          ],
+        })
+      : null,
     menu !== null
       ? React.createElement(ContextMenu, {
           x: menu.x, y: menu.y, onClose: () => setMenu(null),
@@ -411,6 +507,18 @@ function TabBar({ store, slice }) {
             {
               key: 'revert', text: t('editor.restore'), disabled: menu.tab.dirty !== true,
               action: () => store.discardDraft(menu.tab.id),
+            },
+            {
+              key: 'copy-rel', text: t('project.copyRelative'),
+              disabled: typeof menu.tab.rel !== 'string' || menu.tab.rel === '',
+              action: () => {
+                if (typeof menu.tab.rel === 'string' && menu.tab.rel !== '') {
+                  void navigator.clipboard?.writeText(menu.tab.rel).then(
+                    () => store.toast('success', t('common.copied'), menu.tab.rel),
+                    () => {},
+                  )
+                }
+              },
             },
             {
               key: 'sidebar', text: t('project.openInSidebar'), disabled: menu.tab.kind !== 'file',
@@ -426,8 +534,16 @@ function TabBar({ store, slice }) {
               key: 'split', text: t('editor.splitRight'),
               action: () => store.splitEditorRight?.(menu.tab.id),
             },
-            { key: 'close', text: t('common.close'), action: () => store.closeTab(menu.tab.id) },
-            { key: 'others', text: t('common.closeOthers'), action: () => store.closeOtherTabs(menu.tab.id) },
+            null,
+            { key: 'close', text: t('common.close'), shortcut: 'Ctrl+W', action: () => store.closeTab(menu.tab.id) },
+            { key: 'others', text: t('common.closeOthers'), disabled: slice.tabs.length <= 1, action: () => store.closeOtherTabs(menu.tab.id) },
+            {
+              key: 'close-right', text: t('common.closeRight'),
+              disabled: menuTabIndex < 0 || menuTabIndex >= slice.tabs.length - 1,
+              action: () => store.closeTabsToRight?.(menu.tab.id),
+            },
+            { key: 'close-saved', text: t('common.closeSaved'), action: () => store.closeSavedTabs?.() },
+            { key: 'close-all', text: t('common.closeAll'), danger: true, action: () => store.closeAllTabs?.() },
           ],
         })
       : null,
