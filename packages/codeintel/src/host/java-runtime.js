@@ -731,6 +731,15 @@ export function resolveJdtls(options = {}) {
   }
   const envHome = envValue(machine.env, 'JDTLS_HOME')
   if (envHome !== null) candidates.push({ root: envHome, source: 'JDTLS_HOME' })
+  const managedBase = typeof options.profileBase === 'string' && options.profileBase !== ''
+    ? options.profileBase
+    : profileBaseOf(machine)
+  if (typeof managedBase === 'string' && managedBase !== '') {
+    candidates.push({
+      root: machine.paths.join(managedBase, 'dsh-codeintel', 'toolchains', 'java', 'current'),
+      source: 'managed',
+    })
+  }
   const launcher = resolveCommandPath(command, machine)
   if (launcher !== null) {
     // The official distribution: `<root>/bin/jdtls`, `<root>/bin/jdtls.py`.

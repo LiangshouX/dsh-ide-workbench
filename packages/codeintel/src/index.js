@@ -22,6 +22,7 @@ import { fileURLToPath } from 'node:url'
 import { LspManager, shutdownAll } from './host/lsp.js'
 import { registerLspWebSocket, shutdownLspWebSocket } from './host/lsp-ws.js'
 import { SettingsStore, knownRootsOfSettings, setProfileBase, settingsFile } from './host/settings-store.js'
+import { ToolchainInstaller, managedKeyOf } from './host/toolchain-installer.js'
 import { ApiError, readJsonBody, writeError, writeOk } from './host/wire.js'
 import { installPluginFaultBoundary } from './contract/fault-registry.js'
 import { CONTRACT_VERSION, HOST_SERVICE } from './contract/index.js'
@@ -184,6 +185,10 @@ export function apply(ctx) {
       },
     })
 
+    const installer = new ToolchainInstaller({
+      getSettings: async () => settings.get(),
+    })
+
     /**
      * The root of the project the user is working in.
      *
@@ -267,6 +272,23 @@ export function apply(ctx) {
       },
 
       'lsp.servers': async () => manager.servers({}),
+
+      // ── Phase 8: Managed LSP Toolchain Installer & Offline Importer ──────
+      'lsp.installServer': async (payload) => installer.startInstall(payload ?? {}),
+      'lsp.installStatus': async () => installer.status(),
+      'lsp.cancelInstall': async (payload) => installer.cancelInstall(payload ?? {}),
+      'lsp.importServer': async (payload) => installer.importLocal(payload ?? {}),
+      'lsp.uninstallServer': async (payload) => {
+        const key = managedKeyOf(payload?.languageId)
+        if (key !== null) {
+          const states = manager.liveStates()
+          const roots = states instanceof Map ? [...states.keys()] : Object.keys(states ?? {})
+          for (const liveRoot of roots) {
+            await manager.shutdown({ root: liveRoot, poolLanguage: key }).catch(() => {})
+          }
+        }
+        return installer.uninstall(payload ?? {})
+      },
 
       'lsp.resources': async (payload) => manager.resources({
         root: rootOf(payload) || undefined,

@@ -39,6 +39,19 @@ import { applyWorkspaceEdit } from './diagnostics-actions.js'
  * find, go to file, full screen), and the semantic ones moved with the
  * language servers (CUT-11).
  */
+const REGISTRY_LANGUAGE_ALIASES = Object.freeze({
+  c: 'cpp',
+  javascriptreact: 'javascript',
+  typescriptreact: 'typescript',
+})
+
+export function canonicalRegistryLanguage(languageId) {
+  if (typeof languageId !== 'string' || languageId === '') return ''
+  return Object.hasOwn(REGISTRY_LANGUAGE_ALIASES, languageId)
+    ? REGISTRY_LANGUAGE_ALIASES[languageId]
+    : languageId
+}
+
 export const DEFAULT_SHORTCUTS = Object.freeze({
   goToDefinition: 'F12',
   findUsages: 'Alt+F7',
@@ -145,6 +158,9 @@ function initialState() {
     problems: { open: false, errorCount: 0, warningCount: 0, items: [] },
     quickFixPopup: null,
     renamePopup: null,
+    toolchainJobs: {},
+    missingToolchainPrompt: null,
+    importToolchainPopup: null,
   }
 }
 
@@ -266,6 +282,8 @@ export class CodeIntelStore {
     /** Raw LSP diagnostics per document URI (`Map<uri, Diagnostic[]>`). */
     this.diagnosticsByUri = new Map()
     this.fileScopeToken = 0
+    this.toolchainPollTimer = null
+    this.promptedMissingLanguages = new Set()
     /**
      * Whether the listener of the visibility is registered.
      *
@@ -530,6 +548,7 @@ export class CodeIntelStore {
       this.set({ lsp: { ...this.state.lsp, languageId } })
       setLspLanguageHint(this.state.root, languageId)
       void this.#syncPooledFileScope(absPath, languageId)
+      this.#maybePromptMissingToolchain(languageId)
     }
   }
 
@@ -1356,8 +1375,220 @@ export class CodeIntelStore {
           missing: Array.isArray(result?.missing) ? result.missing : [],
         },
       })
+      this.#maybePromptMissingToolchain(this.languageOnScreen())
     } catch {
       /* the registry is optional */
+    }
+  }
+
+  // ── Phase 8: Managed LSP Toolchain Installer & Offline Importer ──────────
+
+  #maybePromptMissingToolchain(rawLanguageId) {
+    const key = canonicalRegistryLanguage(rawLanguageId || this.languageOnScreen())
+    if (key === '') return
+    if (this.state.settings?.lsp?.enabled === false) return
+    const dismissed = this.state.settings?.lsp?.dismissedInstallPrompts
+    if (dismissed && typeof dismissed === 'object' && dismissed[key] === true) return
+    if (this.promptedMissingLanguages.has(key)) return
+    const activeJob = this.state.toolchainJobs?.[key]
+    if (activeJob && activeJob.status === 'running') return
+    const missingList = this.state.lsp?.servers?.missing ?? []
+    const missingEntry = missingList.find(item => item?.languageId === key && item?.enabled !== false)
+    if (!missingEntry || missingEntry.toolchain?.installable !== true) return
+
+    this.promptedMissingLanguages.add(key)
+    this.set({
+      missingToolchainPrompt: {
+        languageId: key,
+        command: missingEntry.command,
+        approxSizeMB: missingEntry.toolchain?.approxSizeMB ?? null,
+        prerequisiteOk: missingEntry.toolchain?.prerequisiteOk !== false,
+        prerequisiteHint: missingEntry.toolchain?.prerequisiteHint ?? null,
+      },
+    })
+  }
+
+  dismissMissingToolchainPrompt(permanent = false) {
+    const prompt = this.state.missingToolchainPrompt
+    if (prompt !== null) {
+      this.set({ missingToolchainPrompt: null })
+    }
+    if (permanent === true && prompt?.languageId) {
+      const current = this.state.settings?.lsp?.dismissedInstallPrompts
+      const map = (current && typeof current === 'object') ? { ...current } : {}
+      map[prompt.languageId] = true
+      void this.updateLspSettings({ dismissedInstallPrompts: map })
+    }
+  }
+
+  async installToolchain(languageId) {
+    const key = canonicalRegistryLanguage(languageId)
+    if (key === '') return false
+    if (this.state.missingToolchainPrompt?.languageId === key) {
+      this.set({ missingToolchainPrompt: null })
+    }
+    try {
+      const res = await call('lsp.installServer', { languageId: key })
+      if (res?.job) {
+        this.set({
+          toolchainJobs: {
+            ...(this.state.toolchainJobs ?? {}),
+            [key]: res.job,
+          },
+        })
+        this.#ensureToolchainPoll()
+      }
+      return true
+    } catch (error) {
+      this.toast(
+        'error',
+        this.tpl('lsp.toolchain.failedToast', { language: key }),
+        error instanceof Error ? error.message : String(error),
+      )
+      return false
+    }
+  }
+
+  async cancelToolchainInstall(languageId) {
+    const key = canonicalRegistryLanguage(languageId)
+    if (key === '') return
+    try {
+      const res = await call('lsp.cancelInstall', { languageId: key })
+      const nextJobs = { ...(this.state.toolchainJobs ?? {}) }
+      if (res?.job) nextJobs[key] = res.job
+      else delete nextJobs[key]
+      this.set({ toolchainJobs: nextJobs })
+    } catch {
+      /* ignore */
+    }
+  }
+
+  openImportToolchainPopup(languageId, command = '') {
+    const key = canonicalRegistryLanguage(languageId)
+    if (key === '') return
+    if (this.state.missingToolchainPrompt?.languageId === key) {
+      this.set({ missingToolchainPrompt: null })
+    }
+    this.set({
+      importToolchainPopup: {
+        languageId: key,
+        command: command || key,
+        busy: false,
+        error: '',
+      },
+    })
+  }
+
+  closeImportToolchainPopup() {
+    if (this.state.importToolchainPopup === null) return
+    this.set({ importToolchainPopup: null })
+  }
+
+  async submitImportToolchain(sourcePath) {
+    const popup = this.state.importToolchainPopup
+    const clean = typeof sourcePath === 'string' ? sourcePath.trim() : ''
+    if (!popup?.languageId || clean === '') return false
+    this.set({ importToolchainPopup: { ...popup, busy: true, error: '' } })
+    try {
+      await call('lsp.importServer', { languageId: popup.languageId, sourcePath: clean })
+      this.set({ importToolchainPopup: null })
+      await this.#handleToolchainInstalled(popup.languageId)
+      return true
+    } catch (error) {
+      const msg = error instanceof Error ? error.message : String(error)
+      this.set({ importToolchainPopup: { ...popup, busy: false, error: msg } })
+      return false
+    }
+  }
+
+  async uninstallToolchain(languageId) {
+    const key = canonicalRegistryLanguage(languageId)
+    if (key === '') return false
+    try {
+      await call('lsp.uninstallServer', { languageId: key })
+      const nextJobs = { ...(this.state.toolchainJobs ?? {}) }
+      delete nextJobs[key]
+      this.set({ toolchainJobs: nextJobs })
+      await this.loadLspServers()
+      await this.refreshLspStatus()
+      this.toast('info', this.tpl('lsp.toolchain.uninstalledToast', { language: key }))
+      return true
+    } catch (error) {
+      this.toast('error', this.t('common.error'), error instanceof Error ? error.message : String(error))
+      return false
+    }
+  }
+
+  #ensureToolchainPoll() {
+    if (this.toolchainPollTimer !== null) return
+    this.toolchainPollTimer = setInterval(() => {
+      void this.#pollToolchainStatus()
+    }, 600)
+    if (typeof this.toolchainPollTimer?.unref === 'function') this.toolchainPollTimer.unref()
+  }
+
+  #stopToolchainPoll() {
+    if (this.toolchainPollTimer !== null) {
+      clearInterval(this.toolchainPollTimer)
+      this.toolchainPollTimer = null
+    }
+  }
+
+  async #pollToolchainStatus() {
+    let result = null
+    try {
+      result = await call('lsp.installStatus', {})
+    } catch {
+      this.#stopToolchainPoll()
+      return
+    }
+    const jobs = (result?.jobs && typeof result.jobs === 'object') ? result.jobs : {}
+    const prevJobs = this.state.toolchainJobs ?? {}
+    const newlyCompleted = []
+    const newlyFailed = []
+    let anyRunning = false
+
+    for (const [key, job] of Object.entries(jobs)) {
+      if (job?.status === 'running') anyRunning = true
+      const prevStatus = prevJobs[key]?.status
+      if (prevStatus === 'running' && job?.status === 'completed') {
+        newlyCompleted.push(key)
+      } else if (prevStatus === 'running' && job?.status === 'failed') {
+        newlyFailed.push(job)
+      }
+    }
+
+    this.set({ toolchainJobs: jobs })
+    if (!anyRunning) this.#stopToolchainPoll()
+
+    for (const job of newlyFailed) {
+      this.toast(
+        'error',
+        this.tpl('lsp.toolchain.failedToast', { language: job.languageId }),
+        job.error || job.message || '',
+      )
+    }
+    for (const key of newlyCompleted) {
+      await this.#handleToolchainInstalled(key)
+    }
+  }
+
+  async #handleToolchainInstalled(key) {
+    await this.loadLspServers()
+    this.toast('info', this.tpl('lsp.toolchain.readyToast', { language: key }))
+    const root = this.state.root
+    const activeLang = canonicalRegistryLanguage(this.languageOnScreen())
+    if (root !== '' && this.state.settings?.lsp?.enabled !== false && activeLang === key) {
+      try {
+        await call('lsp.start', { root, languageId: key, force: false })
+      } catch {
+        /* memory gate or user basic-mode preference handles fallback */
+      }
+      const absPath = this.activeDocumentPath()
+      if (absPath !== '') {
+        void this.#syncPooledFileScope(absPath, this.languageOnScreen())
+      }
+      await this.refreshLspStatus()
     }
   }
 
@@ -1814,6 +2045,10 @@ export class CodeIntelStore {
     if (this.lspPollTimer !== null) {
       clearTimeout(this.lspPollTimer)
       this.lspPollTimer = null
+    }
+    if (this.toolchainPollTimer !== null) {
+      clearInterval(this.toolchainPollTimer)
+      this.toolchainPollTimer = null
     }
     // The visibility listener belongs to the document: a store that is
     // dropped for good must not keep it.

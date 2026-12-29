@@ -697,4 +697,81 @@ export const CSS = `
   max-height: 160px; overflow: auto; white-space: pre-wrap; user-select: text;
   background: var(--iwb-panel); border: 1px solid var(--iwb-border); border-radius: 6px; padding: 6px 8px;
 }
+
+/* ── Phase 8: Managed LSP Toolchain Installer UI ────────────────────────── */
+.iwb-lsp-install-pill {
+  color: var(--iwb-accent);
+  border-color: color-mix(in oklab, var(--iwb-accent) 55%, var(--iwb-border));
+}
+.iwb-lsp-install-pill:hover {
+  background: color-mix(in oklab, var(--iwb-accent) 16%, transparent);
+}
+.iwb-toolchain-banner {
+  position: fixed;
+  right: 18px;
+  bottom: 38px;
+  z-index: 95;
+  width: min(380px, calc(100vw - 36px));
+  background: var(--iwb-overlay);
+  color: var(--iwb-fg);
+  border: 1px solid var(--iwb-border-strong);
+  border-radius: 8px;
+  padding: 11px 13px;
+  box-shadow: 0 10px 28px var(--iwb-shadow);
+  font-family: var(--iwb-font);
+  font-size: 12px;
+  line-height: 1.5;
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+.iwb-toolchain-banner-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-weight: 600;
+  font-size: 12.5px;
+}
+.iwb-toolchain-banner-meta {
+  color: var(--iwb-muted);
+  font-size: 11.5px;
+}
+.iwb-toolchain-banner-prereq {
+  color: var(--iwb-warn);
+  font-size: 11px;
+}
+.iwb-toolchain-banner-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin-top: 2px;
+}
+.iwb-settings-lang-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 6px;
+  border-radius: 999px;
+  font-size: 10.5px;
+  line-height: 15px;
+  border: 1px solid var(--iwb-border);
+  color: var(--iwb-muted);
+  background: var(--iwb-panel);
+  white-space: nowrap;
+}
+.iwb-settings-lang-badge-ok {
+  color: var(--iwb-success);
+  border-color: color-mix(in oklab, var(--iwb-success) 45%, var(--iwb-border));
+}
+.iwb-settings-lang-badge-managed {
+  color: var(--iwb-accent);
+  border-color: color-mix(in oklab, var(--iwb-accent) 45%, var(--iwb-border));
+}
+.iwb-settings-lang-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  flex-wrap: wrap;
+}
 `

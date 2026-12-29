@@ -18,6 +18,7 @@
  */
 import React, { useEffect, useMemo, useRef, useState } from 'react'
 import { LSP_HOST_HEALTHY_STATES } from './lsp-session.js'
+import { canonicalRegistryLanguage } from './store.js'
 
 /**
  * How many failed semantic requests make the session "unstable".
@@ -285,8 +286,27 @@ export function lspStatusView(store, state) {
   // A language without a server is a different state than a failing server:
   // the user has to install something, so the item points at the settings.
   // A language that the user switched off is not missing.
+  const canonicalLang = canonicalRegistryLanguage(language)
+  const jobs = state?.toolchainJobs ?? {}
+  const activeInstallJob = (canonicalLang !== '' && jobs[canonicalLang]?.status === 'running')
+    ? jobs[canonicalLang]
+    : Object.values(jobs).find(job => job?.status === 'running')
+  if (activeInstallJob) {
+    const pct = Number.isFinite(activeInstallJob.percent) ? activeInstallJob.percent : 0
+    return {
+      ...base,
+      key: 'installing',
+      text: interpolate(
+        label(t, 'lsp.toolchain.installingStatus', 'Installing {language} LSP ({percent}%)…'),
+        { language: activeInstallJob.languageId, percent: pct },
+      ),
+      tone: 'warn',
+      detail: activeInstallJob.message || '',
+      installingLanguage: activeInstallJob.languageId,
+    }
+  }
   const missing = (lsp.servers?.missing ?? []).filter(entry => typeof entry?.languageId === 'string' && entry.enabled !== false)
-  const missingHere = missing.find(entry => entry.languageId === language)
+  const missingHere = missing.find(entry => entry.languageId === canonicalLang)
   const missingOnly = missingHere ?? (missing.length === 1 ? missing[0] : undefined)
   if (missingOnly !== undefined && current !== 'ready' && current !== 'building' && current !== 'starting') {
     return {
@@ -296,6 +316,7 @@ export function lspStatusView(store, state) {
       tone: 'idle',
       action: 'settings',
       title: interpolate(t('lsp.serverMissing'), { language: missingOnly.languageId }),
+      missingEntry: missingOnly,
     }
   }
   // The state of the client session wins over a host that claims to be fine:
@@ -499,6 +520,28 @@ export function LspStatus({ store, state, onOpenSettings, onOpenDiagnostics }) {
             void store.reconnectLsp()
           },
         }, t('lsp.reconnect'))
+      : null,
+    view.key === 'missing' && view.missingEntry?.toolchain?.installable === true && typeof store.installToolchain === 'function'
+      ? React.createElement('button', {
+          type: 'button',
+          className: 'iwb-lsp-cancel iwb-lsp-install-pill',
+          title: view.missingEntry.toolchain?.prerequisiteHint || t('lsp.toolchain.installBtn'),
+          onClick: event => {
+            event.stopPropagation()
+            void store.installToolchain(view.missingEntry.languageId)
+          },
+        }, label(t, 'lsp.toolchain.installBtn', 'One-Click Install'))
+      : null,
+    view.key === 'installing' && view.installingLanguage && typeof store.cancelToolchainInstall === 'function'
+      ? React.createElement('button', {
+          type: 'button',
+          className: 'iwb-lsp-cancel',
+          title: t('common.cancel'),
+          onClick: event => {
+            event.stopPropagation()
+            void store.cancelToolchainInstall(view.installingLanguage)
+          },
+        }, label(t, 'common.cancel', 'Cancel'))
       : null,
     lsp.rebuilding === true
       ? React.createElement('span', { className: 'iwb-lsp-status-label' }, t('lsp.diagnostics.rebuilding'))
@@ -796,6 +839,125 @@ export function RenameSymbolModal({ store, state }) {
           disabled: popup.busy === true || name.trim() === '' || name.trim() === popup.initialName,
           onClick: () => { void store.submitRenameSymbol(name) },
         }, t('codeintel.renameApply')),
+      ),
+    ),
+  )
+}
+
+export function MissingToolchainPrompt({ store, state }) {
+  const t = store.t
+  const prompt = state?.missingToolchainPrompt ?? null
+  if (!prompt) return null
+  const job = state?.toolchainJobs?.[prompt.languageId]
+  if (job?.status === 'running') return null
+
+  return React.createElement('div', {
+    className: 'iwb-toolchain-banner',
+    role: 'region',
+    'aria-label': interpolate(label(t, 'lsp.toolchain.promptTitle', 'Missing {language} language server ({command})'), {
+      language: prompt.languageId,
+      command: prompt.command,
+    }),
+  },
+    React.createElement('div', { className: 'iwb-toolchain-banner-head' },
+      React.createElement('span', null,
+        interpolate(label(t, 'lsp.toolchain.promptTitle', 'Missing {language} language server ({command})'), {
+          language: prompt.languageId,
+          command: prompt.command,
+        }),
+      ),
+      React.createElement('button', {
+        type: 'button',
+        className: 'iwb-textbtn iwb-small',
+        onClick: () => store.dismissMissingToolchainPrompt?.(false),
+      }, label(t, 'common.close', 'Close')),
+    ),
+    React.createElement('div', { className: 'iwb-toolchain-banner-meta' },
+      label(t, 'lsp.toolchain.promptBody', 'Download and install into your DSH profile toolchain directory automatically.'),
+      Number.isFinite(prompt.approxSizeMB)
+        ? ` (${interpolate(label(t, 'lsp.toolchain.promptSize', 'Approx. {size} MB'), { size: prompt.approxSizeMB })})`
+        : '',
+    ),
+    prompt.prerequisiteHint
+      ? React.createElement('div', { className: 'iwb-toolchain-banner-prereq' }, prompt.prerequisiteHint)
+      : null,
+    React.createElement('div', { className: 'iwb-toolchain-banner-actions' },
+      React.createElement('button', {
+        type: 'button',
+        className: 'iwb-textbtn iwb-small iwb-primary',
+        disabled: prompt.languageId === 'go' && prompt.prerequisiteOk === false,
+        onClick: () => { void store.installToolchain?.(prompt.languageId) },
+      }, label(t, 'lsp.toolchain.installBtn', 'One-Click Install')),
+      React.createElement('button', {
+        type: 'button',
+        className: 'iwb-textbtn iwb-small',
+        onClick: () => store.openImportToolchainPopup?.(prompt.languageId, prompt.command),
+      }, label(t, 'lsp.toolchain.importBtn', 'Import Local…')),
+      React.createElement('button', {
+        type: 'button',
+        className: 'iwb-textbtn iwb-small',
+        onClick: () => store.dismissMissingToolchainPrompt?.(true),
+      }, label(t, 'lsp.toolchain.promptDontAsk', "Don't ask again")),
+    ),
+  )
+}
+
+export function ImportToolchainModal({ store, state }) {
+  const t = store.t
+  const popup = state?.importToolchainPopup ?? null
+  const [sourcePath, setSourcePath] = useState('')
+  const inputRef = useRef(null)
+
+  useEffect(() => {
+    if (popup) {
+      setSourcePath('')
+      setTimeout(() => inputRef.current?.focus(), 0)
+    }
+  }, [popup?.languageId])
+
+  if (!popup) return null
+
+  return React.createElement('div', {
+    className: 'iwb-modal-backdrop',
+    onMouseDown: event => { if (event.target === event.currentTarget) store.closeImportToolchainPopup?.() },
+  },
+    React.createElement('div', { className: 'iwb-modal', role: 'dialog', 'aria-modal': 'true' },
+      React.createElement('h2', null, `${label(t, 'lsp.toolchain.importTitle', 'Import Local Language Server')} · ${popup.languageId} (${popup.command})`),
+      React.createElement('label', { className: 'iwb-field' },
+        React.createElement('span', null, label(t, 'lsp.toolchain.importHint', 'Local archive or binary path:')),
+        React.createElement('input', {
+          ref: inputRef,
+          value: sourcePath,
+          disabled: popup.busy === true,
+          placeholder: label(t, 'lsp.toolchain.importPlaceholder', ''),
+          onChange: event => setSourcePath(event.target.value),
+          onKeyDown: event => {
+            event.stopPropagation()
+            if (event.key === 'Enter' && sourcePath.trim() !== '') {
+              event.preventDefault()
+              void store.submitImportToolchain?.(sourcePath)
+            } else if (event.key === 'Escape') {
+              event.preventDefault()
+              store.closeImportToolchainPopup?.()
+            }
+          },
+        }),
+      ),
+      popup.error
+        ? React.createElement('div', { className: 'iwb-toolchain-banner-prereq' }, popup.error)
+        : null,
+      React.createElement('div', { className: 'iwb-modal-actions' },
+        React.createElement('button', {
+          type: 'button',
+          className: 'iwb-textbtn',
+          onClick: () => store.closeImportToolchainPopup?.(),
+        }, label(t, 'common.cancel', 'Cancel')),
+        React.createElement('button', {
+          type: 'button',
+          className: 'iwb-textbtn iwb-primary',
+          disabled: popup.busy === true || sourcePath.trim() === '',
+          onClick: () => { void store.submitImportToolchain?.(sourcePath) },
+        }, label(t, 'lsp.toolchain.importSubmit', 'Import & Activate')),
       ),
     ),
   )

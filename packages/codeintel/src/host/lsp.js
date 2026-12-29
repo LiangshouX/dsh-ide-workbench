@@ -38,7 +38,9 @@ import { ApiError } from './wire.js'
 import { expandWin32ShortPath } from './paths.js'
 import * as javaRuntime from './java-runtime.js'
 import { BUILD_REQUEST_TIMEOUT_MS, DEFAULT_LSP_SETTINGS, IDLE_POLICIES, INDEX_SCOPES } from './settings-defaults.js'
+import { profileBase } from './settings-store.js'
 import { SEMANTIC_METHODS } from './semantic-methods.js'
+import { resolveManagedToolchain, toolchainMetadataOf } from './toolchain-installer.js'
 
 /**
  * The language registry (PRD §3.2).
@@ -2341,9 +2343,11 @@ export class LspManager {
       // The effective switch of the language: everything but an explicit
       // `false` leaves the language on.
       const enabled = override.enabled !== false
+      const ideaPath = ideaPathOf(settings)
+      const toolchain = toolchainMetadataOf(languageId, { lsp, ideaPath })
       const invalid = validateServerCommand(command)
       if (invalid !== null) {
-        missing.push({ languageId, command, enabled, hint: invalid, ...javaDiagnosticsOf(registryEntry, null) })
+        missing.push({ languageId, command, enabled, hint: invalid, toolchain, ...javaDiagnosticsOf(registryEntry, null) })
         continue
       }
       // The plan of a Java server carries the runtime diagnostics even when
@@ -2356,11 +2360,11 @@ export class LspManager {
         ? override.args.map(String)
         : []
       const { resolution, hint, plan } = this.#resolveServer(command, languageId, lsp, {
-        ideaPath: ideaPathOf(settings),
+        ideaPath,
         discoveryArgs,
       })
       if (resolution === null) {
-        missing.push({ languageId, command, enabled, hint, ...javaDiagnosticsOf(registryEntry, plan) })
+        missing.push({ languageId, command, enabled, hint, toolchain, ...javaDiagnosticsOf(registryEntry, plan) })
         continue
       }
       const memoryLimitMB = Number.isFinite(override.memoryLimitMB)
@@ -2376,6 +2380,7 @@ export class LspManager {
         memoryLimitMB,
         memoryBaselineMB: baselineMB,
         memoryLimitSupported: resolution.supportsMemoryLimit,
+        toolchain,
         ...javaDiagnosticsOf(registryEntry, plan),
       })
     }
@@ -4117,8 +4122,12 @@ export class LspManager {
         extraArgs: context.extraArgs,
         discoveryArgs: context.discoveryArgs,
         ideaPath: context.ideaPath ?? '',
+        profileBase: profileBase(),
       })
       if (plan.ok === true) {
+        const isManagedJdtls = plan.source === 'jdtls'
+          && typeof plan.jdtlsHome === 'string'
+          && plan.jdtlsHome.replace(/\\/g, '/').toLowerCase().includes('/dsh-codeintel/toolchains/java/')
         return {
           // `supportsMemoryLimit` of the plan stays as it is: in the JVM mode
           // the ceiling really reaches the server through `-Xmx`, in the
@@ -4126,7 +4135,11 @@ export class LspManager {
           // modes because the worker injects
           // `initializationOptions.maxTsServerMemory`, which is a tsserver-only
           // channel (JS-05).
-          resolution: { ...plan, injectMemoryLimit: false },
+          resolution: {
+            ...plan,
+            source: isManagedJdtls ? 'managed' : plan.source,
+            injectMemoryLimit: false,
+          },
           hint: null,
           plan,
         }
@@ -4144,6 +4157,22 @@ export class LspManager {
         },
         hint: null,
         plan: null,
+      }
+    }
+    if (registryEntry !== undefined && command === registryEntry.command) {
+      const managed = resolveManagedToolchain(languageId)
+      if (managed !== null) {
+        return {
+          resolution: {
+            path: managed.entryPath,
+            scriptPath: null,
+            source: 'managed',
+            managedVersion: managed.version,
+            supportsMemoryLimit: MEMORY_LIMIT_AWARE.has(command),
+          },
+          hint: null,
+          plan: null,
+        }
       }
     }
     const probed = probePath(command)

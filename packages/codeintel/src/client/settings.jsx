@@ -16,7 +16,7 @@ import { IDLE_POLICIES } from '../host/settings-defaults.js'
 import { memoryDecisionOf } from './store.js'
 import { useStoreState } from './hooks.js'
 import { storeOf } from './registry.js'
-import { interpolate, Toast } from './status.jsx'
+import { interpolate, ImportToolchainModal, Toast } from './status.jsx'
 
 /**
  * One row of the settings: a label, a hint and the control.
@@ -287,11 +287,35 @@ export function SettingsForm({ store, state }) {
         value: lsp.budgetRatio ?? 0.25,
         onChange: event => { writeLsp({ budgetRatio: clampBudgetRatio(event.target.value) }) },
       })),
+    React.createElement(Row, { label: t('settings.lspMirrorPrefix'), hint: t('settings.lspMirrorPrefixHint') },
+      React.createElement('input', {
+        type: 'text',
+        placeholder: t('settings.lspMirrorPrefixPlaceholder'),
+        value: lsp.downloadMirrorPrefix ?? '',
+        onChange: event => { writeLsp({ downloadMirrorPrefix: event.target.value }) },
+      })),
     React.createElement('div', { className: 'iwb-settings-group-title' }, t('settings.lspServersGroup')),
     React.createElement('div', { className: 'iwb-settings-group-hint' }, t('settings.lspServersGroupHint')),
     ...languages.map(language => {
       const languageId = typeof language?.languageId === 'string' ? language.languageId : ''
       if (languageId === '') return null
+      const isAvailable = (servers.available ?? []).some(item => item?.languageId === languageId)
+      const toolchain = language?.toolchain ?? null
+      const job = state?.toolchainJobs?.[languageId] ?? null
+      const isInstalling = job?.status === 'running'
+      const isManaged = language?.source === 'managed' || toolchain?.managed === true
+      const badgeLabel = isAvailable
+        ? (language.source === 'bundled'
+            ? t('lsp.toolchain.sourceBundled')
+            : isManaged
+              ? `${t('lsp.toolchain.sourceManaged')}${toolchain?.managedVersion ? ` ${toolchain.managedVersion}` : ''}`
+              : language.source === 'jdtls'
+                ? t('lsp.toolchain.sourceJava')
+                : t('lsp.toolchain.sourcePath'))
+        : t('lsp.toolchain.sourceMissing')
+      const badgeClass = isAvailable
+        ? (isManaged ? 'iwb-settings-lang-badge iwb-settings-lang-badge-managed' : 'iwb-settings-lang-badge iwb-settings-lang-badge-ok')
+        : 'iwb-settings-lang-badge'
       // The settings of the language: the switch and its own ceiling.
       const entry = (lsp.servers ?? {})[languageId] ?? {}
       const ceiling = Number.isFinite(entry.memoryLimitMB) ? entry.memoryLimitMB : null
@@ -325,7 +349,41 @@ export function SettingsForm({ store, state }) {
               writeLanguage({ enabled: event.target.checked })
             },
           }),
-          React.createElement('span', { className: 'iwb-settings-language-name' }, languageId)),
+          React.createElement('span', { className: 'iwb-settings-language-name' }, languageId),
+          React.createElement('span', { className: badgeClass, title: language.resolvedPath || language.hint || '' }, badgeLabel)),
+        toolchain?.installable === true
+          ? React.createElement('div', { className: 'iwb-settings-lang-actions' },
+              isInstalling
+                ? React.createElement(React.Fragment, null,
+                    React.createElement('span', { className: 'iwb-settings-lang-badge iwb-settings-lang-badge-managed' },
+                      interpolate(t('lsp.toolchain.installing'), { percent: job.percent ?? 0 })),
+                    React.createElement('button', {
+                      type: 'button',
+                      className: 'iwb-textbtn iwb-small',
+                      onClick: () => { void store.cancelToolchainInstall?.(languageId) },
+                    }, t('common.cancel')))
+                : (!isAvailable
+                    ? React.createElement(React.Fragment, null,
+                        React.createElement('button', {
+                          type: 'button',
+                          className: 'iwb-textbtn iwb-small iwb-primary',
+                          disabled: languageId === 'go' && toolchain.prerequisiteOk === false,
+                          title: toolchain.prerequisiteHint || '',
+                          onClick: () => { void store.installToolchain?.(languageId) },
+                        }, t('lsp.toolchain.installBtn')),
+                        React.createElement('button', {
+                          type: 'button',
+                          className: 'iwb-textbtn iwb-small',
+                          onClick: () => store.openImportToolchainPopup?.(languageId, language.command),
+                        }, t('lsp.toolchain.importBtn')))
+                    : (isManaged
+                        ? React.createElement('button', {
+                            type: 'button',
+                            className: 'iwb-textbtn iwb-small',
+                            onClick: () => { void store.uninstallToolchain?.(languageId) },
+                          }, t('lsp.toolchain.uninstallBtn'))
+                        : null)))
+          : null,
         // The ceiling of THIS language: an empty field means that the global
         // ceiling applies (the user could otherwise only lower a language,
         // never raise it).
@@ -400,6 +458,7 @@ export function CodeIntelSettings({ contract, t, store: provided }) {
   }
   return React.createElement(React.Fragment, null,
     React.createElement(Toast, { store, state }),
+    React.createElement(ImportToolchainModal, { store, state }),
     React.createElement(SettingsForm, { store, state }))
 }
 
