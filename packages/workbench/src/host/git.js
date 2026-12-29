@@ -593,6 +593,25 @@ export async function stage(env, paths) {
 }
 
 /**
+ * Validate a git revision / branch / ref argument against option injection.
+ *
+ * Git commands such as `git diff` and `git log` accept `--output=<file>` or
+ * `--ext-diff` anywhere before `--`: a ref starting with `-` would be parsed
+ * as a CLI flag rather than a revision and could overwrite arbitrary files.
+ * @param {string} ref
+ * @param {string} [label]
+ * @returns {string}
+ */
+export function assertSafeGitRef(ref, label = 'revision') {
+  if (typeof ref !== 'string') throw new ApiError('bad-request', `invalid ${label}`)
+  const trimmed = ref.trim()
+  if (trimmed === '' || trimmed.startsWith('-') || /[\u0000-\u001F\u007F]/.test(trimmed)) {
+    throw new ApiError('bad-request', `invalid ${label}`)
+  }
+  return trimmed
+}
+
+/**
  * Diff one path against a revision (Change View "Last Revision"/"Latest").
  * `latest` resolves the upstream; when the branch has none it falls back to
  * HEAD so the view still shows the local change.
@@ -602,7 +621,9 @@ export async function stage(env, paths) {
  */
 export async function diffRev(env, path, rev) {
   const argsFor = ref => ['diff', '--no-color', '--no-ext-diff', '--unified=3', ref, '--', path]
-  const base = rev === 'latest' || rev === 'upstream' ? '@{upstream}' : (rev === 'head' ? 'HEAD' : rev)
+  const base = rev === 'latest' || rev === 'upstream'
+    ? '@{upstream}'
+    : (rev === 'head' ? 'HEAD' : assertSafeGitRef(rev, 'revision'))
   if (base === '@{upstream}') {
     try {
       const result = await runGit(env, argsFor(base))
@@ -744,7 +765,8 @@ export async function log(env, options = {}) {
   const branch = typeof options.branch === 'string' && options.branch !== '' ? options.branch : ''
   if (branch !== '') {
     // A branch filter is a server-side one: git walks that branch itself.
-    return logPage(env, [...base, branch, ...filters])
+    const safeBranch = assertSafeGitRef(branch, 'branch')
+    return logPage(env, [...base, safeBranch, ...filters])
   }
   const commits = await logPage(env, [...base, '--all', ...filters])
   // The window of the checked out branch. A repository without commits (an
@@ -769,9 +791,9 @@ export async function branches(env) {
 
 /** Check out a branch, or detach at a commit. */
 export async function checkout(env, ref) {
-  if (typeof ref !== 'string' || ref.trim() === '') throw new ApiError('bad-request', 'invalid ref')
-  const isHash = /^[0-9a-f]{7,40}$/i.test(ref)
-  const args = isHash ? ['checkout', '--detach', ref] : ['checkout', ref]
+  const clean = assertSafeGitRef(ref, 'ref')
+  const isHash = /^[0-9a-f]{7,40}$/i.test(clean)
+  const args = isHash ? ['checkout', '--detach', clean] : ['checkout', clean]
   const result = await runGit(env, args, { allowFailure: true })
   if (result.code !== 0) {
     throw new ApiError('git-checkout-failed', (result.stderr || result.stdout).trim() || 'checkout failed')
@@ -968,7 +990,9 @@ export async function blame(env, repoPath, options = {}) {
 
 /** Two-ended diff (commit..commit, branch..branch). */
 export async function diffRefs(env, a, b) {
-  const result = await runGit(env, ['diff', '--no-color', '--no-ext-diff', '--unified=3', a, b], { allowFailure: true })
+  const left = assertSafeGitRef(a, 'revision')
+  const right = assertSafeGitRef(b, 'revision')
+  const result = await runGit(env, ['diff', '--no-color', '--no-ext-diff', '--unified=3', left, right, '--'], { allowFailure: true })
   return result.stdout
 }
 

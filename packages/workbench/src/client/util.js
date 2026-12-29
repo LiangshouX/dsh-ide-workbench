@@ -27,12 +27,33 @@ export function comboOf(event) {
 /** Normalize a settings shortcut string to the same canonical form. */
 export function normalizeShortcut(value) {
   if (typeof value !== 'string') return ''
-  return value
+  const trimmed = value.trim()
+  if (trimmed === '') return ''
+  // Preserve a trailing literal '+' key (`Ctrl++`, `Ctrl+Shift++`, `+`) before
+  // splitting on '+' delimiter tokens.
+  const prepared = trimmed === '+' ? 'plus' : trimmed.replace(/\+\+$/, '+plus')
+  return prepared
     .split('+')
     .map(part => part.trim().toLowerCase())
     .filter(part => part !== '')
     .map(part => (part === 'del' ? 'delete' : part === 'esc' ? 'escape' : part === 'return' ? 'enter' : part))
     .join('+')
+}
+
+/**
+ * Whether a shortcut carries a non-Shift modifier (`Ctrl`, `Alt`, `Meta`) or
+ * is a function key (`F1`..`F12`), making it safe to intercept globally even
+ * when focus sits inside a text input.
+ * @param {string} shortcut
+ * @returns {boolean}
+ */
+export function isModifiedOrFunctionShortcut(shortcut) {
+  const normalized = normalizeShortcut(shortcut)
+  if (normalized === '') return false
+  const parts = normalized.split('+')
+  if (parts.includes('ctrl') || parts.includes('alt') || parts.includes('meta')) return true
+  const key = parts[parts.length - 1] ?? ''
+  return /^f([1-9]|1[0-2])$/.test(key)
 }
 
 /** Whether one event matches one configured shortcut. */

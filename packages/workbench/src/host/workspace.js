@@ -95,6 +95,94 @@ export function samePath(left, right) {
 }
 
 /**
+ * Whether `child` is `parent` itself or lexically inside `parent`
+ * (case-insensitive and separator-normalized on Windows).
+ * @param {string} parent
+ * @param {string} child
+ * @returns {boolean}
+ */
+export function isInsidePath(parent, child) {
+  if (typeof parent !== 'string' || typeof child !== 'string' || parent === '' || child === '') return false
+  const p = resolve(parent)
+  const c = resolve(child)
+  if (samePath(p, c)) return true
+  const rel = relative(p, c)
+  return rel !== '' && !rel.startsWith('..') && !isAbsolute(rel)
+}
+
+/**
+ * Compare two `fs.Stats` records for kernel-level file identity (dev + ino).
+ * Handles case differences and Windows 8.3 short paths reliably.
+ * @param {import('node:fs').Stats|null|undefined} left
+ * @param {import('node:fs').Stats|null|undefined} right
+ * @returns {boolean}
+ */
+export function sameDiskIdentity(left, right) {
+  if (left === null || left === undefined || right === null || right === undefined) return false
+  return Number(left.ino) > 0 && Number(right.ino) > 0 && left.dev === right.dev && left.ino === right.ino
+}
+
+/**
+ * Resolve one in-workspace path and verify that neither intermediate directory
+ * symlinks / NTFS junctions nor (when `followLeaf` is true) a leaf symlink
+ * escape the canonical workspace root.
+ *
+ * @param {string} root canonical workspace root
+ * @param {string} input candidate path
+ * @param {{ followLeaf?: boolean }} [options]
+ * @returns {Promise<string>}
+ */
+export async function resolveRealInside(root, input, options = {}) {
+  const absolute = resolveInside(root, input)
+  let realRoot
+  try {
+    realRoot = await realpath(root)
+  } catch {
+    realRoot = resolve(root)
+  }
+  const followLeaf = options.followLeaf === true
+  let probe = followLeaf ? absolute : dirname(absolute)
+  // Walk upward to the deepest existing ancestor on disk so newly created
+  // multi-segment paths (`link_to_outside/a/b/file.txt`) still check `link_to_outside`.
+  while (true) {
+    try {
+      await lstat(probe)
+      break
+    } catch {
+      const parent = dirname(probe)
+      if (parent === probe) break
+      probe = parent
+    }
+  }
+  let realProbe
+  try {
+    realProbe = await realpath(probe)
+  } catch {
+    // Broken leaf symlink when `followLeaf === true`: still verify its parent directory.
+    if (followLeaf && probe === absolute) {
+      let parentProbe = dirname(absolute)
+      while (true) {
+        try {
+          await lstat(parentProbe)
+          break
+        } catch {
+          const next = dirname(parentProbe)
+          if (next === parentProbe) break
+          parentProbe = next
+        }
+      }
+      realProbe = await realpath(parentProbe).catch(() => resolve(parentProbe))
+    } else {
+      realProbe = resolve(probe)
+    }
+  }
+  if (!isInsidePath(realRoot, realProbe)) {
+    throw new ApiError('forbidden', 'path escapes the workspace through a symbolic link', 403)
+  }
+  return absolute
+}
+
+/**
  * The comparison key of one Windows path.
  * @param {string} value
  * @returns {string}
@@ -195,7 +283,9 @@ const listingFs = { readdir, stat }
 export async function listDirectory(root, path, options = {}) {
   const showHidden = options.showHidden !== false
   const fs = options.fs ?? listingFs
-  const dir = resolveInside(root, path)
+  const dir = options.fs === undefined
+    ? await resolveRealInside(root, path, { followLeaf: true })
+    : resolveInside(root, path)
   let entries
   try {
     entries = await fs.readdir(dir, { withFileTypes: true })
@@ -248,20 +338,69 @@ export async function listDirectory(root, path, options = {}) {
   return { path: dir, rel: toRelative(root, dir), entries: output, truncated }
 }
 
-/** Decode a text buffer using its BOM when present (UTF-8 otherwise). */
-function decodeText(buffer) {
+const strictUtf8Decoder = new TextDecoder('utf-8', { fatal: true })
+let gb18030Decoder = null
+try {
+  gb18030Decoder = new TextDecoder('gb18030', { fatal: false })
+} catch {
+  gb18030Decoder = null
+}
+
+/**
+ * Trim trailing bytes of an incomplete multi-byte UTF-8 character at the end
+ * of a byte-truncated preview slice so valid UTF-8 is not rejected as corrupt.
+ * @param {Buffer} buffer
+ * @returns {Buffer}
+ */
+function trimIncompleteUtf8Tail(buffer) {
+  if (buffer.length === 0) return buffer
+  let index = buffer.length - 1
+  let continuations = 0
+  while (index >= 0 && continuations < 3 && (buffer[index] & 0xC0) === 0x80) {
+    continuations += 1
+    index -= 1
+  }
+  if (index < 0) return buffer
+  const lead = buffer[index]
+  if (lead < 0x80) return buffer
+  const expected = (lead & 0xE0) === 0xC0 ? 2
+    : (lead & 0xF0) === 0xE0 ? 3
+      : (lead & 0xF8) === 0xF0 ? 4
+        : 0
+  if (expected > 0 && continuations + 1 < expected) {
+    return buffer.subarray(0, index)
+  }
+  return buffer
+}
+
+/**
+ * Decode a text buffer losslessly when BOM or valid UTF-8 is present.
+ * Non-UTF-8 legacy encodings (e.g. GBK / GB18030 / Windows-1252) are decoded
+ * via GB18030/Latin-1 for readable preview and marked `encodingUnsupported` so
+ * saving cannot silently overwrite the file with U+FFFD replacement bytes.
+ */
+function decodeText(buffer, options = {}) {
   if (buffer.length >= 3 && buffer[0] === 0xEF && buffer[1] === 0xBB && buffer[2] === 0xBF) {
-    return { encoding: 'utf-8-bom', content: buffer.subarray(3).toString('utf8') }
+    return { encoding: 'utf-8-bom', content: buffer.subarray(3).toString('utf8'), lossless: true }
   }
   if (buffer.length >= 2 && buffer[0] === 0xFF && buffer[1] === 0xFE) {
-    return { encoding: 'utf-16le', content: buffer.subarray(2).toString('utf16le') }
+    return { encoding: 'utf-16le', content: buffer.subarray(2).toString('utf16le'), lossless: true }
   }
   if (buffer.length >= 2 && buffer[0] === 0xFE && buffer[1] === 0xFF) {
     const swapped = Buffer.from(buffer.subarray(2))
     swapped.swap16()
-    return { encoding: 'utf-16be', content: swapped.toString('utf16le') }
+    return { encoding: 'utf-16be', content: swapped.toString('utf16le'), lossless: true }
   }
-  return { encoding: 'utf-8', content: buffer.toString('utf8') }
+  const target = options.truncated === true ? trimIncompleteUtf8Tail(buffer) : buffer
+  try {
+    return { encoding: 'utf-8', content: strictUtf8Decoder.decode(target), lossless: true }
+  } catch {
+    const fallbackText = gb18030Decoder !== null
+      ? gb18030Decoder.decode(target)
+      : target.toString('latin1')
+    const encoding = gb18030Decoder !== null ? 'gb18030' : 'latin1'
+    return { encoding, content: fallbackText, lossless: false }
+  }
 }
 
 /** Heuristic binary detection (NUL in the first 8 KiB). */
@@ -279,7 +418,7 @@ function looksBinary(buffer) {
  * @param {string} path absolute path inside the workspace
  */
 export async function readFileForPreview(root, path) {
-  const absolute = resolveInside(root, path)
+  const absolute = await resolveRealInside(root, path, { followLeaf: true })
   let info
   try {
     info = await stat(absolute)
@@ -337,11 +476,12 @@ export async function readFileForPreview(root, path) {
     if (looksBinary(slice)) {
       return { kind: 'binary', size: info.size, mtimeMs: info.mtimeMs, path: relativePath }
     }
-    const decoded = decodeText(slice)
+    const decoded = decodeText(slice, { truncated: true })
     return {
       kind: 'text',
       content: decoded.content,
       encoding: decoded.encoding,
+      readOnly: decoded.lossless === false ? true : undefined,
       size: info.size,
       mtimeMs: info.mtimeMs,
       truncated: true,
@@ -357,6 +497,7 @@ export async function readFileForPreview(root, path) {
     kind: 'text',
     content: decoded.content,
     encoding: decoded.encoding,
+    readOnly: decoded.lossless === false ? true : undefined,
     size: info.size,
     mtimeMs: info.mtimeMs,
     truncated: false,
@@ -397,8 +538,17 @@ export function encodeText(content, encoding) {
  * @param {string} [encoding] encoding reported by the read
  * @param {{ expectedMtimeMs?: number }} [options] optimistic-concurrency guard
  */
+const WRITABLE_ENCODINGS = new Set(['utf-8', 'utf-8-bom', 'utf-16le', 'utf-16be'])
+
 export async function writeFileText(root, path, content, encoding = 'utf-8', options = {}) {
-  const absolute = resolveInside(root, path)
+  if (!WRITABLE_ENCODINGS.has(encoding)) {
+    throw new ApiError(
+      'unsupported-encoding',
+      `refusing to overwrite "${encoding}" file without lossless encoding support (convert to UTF-8 first)`,
+      409,
+    )
+  }
+  const absolute = await resolveRealInside(root, path, { followLeaf: false })
   let info
   try {
     info = await lstat(absolute)
@@ -418,7 +568,7 @@ export async function writeFileText(root, path, content, encoding = 'utf-8', opt
   }
   const temp = `${absolute}.dsh-iwb-${process.pid}-${Date.now()}.tmp`
   try {
-    await writeFile(temp, buffer)
+    await writeFile(temp, buffer, { mode: info.mode })
     await rename(temp, absolute)
   } catch (error) {
     await unlink(temp).catch(() => {})

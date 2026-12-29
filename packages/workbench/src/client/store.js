@@ -515,6 +515,12 @@ export class WorkbenchStore {
     this.toastTimer = null
     /** Per-folder request generation, so a stale listing cannot win. */
     this.treeTokens = new Map()
+    /** Per-tab content read generation, so forced reloads and project switches stay race-free. */
+    this.tabLoadTokens = new Map()
+    /** LRU pool of CodeMirror states (undo stack, selection, folds, scroll) across tab switches. */
+    this.editorSessions = new Map()
+    /** Remembered PDF reading page per tab id across tab switches. */
+    this.pdfPages = new Map()
     this.gitRequestToken = 0
     this.gitDetailToken = 0
     /** Request generation of the blame panel, so a stale answer cannot win. */
@@ -808,9 +814,11 @@ export class WorkbenchStore {
           // same workspace. Later activations must NOT rewrite lastRoot: an
           // in-flight init from a hot reload could otherwise overwrite a root
           // the user just switched to.
-          this.state.settings = { ...(this.state.settings ?? settings), lastRoot: preferred }
+          this.state = { ...this.state, settings: { ...(this.state.settings ?? settings), lastRoot: preferred } }
           void call('settings.update', { patch: { lastRoot: preferred } })
-            .then((result) => { this.state.settings = result.value })
+            .then((result) => {
+              if (result?.value != null) this.state = { ...this.state, settings: result.value }
+            })
             .catch(() => {})
         }
       } else {
@@ -1018,7 +1026,7 @@ export class WorkbenchStore {
   async openInDefaultBrowser(path) {
     if (typeof path !== 'string' || path === '') return false
     try {
-      await call('shell.openExternal', { url: fileUrlForPath(path) })
+      await call('shell.openExternal', { url: fileUrlForPath(path), root: this.state.root })
       return true
     } catch (error) {
       this.toast('error', this.t('browser.openFailed'), errorMessage(error))
@@ -1164,14 +1172,14 @@ export class WorkbenchStore {
     const workspaceRoot = this.state.workspaceRoot
     if (workspaceRoot === '' || projectRoot === '') return
     const projectRoots = { ...(this.state.settings?.projectRoots ?? {}), [workspaceRoot]: projectRoot }
-    this.state.settings = { ...(this.state.settings ?? {}), projectRoots }
+    this.state = { ...this.state, settings: { ...(this.state.settings ?? {}), projectRoots } }
     void call('settings.update', { patch: { projectRoots: { [workspaceRoot]: projectRoot } } })
       .then((result) => {
         // The host answers with the whole document. An answer without one
         // must not empty the settings of the store - the decision of the
         // workbench about the semantic analysis lives in them.
         if (result !== null && typeof result === 'object' && result.value !== null && typeof result.value === 'object') {
-          this.state.settings = result.value
+          this.state = { ...this.state, settings: result.value }
         }
       })
       .catch(() => {})
@@ -1194,6 +1202,12 @@ export class WorkbenchStore {
   }
 
   async #switchWorkspace(workspaceRoot) {
+    this.searchAbort?.abort()
+    this.searchAbort = null
+    this.searchToken += 1
+    this.editorSessions.clear()
+    this.pdfPages.clear()
+    this.tabLoadTokens.clear()
     await this.loadProjects(workspaceRoot)
     const projectRoot = this.#projectRootFor(workspaceRoot)
     this.set({
@@ -1298,6 +1312,12 @@ export class WorkbenchStore {
   }
 
   async #switchProject(projectRoot) {
+    this.searchAbort?.abort()
+    this.searchAbort = null
+    this.searchToken += 1
+    this.editorSessions.clear()
+    this.pdfPages.clear()
+    this.tabLoadTokens.clear()
     this.set({
       root: projectRoot,
       gitRepoRoot: this.#defaultGitRepoRoot(projectRoot),
@@ -1447,7 +1467,7 @@ export class WorkbenchStore {
       const next = answer === null ? { ...(state.settings ?? {}) } : { ...(state.settings ?? {}), ...answer }
       // Keep the in-memory document in sync without a render (the tree reads
       // settings.project.showHidden on every list call).
-      this.state.settings = next
+      this.state = { ...this.state, settings: next }
     } catch {
       // Persisting is best effort; the session keeps working in memory.
     }
@@ -1510,6 +1530,18 @@ export class WorkbenchStore {
       clearInterval(this.pollTimer)
       this.pollTimer = null
     }
+    if (this.restoredTimer !== null) {
+      clearTimeout(this.restoredTimer)
+      this.restoredTimer = null
+    }
+    if (this.toastTimer !== null) {
+      clearTimeout(this.toastTimer)
+      this.toastTimer = null
+    }
+    this.searchAbort?.abort()
+    this.searchAbort = null
+    this.pasteController?.abort()
+    this.pasteController = null
     // The visibility listener belongs to the document, not to the store: a
     // store that is dropped for good must not keep it, or it would refresh a
     // store that nobody reads any more.
@@ -1518,7 +1550,20 @@ export class WorkbenchStore {
       document.removeEventListener('visibilitychange', this.#onVisibilityChange)
     }
     this.visibilityBound = false
+    for (const unsubscribe of this.unsubscribers.splice(0)) {
+      try { unsubscribe() } catch { /* ignore teardown error */ }
+    }
+    this.editorSeam?.dispose?.()
+    this.editorSessions.clear()
+    this.pdfPages.clear()
+    this.tabLoadTokens.clear()
+    if (this.state.root !== '') {
+      for (const session of this.state.terminal?.sessions ?? []) {
+        void call('terminal.close', { id: `${this.state.root}::${session.key}` }).catch(() => {})
+      }
+    }
     this.deactivate()
+    this.listeners.clear()
   }
 
   async pollStatus(options = {}) {
@@ -1539,26 +1584,44 @@ export class WorkbenchStore {
    */
   async #checkActiveFileOnDisk() {
     const active = this.state.tabs.find(tab => tab.id === this.state.activeId)
-    if (active === undefined || active.kind !== 'file' || active.loading === true) return
-    if (!Number.isFinite(active.payload?.mtimeMs)) return
+    if (active === undefined) return
+    await this.#checkTabOnDisk(active.id)
+  }
+
+  /**
+   * Probe one open file tab's mtime on disk.
+   *
+   * Only tabs with actual unsaved user edits (`dirty === true`) raise a
+   * conflict prompt; clean tabs (even when opened in editable mode) reload
+   * seamlessly so external AI or git edits never trigger false conflicts.
+   * @param {string} tabId
+   */
+  async #checkTabOnDisk(tabId) {
+    const target = this.state.tabs.find(tab => tab.id === tabId)
+    if (target === undefined || target.kind !== 'file' || target.loading === true) return
+    if (!Number.isFinite(target.payload?.mtimeMs)) return
+    const requestedRoot = this.state.root
     try {
-      const info = await call('fs.stat', { root: this.state.root, path: active.path })
-      if (!Number.isFinite(info.mtimeMs) || Math.abs(info.mtimeMs - active.payload.mtimeMs) <= 0.5) return
-      if (active.dirty === true || active.editing === true) {
-        const result = await call('fs.read', { root: this.state.root, path: active.path })
-        const latest = this.state.tabs.find(tab => tab.id === active.id)
+      const info = await call('fs.stat', { root: requestedRoot, path: target.path })
+      if (this.state.root !== requestedRoot) return
+      if (!Number.isFinite(info.mtimeMs) || Math.abs(info.mtimeMs - target.payload.mtimeMs) <= 0.5) return
+      const current = this.state.tabs.find(tab => tab.id === tabId)
+      if (current === undefined) return
+      if (current.dirty === true) {
+        const result = await call('fs.read', { root: requestedRoot, path: current.path })
+        if (this.state.root !== requestedRoot) return
+        const latest = this.state.tabs.find(tab => tab.id === current.id)
         if (latest === undefined) return
         if (result.kind === 'text'
           && normalizeNewlines(result.content) === normalizeNewlines(latest.payload?.content)) {
-          // Same bytes: accept the new timestamp as the baseline.
-          this.#updateTab(active.id, {
+          this.#updateTab(current.id, {
             payload: { ...(latest.payload ?? {}), ...result, content: normalizeNewlines(result.content) },
           })
           return
         }
-        this.#updateTab(active.id, { conflict: { at: Date.now(), message: this.t('editor.conflictBody') } })
+        this.#updateTab(current.id, { conflict: { at: Date.now(), message: this.t('editor.conflictBody') } })
       } else {
-        await this.ensureTabContent(active.id, { force: true })
+        await this.ensureTabContent(current.id, { force: true })
       }
     } catch {
       // The file may be mid-rename; the next poll retries.
@@ -1578,7 +1641,7 @@ export class WorkbenchStore {
 
   async refreshStatus(options = {}) {
     if (this.state.root === '') return
-    if (this.polling && options.silent !== false && options.force !== true) return
+    if (this.polling && options.silent === true && options.force !== true && options.initial !== true) return
     this.polling = true
     // The status belongs to the repository the Git window reads (GIT-01).
     const root = this.gitRoot
@@ -1634,8 +1697,11 @@ export class WorkbenchStore {
         })
       }
       if (changed || options.initial === true) {
+        if (changed && this.state.fileIndexRoot !== '') {
+          this.set({ fileIndexRoot: '' })
+        }
         this.#invalidateChangedDirs(status)
-        this.#refreshActiveFile(status)
+        this.#refreshOpenFiles(status)
         if (this.state.layout.bottom === 'git') void this.loadLog(true, { silent: true })
       }
       if (options.initial === true) {
@@ -1680,29 +1746,30 @@ export class WorkbenchStore {
     }
   }
 
-  /** Refresh one open file when its content changed on disk. */
-  #refreshActiveFile(status) {
-    const active = this.state.tabs.find(tab => tab.id === this.state.activeId)
-    if (active === undefined || active.kind !== 'file') return
-    // The status is keyed by the repository-relative path, the tab by its
-    // absolute path: both speak the same basis (PRD-v4 §4.1).
-    const key = this.#statusKeyOf(active.path)
-    if (key === null) return
-    const entry = status.entries.find(item => item.path === key)
-    if (entry === undefined) return
-    if (active.editing === true || active.dirty === true) {
-      // Do not yank the document from under the user; detect the divergence
-      // and let the toolbar offer Reload / Overwrite.
-      void call('fs.read', { root: this.state.root, path: active.path }).then((result) => {
-        const latest = this.state.tabs.find(tab => tab.id === active.id)
-        if (latest === undefined || result.kind !== 'text') return
-        if (normalizeNewlines(result.content) !== normalizeNewlines(latest.payload?.content)) {
-          this.#updateTab(active.id, { conflict: { at: Date.now(), message: this.t('editor.conflictBody') } })
-        }
-      }).catch(() => {})
-      return
+  /** Refresh open file tabs (both active and background) when changed on disk. */
+  #refreshOpenFiles(status) {
+    const entries = Array.isArray(status?.entries) ? status.entries : []
+    if (entries.length === 0) return
+    for (const tab of this.state.tabs) {
+      if (tab.kind !== 'file' || tab.content === null) continue
+      const key = this.#statusKeyOf(tab.path)
+      if (key === null) continue
+      const entry = entries.find(item => item.path === key)
+      if (entry === undefined) continue
+      if (tab.dirty === true) {
+        const requestedRoot = this.state.root
+        void call('fs.read', { root: requestedRoot, path: tab.path }).then((result) => {
+          if (this.state.root !== requestedRoot) return
+          const latest = this.state.tabs.find(item => item.id === tab.id)
+          if (latest === undefined || result.kind !== 'text') return
+          if (normalizeNewlines(result.content) !== normalizeNewlines(latest.payload?.content)) {
+            this.#updateTab(tab.id, { conflict: { at: Date.now(), message: this.t('editor.conflictBody') } })
+          }
+        }).catch(() => {})
+      } else {
+        void this.ensureTabContent(tab.id, { force: true })
+      }
     }
-    void this.ensureTabContent(active.id, { force: true })
   }
 
   // ── file tree ─────────────────────────────────────────────────────────
@@ -1916,13 +1983,16 @@ export class WorkbenchStore {
       return this.state.fileIndex
     }
     if (this.state.fileIndexLoading && !force) return this.state.fileIndex
+    const requestedRoot = this.state.root
     this.set({ fileIndexLoading: true, fileIndexError: null })
     try {
-      const result = await call('fs.files', { root: this.state.root })
+      const result = await call('fs.files', { root: requestedRoot })
+      if (this.state.root !== requestedRoot) return this.state.fileIndex
       const files = Array.isArray(result.files) ? result.files : []
-      this.set({ fileIndex: files, fileIndexRoot: this.state.root, fileIndexLoading: false })
+      this.set({ fileIndex: files, fileIndexRoot: requestedRoot, fileIndexLoading: false })
       return files
     } catch (error) {
+      if (this.state.root !== requestedRoot) return this.state.fileIndex
       this.set({
         fileIndexLoading: false,
         fileIndexError: error instanceof Error ? error.message : String(error),
@@ -2301,6 +2371,7 @@ export class WorkbenchStore {
         content: typeof options.content === 'string' ? options.content : '',
       })
       await this.loadDir(target, { force: true })
+      this.set({ fileIndexRoot: '' })
       await this.refreshStatus()
       const absolute = this.#absoluteOf(result.path)
       this.setSelection([absolute], absolute)
@@ -2327,6 +2398,7 @@ export class WorkbenchStore {
     try {
       const result = await call('fs.rename', { root: this.state.root, path, name: next })
       this.#applyPathMapping([[path, this.#absoluteOf(result.target)]])
+      this.set({ fileIndexRoot: '' })
       await this.loadDir(parentPath(path), { force: true })
       await this.refreshStatus()
       this.persist()
@@ -2349,6 +2421,7 @@ export class WorkbenchStore {
     }
     if (last !== undefined) {
       const absolute = this.#absoluteOf(last.target)
+      this.set({ fileIndexRoot: '' })
       this.setSelectedPath(absolute)
     }
     await this.refreshStatus()
@@ -2458,6 +2531,7 @@ export class WorkbenchStore {
       if (done.length > 0) {
         const removed = done.map(item => this.#absoluteOf(item.path))
         this.#closeTabsUnder(removed)
+        this.set({ fileIndexRoot: '' })
         const dirs = new Set(list.map(parentPath))
         for (const dir of dirs) {
           try { await this.loadDir(dir, { force: true }) } catch { /* gone */ }
@@ -2542,8 +2616,13 @@ export class WorkbenchStore {
     })
   }
 
-  /** Close file tabs whose path is gone. */
+  /**Close file tabs whose path is gone. */
   #closeTabsUnder(roots) {
+    for (const tab of this.state.tabs) {
+      if (tab.kind === 'file' && roots.some(root => tab.path === root || tab.path.startsWith(`${root}\\`) || tab.path.startsWith(`${root}/`))) {
+        this.dropEditorSession(tab.id)
+      }
+    }
     const tabs = this.state.tabs.filter(tab => tab.kind !== 'file'
       || !roots.some(root => tab.path === root || tab.path.startsWith(`${root}\\`) || tab.path.startsWith(`${root}/`)))
     const activeId = tabs.some(tab => tab.id === this.state.activeId) ? this.state.activeId : (tabs[tabs.length - 1]?.id ?? null)
@@ -2577,7 +2656,55 @@ export class WorkbenchStore {
     return this.openInIde('idea', path)
   }
 
-  // ── editor tabs ───────────────────────────────────────────────────────
+  /**
+   * Read a cached CodeMirror session snapshot for `key` if it matches the
+   * current `resetToken`, `readOnly` mode, and `path`.
+   */
+  getEditorSession(key, meta = {}) {
+    const found = this.editorSessions.get(key)
+    if (found === undefined) return null
+    if (meta.resetToken !== undefined && found.resetToken !== meta.resetToken) return null
+    if (meta.readOnly !== undefined && found.readOnly !== meta.readOnly) return null
+    if (meta.path !== undefined && found.path !== meta.path) return null
+    // Refresh LRU order.
+    this.editorSessions.delete(key)
+    this.editorSessions.set(key, found)
+    return found
+  }
+
+  /** Save a CodeMirror session snapshot into the bounded LRU pool (max 20 tabs). */
+  saveEditorSession(key, snapshot) {
+    if (typeof key !== 'string' || key === '' || snapshot == null) return
+    this.editorSessions.delete(key)
+    this.editorSessions.set(key, snapshot)
+    while (this.editorSessions.size > 20) {
+      const oldest = this.editorSessions.keys().next().value
+      if (oldest === undefined) break
+      this.editorSessions.delete(oldest)
+    }
+  }
+
+  /** Drop cached editor/PDF session snapshots for one closed tab id. */
+  dropEditorSession(tabId) {
+    if (typeof tabId !== 'string' || tabId === '') return
+    this.editorSessions.delete(`${tabId}:edit`)
+    this.editorSessions.delete(`${tabId}:readonly`)
+    this.pdfPages.delete(tabId)
+    this.tabLoadTokens.delete(tabId)
+  }
+
+  getPdfPage(tabId) {
+    return this.pdfPages.get(tabId) ?? 1
+  }
+
+  savePdfPage(tabId, page) {
+    if (typeof tabId !== 'string' || tabId === '' || !Number.isFinite(page) || page < 1) return
+    this.pdfPages.set(tabId, Math.trunc(page))
+  }
+
+  #shouldAutoSelectOpened() {
+    return this.state.settings?.project?.alwaysSelectOpened !== false
+  }
   get activeTab() {
     return this.state.tabs.find(tab => tab.id === this.state.activeId) ?? null
   }
@@ -2687,7 +2814,7 @@ export class WorkbenchStore {
           revealColumn: Number.isInteger(options.column) ? options.column : null,
         })
       }
-      this.setSelectedPath(path)
+      if (this.#shouldAutoSelectOpened()) this.setSelectedPath(path)
       if (options.preview !== true) void this.pinTab(existing.id, { silent: true })
       void this.ensureTabContent(existing.id)
       this.persist()
@@ -2731,6 +2858,7 @@ export class WorkbenchStore {
           // new file in a fresh preview tab.
           tabs = [...tabs.map((item, index) => (index === previewIndex ? { ...item, preview: false, pinned: true } : item)), tab]
         } else {
+          this.dropEditorSession(current.id)
           tabs = tabs.map((item, index) => (index === previewIndex ? tab : item))
         }
       } else {
@@ -2741,7 +2869,7 @@ export class WorkbenchStore {
     }
     this.set({ tabs, activeId: tab.id })
     this.#syncBlameToTab(tab.id)
-    this.setSelectedPath(path)
+    if (this.#shouldAutoSelectOpened()) this.setSelectedPath(path)
     void this.ensureTabContent(tab.id)
     this.persist()
   }
@@ -2750,27 +2878,34 @@ export class WorkbenchStore {
   async ensureTabContent(id, options = {}) {
     const tab = this.state.tabs.find(item => item.id === id)
     if (tab === undefined) return
-    if (tab.loading === true) return
+    if (tab.loading === true && options.force !== true) return
     if (options.force !== true) {
       if (tab.kind === 'file' && tab.content !== null) return
       if (tab.kind === 'diff' && tab.payload !== undefined) return
       if (tab.kind === 'commit' && tab.detail !== undefined) return
     }
+    const loadToken = (this.tabLoadTokens.get(id) ?? 0) + 1
+    this.tabLoadTokens.set(id, loadToken)
+    const requestedRoot = this.state.root
+    const requestedGitRoot = this.gitRoot
     this.#updateTab(id, { loading: true, error: null })
     try {
       if (tab.kind === 'file') {
-        const result = await call('fs.read', { root: this.state.root, path: tab.path })
+        const result = await call('fs.read', { root: requestedRoot, path: tab.path })
+        if (this.state.root !== requestedRoot || this.tabLoadTokens.get(id) !== loadToken) return
         const latest = this.state.tabs.find(item => item.id === id)
+        if (latest === undefined) return
         const text = result.kind === 'text' ? normalizeNewlines(result.content) : null
         const eol = typeof result.content === 'string' && result.content.includes('\r\n') ? '\r\n' : '\n'
         const keepDraft = latest?.dirty === true && options.force === true && options.discardDraft !== true
-        const editable = result.kind === 'text' && result.truncated !== true
+        const editable = result.kind === 'text' && result.truncated !== true && result.readOnly !== true
           ? (latest?.editingUserSet === true ? latest.editing === true : this.defaultEditing(result.size, tab.path))
           : false
         // A forced reload (external change) must rebuild the CodeMirror document;
         // its value prop is only read on mount/resetToken change. `reloadTab`
         // rebuilds explicitly, so it is not doubled here.
         const rebuilt = options.force === true && !keepDraft && options.discardDraft !== true
+        if (rebuilt) this.dropEditorSession(id)
         this.#updateTab(id, {
           loading: false,
           conflict: null,
@@ -2787,27 +2922,30 @@ export class WorkbenchStore {
           // even though the tab was created optimistically editable. A
           // binary payload (image, PDF, office document) has no editor at
           // all, so it must never keep the optimistic edit flag.
-          ...(result.kind !== 'text' || result.truncated === true || !editable ? { editing: false } : {}),
+          ...(result.kind !== 'text' || result.truncated === true || result.readOnly === true || !editable ? { editing: false } : {}),
         })
       } else if (tab.kind === 'diff') {
         const result = tab.compare !== undefined
-          ? await call('git.diff-refs', { root: this.gitRoot, a: tab.compare.a, b: tab.compare.b })
+          ? await call('git.diff-refs', { root: requestedGitRoot, a: tab.compare.a, b: tab.compare.b })
           : tab.commitHash !== undefined
-            ? await call('git.commit-file-diff', { root: this.gitRoot, hash: tab.commitHash, path: tab.rel })
+            ? await call('git.commit-file-diff', { root: requestedGitRoot, hash: tab.commitHash, path: tab.rel })
             : (tab.against === 'head' || tab.against === 'latest')
-              ? await call('git.diff-rev', { root: this.gitRoot, path: tab.rel, rev: tab.against })
+              ? await call('git.diff-rev', { root: requestedGitRoot, path: tab.rel, rev: tab.against })
               : await call('git.diff', {
-                  root: this.gitRoot,
+                  root: requestedGitRoot,
                   path: tab.rel,
                   staged: tab.staged === true,
                   untracked: tab.untracked === true,
                 })
+        if (this.gitRoot !== requestedGitRoot || this.tabLoadTokens.get(id) !== loadToken) return
         this.#updateTab(id, { loading: false, payload: result })
       } else if (tab.kind === 'commit') {
-        const detail = await call('git.detail', { root: this.gitRoot, hash: tab.hash })
+        const detail = await call('git.detail', { root: requestedGitRoot, hash: tab.hash })
+        if (this.gitRoot !== requestedGitRoot || this.tabLoadTokens.get(id) !== loadToken) return
         this.#updateTab(id, { loading: false, detail })
       }
     } catch (error) {
+      if (this.tabLoadTokens.get(id) !== loadToken) return
       if (tab.kind === 'file' && error?.code === 'not-found') {
         // A restored tab whose file was deleted outside the IDE must not
         // linger as a permanent error tab.
@@ -2832,12 +2970,17 @@ export class WorkbenchStore {
     if (!this.state.tabs.some(tab => tab.id === id)) return
     this.set({ activeId: id })
     const tab = this.state.tabs.find(item => item.id === id)
-    if (tab?.kind === 'file') this.setSelectedPath(tab.path)
+    if (tab?.kind === 'file' && this.#shouldAutoSelectOpened()) this.setSelectedPath(tab.path)
     // The panel annotates one document; another document closes it.
     this.#syncBlameToTab(id)
     // A restored tab is read from disk when it is focused for the first time
-    // (PRD-v4 §1.2 PERF-07).
-    void this.ensureTabContent(id)
+    // (PRD-v4 §1.2 PERF-07); an already-loaded clean tab checks whether an
+    // external tool / AI Agent modified it on disk while it was in the background.
+    if (tab?.kind === 'file' && tab.content !== null && tab.dirty !== true && Number.isFinite(tab.payload?.mtimeMs)) {
+      void this.#checkTabOnDisk(id)
+    } else {
+      void this.ensureTabContent(id)
+    }
     this.persist()
   }
 
@@ -2876,6 +3019,7 @@ export class WorkbenchStore {
       )
       return
     }
+    this.dropEditorSession(id)
     const tabs = this.state.tabs.filter(item => item.id !== id)
     let activeId = this.state.activeId
     if (activeId === id) {
@@ -2894,6 +3038,9 @@ export class WorkbenchStore {
       this.toast('error', this.t('editor.saveFailed'), this.t('editor.unsavedClose'))
       return
     }
+    for (const tab of this.state.tabs) {
+      if (tab.id !== id) this.dropEditorSession(tab.id)
+    }
     this.set({ tabs: this.state.tabs.filter(tab => tab.id === id), activeId: id })
     this.persist()
   }
@@ -2902,6 +3049,10 @@ export class WorkbenchStore {
   setTabEditing(id, editing) {
     const tab = this.state.tabs.find(item => item.id === id)
     if (tab === undefined || tab.kind !== 'file' || tab.payload?.kind !== 'text') return
+    if (editing === true && tab.payload?.readOnly === true) {
+      this.toast('error', this.t('editor.saveFailed'), `Read-only encoding (${tab.payload.encoding ?? 'non-UTF-8'})`)
+      return
+    }
     if (editing === true) {
       this.#updateTab(id, {
         editing: true,
@@ -2926,19 +3077,38 @@ export class WorkbenchStore {
     this.#updateTab(id, { view: view === 'preview' ? 'preview' : 'code' })
   }
 
-  /** Record one editor keystroke (dirty = differs from the saved buffer). */
-  updateDraft(id, text) {
+  /**
+   * Record one editor keystroke (dirty = differs from the saved buffer) and
+   * optionally update the cursor in the same state commit to avoid double
+   * store notifications per keystroke.
+   */
+  updateDraft(id, text, cursor) {
     const tab = this.state.tabs.find(item => item.id === id)
     if (tab === undefined || tab.kind !== 'file') return
-    const saved = normalizeNewlines(tab.payload?.kind === 'text' ? tab.payload.content : (tab.content ?? ''))
     const draft = normalizeNewlines(text)
-    this.#updateTab(id, { draft, dirty: draft !== saved })
+    const saved = tab.payload?.kind === 'text' && typeof tab.payload.content === 'string'
+      ? tab.payload.content
+      : normalizeNewlines(tab.content ?? '')
+    const dirty = draft !== saved
+    const tabs = tab.draft === draft && tab.dirty === dirty
+      ? this.state.tabs
+      : this.state.tabs.map(item => (item.id === id ? { ...item, draft, dirty } : item))
+    const patch = {}
+    if (tabs !== this.state.tabs) patch.tabs = tabs
+    if (cursor !== undefined) {
+      const current = this.state.cursor
+      if (current === null || cursor === null || current.line !== cursor.line || current.col !== cursor.col) {
+        patch.cursor = cursor
+      }
+    }
+    if (Object.keys(patch).length > 0) this.set(patch)
   }
 
   /** Throw the buffer away and return to the saved content. */
   discardDraft(id) {
     const tab = this.state.tabs.find(item => item.id === id)
     if (tab === undefined || tab.kind !== 'file') return
+    this.dropEditorSession(id)
     const saved = normalizeNewlines(tab.payload?.kind === 'text' ? tab.payload.content : '')
     this.#updateTab(id, {
       draft: saved,
@@ -3046,6 +3216,7 @@ export class WorkbenchStore {
     // Rebuild CodeMirror from the disk buffer; its `value` prop is only read on
     // mount or when `resetToken` changes, so a draft swap alone leaves the old
     // text on screen.
+    this.dropEditorSession(id)
     this.#updateTab(id, {
       draft: latest.payload?.content ?? '',
       dirty: false,
@@ -3491,7 +3662,7 @@ export class WorkbenchStore {
       ]
       for (const [key, command, labelKey] of configured) {
         if (tasks[key] !== true || typeof command !== 'string' || command.trim() === '') continue
-        const outcome = await call('run.command', { root: this.state.root, command })
+        const outcome = await call('run.command', { root: this.state.root, task: key, command })
         if (outcome.code !== 0) {
           const text = `${this.t(labelKey)} · exit ${outcome.code}\n${outcome.output ?? ''}`.trim()
           this.patch('commit', { committing: false, error: text })
@@ -3959,6 +4130,11 @@ export class WorkbenchStore {
     const session = this.state.terminal.sessions.find(item => item.key === key)
     if (session === undefined) return
     const remove = () => {
+      if (this.state.root !== '') {
+        void call('terminal.close', { id: `${this.state.root}::${key}` }).catch(() => {})
+      } else if (session.id !== undefined) {
+        void call('terminal.close', { id: session.id }).catch(() => {})
+      }
       const sessions = this.state.terminal.sessions.filter(item => item.key !== key)
       const activeKey = this.state.terminal.activeKey === key ? (sessions[sessions.length - 1]?.key ?? null) : this.state.terminal.activeKey
       const layout = sessions.length === 0 ? { ...this.state.layout, bottom: null } : this.state.layout
@@ -4145,11 +4321,18 @@ export class WorkbenchStore {
       const result = await call('settings.update', { patch })
       const before = this.state.settings?.project?.showIgnored === true
       const after = result.value?.project?.showIgnored === true
+      const hiddenBefore = this.state.settings?.project?.showHidden !== false
+      const hiddenAfter = result.value?.project?.showHidden !== false
       this.set({ settings: result.value })
       // The host always asks git for the ignored entries; the setting only
       // decides whether they are shown. The status therefore has to be
       // re-read as soon as the toggle changed.
       if (before !== after) void this.refreshStatus({ silent: true, force: true })
+      if (hiddenBefore !== hiddenAfter && this.state.root !== '') {
+        for (const dir of [...this.state.dirs.keys()]) {
+          void this.loadDir(dir, { force: true })
+        }
+      }
     } catch (error) {
       this.toast('error', this.t('commit.failed'), error instanceof Error ? error.message : String(error))
     }

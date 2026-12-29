@@ -42,10 +42,10 @@ import {
   EditorView, keymap, lineNumbers, highlightActiveLine, highlightActiveLineGutter,
   drawSelection, dropCursor, rectangularSelection, crosshairCursor, highlightSpecialChars,
 } from '@codemirror/view'
-import { defaultKeymap, history, historyKeymap, indentWithTab, insertNewline } from '@codemirror/commands'
+import { defaultKeymap, history, historyField, historyKeymap, indentWithTab, insertNewline } from '@codemirror/commands'
 import { SearchQuery, setSearchQuery, search } from '@codemirror/search'
 import {
-  bracketMatching, codeFolding, foldGutter, foldKeymap, foldAll, unfoldAll,
+  bracketMatching, codeFolding, foldEffect, foldGutter, foldKeymap, foldAll, foldedRanges, unfoldAll,
   indentOnInput, syntaxHighlighting, HighlightStyle, language,
 } from '@codemirror/language'
 import { tags } from '@lezer/highlight'
@@ -53,7 +53,7 @@ import { findMatches, replaceAllMatches } from './find.js'
 import { extensionCompartment, keymapCompartment } from './editor-seam.js'
 import { fidelityGuard } from './editor-fidelity.js'
 import { blameField, blameGutter, blameMapOf, setBlameAnnotations } from './blame-gutter.js'
-import { ContextMenu } from './ui.jsx'
+import { ContextMenu, ErrorBoundary } from './ui.jsx'
 import { SLOT_KEYS } from '../contract/index.js'
 
 /**
@@ -512,11 +512,16 @@ export function editorExtensions(options = {}) {
     blameField,
     blameCompartment.of(blameActive ? buildBlameGutter() : []),
     EditorView.updateListener.of((update) => {
-      if (update.docChanged) onChangeRef.current?.(update.state.doc.toString())
+      let nextCursor = undefined
       if (update.selectionSet || update.docChanged) {
         const head = update.state.selection.main.head
         const line = update.state.doc.lineAt(head)
-        onCursorRef.current?.({ line: line.number, col: head - line.from + 1 })
+        nextCursor = { line: line.number, col: head - line.from + 1 }
+      }
+      if (update.docChanged) {
+        onChangeRef.current?.(update.state.doc.toString(), nextCursor)
+      } else if (nextCursor !== undefined) {
+        onCursorRef.current?.(nextCursor)
       }
     }),
   ]
@@ -539,6 +544,7 @@ export function editorExtensions(options = {}) {
  */
 export function CodeEditor({
   value, path, fontSize = 13, resetToken = 0, readOnly = false, revealLine = null, revealColumn = null,
+  sessionKey = null, getSession = null, saveSession = null, highlightEnabled = true,
   onFindRequest, onFindInFiles, onReady, onChange, onSave, onCursor,
   onSendToChat, onAnnotateBlame = null, annotateLabel = 'Annotate with Git Blame',
   blame = null, onBlameCommit = null, onBlameClose = null, closeAnnotateLabel = 'Close Git Blame',
@@ -576,6 +582,12 @@ export function CodeEditor({
   const onFindRef = useRef(onFindRequest)
   const onFindInFilesRef = useRef(onFindInFiles)
   const onReadyRef = useRef(onReady)
+  const getSessionRef = useRef(getSession)
+  const saveSessionRef = useRef(saveSession)
+  const highlightEnabledRef = useRef(highlightEnabled)
+  getSessionRef.current = getSession
+  saveSessionRef.current = saveSession
+  highlightEnabledRef.current = highlightEnabled
   onChangeRef.current = onChange
   onSaveRef.current = onSave
   onCursorRef.current = onCursor
@@ -685,14 +697,55 @@ export function CodeEditor({
       onChangeRef,
       onCursorRef,
     })
+    const savedSession = sessionKey !== null && typeof getSessionRef.current === 'function'
+      ? getSessionRef.current(sessionKey)
+      : null
+    let initialState = null
+    if (savedSession !== null && savedSession !== undefined && savedSession.json !== undefined) {
+      try {
+        const candidate = EditorState.fromJSON(
+          savedSession.json,
+          { extensions },
+          { history: historyField },
+        )
+        if (candidate.doc.toString() === (value ?? '')) {
+          initialState = candidate
+        }
+      } catch {
+        initialState = null
+      }
+    }
+    if (initialState === null) {
+      initialState = EditorState.create({ doc: value ?? '', extensions })
+    }
     const view = new EditorView({
-      state: EditorState.create({ doc: value ?? '', extensions }),
+      state: initialState,
       parent: host,
     })
     viewRef.current = view
     view.focus()
+    const applySavedFolds = () => {
+      if (!Array.isArray(savedSession?.folds) || savedSession.folds.length === 0) return
+      const docLen = view.state.doc.length
+      const effects = []
+      for (const range of savedSession.folds) {
+        if (Number.isInteger(range?.from) && Number.isInteger(range?.to)
+          && range.from >= 0 && range.to > range.from && range.to <= docLen) {
+          effects.push(foldEffect.of({ from: range.from, to: range.to }))
+        }
+      }
+      if (effects.length > 0) {
+        try { view.dispatch({ effects }) } catch { /* ignore stale fold range */ }
+      }
+    }
+    applySavedFolds()
     const initial = revealPosition(view.state, revealLine, revealColumn)
-    if (initial !== null) view.dispatch({ selection: { anchor: initial }, scrollIntoView: true })
+    if (initial !== null) {
+      view.dispatch({ selection: { anchor: initial }, scrollIntoView: true })
+    } else if (savedSession !== null && savedSession !== undefined && view.scrollDOM != null) {
+      if (Number.isFinite(savedSession.scrollTop)) view.scrollDOM.scrollTop = savedSession.scrollTop
+      if (Number.isFinite(savedSession.scrollLeft)) view.scrollDOM.scrollLeft = savedSession.scrollLeft
+    }
 
     let matches = []
     let active = -1
@@ -796,26 +849,62 @@ export function CodeEditor({
     // empty compartment again, so the grammar of the old language never stays
     // behind.
     let languageCancelled = false
-    loadLanguageForPath(path).then(extension => {
-      if (languageCancelled) return
-      try {
-        view.dispatch({ effects: languageCompartment.reconfigure(extension) })
-      } catch {
-        /* the editor may already be gone */
-      }
-    }).catch(() => {
-      // The package could not be fetched: the file stays plain text.
-    })
+    if (highlightEnabledRef.current !== false) {
+      loadLanguageForPath(path).then(extension => {
+        if (languageCancelled) return
+        try {
+          view.dispatch({ effects: languageCompartment.reconfigure(extension) })
+          applySavedFolds()
+        } catch {
+          /* the editor may already be gone */
+        }
+      }).catch(() => {
+        // The package could not be fetched: the file stays plain text.
+      })
+    }
     return () => {
       languageCancelled = true
       onReadyRef.current?.(null)
+      if (sessionKey !== null && typeof saveSessionRef.current === 'function') {
+        try {
+          const folds = []
+          const cursor = foldedRanges(view.state).iter()
+          while (cursor.value !== null) {
+            folds.push({ from: cursor.from, to: cursor.to })
+            cursor.next()
+          }
+          saveSessionRef.current(sessionKey, {
+            json: view.state.toJSON({ history: historyField }),
+            folds,
+            scrollTop: view.scrollDOM?.scrollTop ?? 0,
+            scrollLeft: view.scrollDOM?.scrollLeft ?? 0,
+          })
+        } catch {
+          /* best-effort session snapshot */
+        }
+      }
       viewRef.current = null
       view.destroy()
     }
     // The component is keyed by tab, so a path/read-only/reset change is the
     // only reason to rebuild the document; keystrokes flow through onChange.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [path, resetToken, readOnly])
+  }, [path, resetToken, readOnly, sessionKey])
+
+  useEffect(() => {
+    const view = viewRef.current
+    if (view === null) return undefined
+    let cancelled = false
+    if (highlightEnabled === false) {
+      try { view.dispatch({ effects: languageCompartment.reconfigure([]) }) } catch { /* gone */ }
+      return undefined
+    }
+    loadLanguageForPath(path).then((extension) => {
+      if (cancelled) return
+      try { view.dispatch({ effects: languageCompartment.reconfigure(extension) }) } catch { /* gone */ }
+    }).catch(() => {})
+    return () => { cancelled = true }
+  }, [highlightEnabled, path])
 
   // The annotation of the open document. The data arrives after the editor
   // mounted (the user right-clicks a line number, the host answers later), so
@@ -904,7 +993,7 @@ export function CodeEditor({
           // The commands of the plugins that come through the slot of the
           // contract: the occupant draws its own entry (PRD-v6 §3.2).
           extra: renderSlot !== null && contract !== null
-            ? renderSlot(SLOT_KEYS.commandItem, { contract })
+            ? React.createElement(ErrorBoundary, { fallback: null, resetKey: SLOT_KEYS.commandItem }, renderSlot(SLOT_KEYS.commandItem, { contract }))
             : null,
         })
       : null,

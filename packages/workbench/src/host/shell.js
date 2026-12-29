@@ -20,9 +20,15 @@
  *    association that points at an editor does not hijack the button.
  */
 import { spawn } from 'node:child_process'
+import { extname } from 'node:path'
 import { ApiError, requireString } from './wire.js'
+import { resolveRealInside } from './workspace.js'
 
 const ALLOWED_PROTOCOLS = new Set(['http:', 'https:', 'file:'])
+const SAFE_FILE_EXTENSIONS = new Set([
+  '.html', '.htm', '.xhtml', '.svg', '.pdf', '.md', '.markdown', '.txt',
+  '.json', '.xml', '.png', '.jpg', '.jpeg', '.gif', '.webp', '.avif',
+])
 
 /**
  * How long a launcher may take before the open counts as failed.
@@ -406,7 +412,9 @@ function runLauncher(plan, context) {
       // started (a browser keeps it open for minutes). The handles must not
       // hold the host's event loop once the verdict is in.
       try {
+        stream?.removeAllListeners?.('data')
         stream?.unref?.()
+        stream?.destroy?.()
         child.unref?.()
       } catch {
         // The child is already gone.
@@ -469,6 +477,22 @@ export async function openExternalUrl(payload, options = {}) {
     throw new ApiError('bad-request', `Unsupported URL protocol: ${url.protocol}`, 400)
   }
   const platform = options.platform ?? process.platform
+  if (url.protocol === 'file:') {
+    if (url.hostname !== '' && url.hostname.toLowerCase() !== 'localhost') {
+      throw new ApiError('forbidden', 'remote UNC file URLs are not allowed', 403)
+    }
+    const localPath = filePathFromUrl(url, platform)
+    if (localPath === undefined) {
+      throw new ApiError('open-external-failed', 'The file URL does not name a local path', 400)
+    }
+    const ext = extname(localPath).toLowerCase()
+    if (!SAFE_FILE_EXTENSIONS.has(ext)) {
+      throw new ApiError('forbidden', `Refusing to launch local file type "${ext || '(no extension)'}" externally`, 403)
+    }
+    if (typeof options.allowedRoot === 'string' && options.allowedRoot !== '') {
+      await resolveRealInside(options.allowedRoot, localPath, { followLeaf: true })
+    }
+  }
   const run = options.spawn ?? spawn
   const context = { run, platform }
   const plan = url.protocol === 'file:' && platform === 'win32'

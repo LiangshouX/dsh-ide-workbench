@@ -7,7 +7,8 @@ import { Workbench } from './Workbench.jsx'
 import { SettingsSection } from './SettingsPanel.jsx'
 import { CSS } from './styles.js'
 import { setPrimitivesLoader } from './host-primitives.js'
-import { matchesShortcut, isTerminalTarget, selectedText } from './util.js'
+import { isEditableTarget, isModifiedOrFunctionShortcut, matchesShortcut, isTerminalTarget, selectedText } from './util.js'
+import { ErrorBoundary } from './ui.jsx'
 import { useWorkbench } from './hooks.js'
 import {
   basenameOfFileAddress, isFileAddress, isIdeViewableAddress, linkResolvesInsideWorkspace, parseFileAddress,
@@ -417,7 +418,9 @@ function BoundWorkbench({ getStore, sessionId, useTabInfo, ctx, reportVisible, s
   if (!isMounted) return null
   // `renderSlot` is the face of the four child slots of the contract: the
   // workbench renders them and hands every occupant the contract as a prop.
-  return React.createElement(Workbench, { store, visible: tab.visible, renderSlot })
+  return React.createElement(ErrorBoundary, { resetKey: sessionId },
+    React.createElement(Workbench, { store, visible: tab.visible, renderSlot }),
+  )
 }
 
 function BoundSettings({ store }) {
@@ -914,6 +917,7 @@ export function apply(ctx) {
           return
         }
       }
+      const inEditable = isEditableTarget(event.target)
       const pairs = [
         ['project', shortcuts.project], ['commit', shortcuts.commit],
         ['git', shortcuts.git], ['terminal', shortcuts.terminal],
@@ -921,6 +925,9 @@ export function apply(ctx) {
       ]
       for (const [action, shortcut] of pairs) {
         if (!shortcut || !matchesShortcut(shortcut, event)) continue
+        // Never let a single-character or unmodified shortcut hijack typing
+        // inside a chat input, editor, or settings field.
+        if (inEditable && !isModifiedOrFunctionShortcut(shortcut)) continue
         if (inTerminal && (action === 'focusCommit' || action === 'push')) continue
         // Ctrl+K / F11 belong to the IDE only while it has focus; otherwise a
         // chat input or another panel must receive them.

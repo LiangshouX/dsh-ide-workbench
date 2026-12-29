@@ -276,11 +276,14 @@ function isPlainObject(value) {
   return value !== null && typeof value === 'object' && !Array.isArray(value)
 }
 
-/** Recursive merge of `patch` into a clone of `base`. */
+const FORBIDDEN_MERGE_KEYS = new Set(['__proto__', 'constructor', 'prototype'])
+
+/** Recursive merge of `patch` into a clone of `base` (guarded against prototype pollution). */
 export function deepMerge(base, patch) {
   if (!isPlainObject(patch)) return base
   const output = isPlainObject(base) ? { ...base } : {}
   for (const [key, value] of Object.entries(patch)) {
+    if (FORBIDDEN_MERGE_KEYS.has(key)) continue
     if (isPlainObject(value) && isPlainObject(output[key])) output[key] = deepMerge(output[key], value)
     else output[key] = value
   }

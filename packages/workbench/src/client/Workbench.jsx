@@ -20,7 +20,7 @@ import { EditorArea } from './EditorArea.jsx'
 import { SettingsForm } from './SettingsPanel.jsx'
 import { QuickOpen } from './QuickOpen.jsx'
 import { SearchPopup } from './SearchPopup.jsx'
-import { ChevronDown, ContextMenu, ConfirmModal, Kbd, Toast } from './ui.jsx'
+import { ChevronDown, ContextMenu, ConfirmModal, ErrorBoundary, Kbd, Toast } from './ui.jsx'
 import { baseName } from './util.js'
 import { DEFAULT_ENTRY_SIDE, STACK_WIDTH } from './layout.js'
 import { createContract } from './contract.js'
@@ -332,7 +332,9 @@ function StatusBar({ store, state, contract = null, renderSlot = null }) {
         ? 'UTF-16 LE'
         : text.encoding === 'utf-16be'
           ? 'UTF-16 BE'
-          : 'UTF-8'
+          : (typeof text.encoding === 'string' && text.encoding !== 'utf-8'
+              ? text.encoding.toUpperCase()
+              : 'UTF-8')
   const eol = text === undefined ? undefined : (text.eol === '\r\n' ? 'CRLF' : 'LF')
   const cursor = state.cursor !== null && state.cursor !== undefined && active?.editing === true ? state.cursor : null
   return React.createElement('div', { className: 'iwb-statusbar' },
@@ -351,7 +353,7 @@ function StatusBar({ store, state, contract = null, renderSlot = null }) {
     // ordinary slot occupants: the core hands them the contract and does not
     // know what they show.
     renderSlot !== null && contract !== null
-      ? renderSlot(SLOT_KEYS.statusItem, { contract })
+      ? React.createElement(ErrorBoundary, { fallback: null, resetKey: SLOT_KEYS.statusItem }, renderSlot(SLOT_KEYS.statusItem, { contract }))
       : null,
     cursor !== null
       ? React.createElement('span', { className: 'iwb-status-item' }, `${t('editor.line')} ${cursor.line}:${cursor.col}`)

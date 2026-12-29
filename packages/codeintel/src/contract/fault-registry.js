@@ -14,6 +14,8 @@
  * so the registry - and with it the single handler - really is one object.
  */
 
+import { pathToFileURL } from 'node:url'
+
 /** The key of the one registry of the process. */
 const REGISTRY_KEY = Symbol.for('dsh.ide-workbench.fault-registry')
 
@@ -130,12 +132,48 @@ export function installPluginFaultBoundary(ctx, dir, onFault) {
  * @param {unknown} error the error
  * @returns {{owner: (error: unknown) => void, dir: string}|null} the owner
  */
+/**
+ * Build the stack-matching needles for one source directory.
+ *
+ * Node ESM stack traces print `file:///` URLs with percent-encoded spaces and
+ * non-ASCII characters (`%20`, `%E4%...`), whereas `fileURLToPath` decodes
+ * them. Matching both forms ensures paths with spaces or CJK usernames are
+ * still attributed to the owning plugin.
+ * @param {string} key normalized forward-slash directory path
+ * @returns {string[]} needles to match in a stack frame
+ */
+function needlesForDir(key) {
+  const clean = key.replace(/\/+$/, '')
+  const needles = [clean]
+  try {
+    const urlHref = pathToFileURL(clean).href.replace(/\/+$/, '')
+    if (!needles.includes(urlHref)) needles.push(urlHref)
+  } catch {
+    // Non-filesystem synthetic test keys may not convert to file URLs.
+  }
+  return needles
+}
+
 export function ownerOf(error) {
   if (error === null || typeof error !== 'object') return null
   const stack = stackOf(error)
   const reg = registry()
+  if (reg.owners.size === 0) return null
+  const entries = []
   for (const [dir, onFault] of reg.owners) {
-    if (stack.includes(dir)) return { owner: onFault, dir }
+    entries.push({ dir, onFault, needles: needlesForDir(dir) })
+  }
+  // Walk stack frames from top (innermost throwing frame) downward so that a
+  // cross-plugin callback attributes the fault to the inner throwing plugin
+  // rather than whichever plugin registered first.
+  for (const line of stack.split('\n')) {
+    let best = null
+    for (const entry of entries) {
+      if (entry.needles.some(needle => line.includes(needle))) {
+        if (best === null || entry.dir.length > best.dir.length) best = entry
+      }
+    }
+    if (best !== null) return { owner: best.onFault, dir: best.dir }
   }
   return null
 }

@@ -87,7 +87,8 @@ export class StatusCache {
    * @returns {any} the entry
    */
   entry(key) {
-    const id = typeof key === 'string' ? key : ''
+    const raw = typeof key === 'string' ? key : ''
+    const id = process.platform === 'win32' ? raw.replace(/\\/g, '/').toLowerCase() : raw
     let entry = this.entries.get(id)
     if (entry === undefined) {
       entry = {
@@ -218,6 +219,13 @@ export class StatusCache {
         // events are not a change of the work tree.
         if (repository === true && isRepositoryInternal(filename)) return
         entry.changes += 1
+      })
+      // FSWatcher emits asynchronous 'error' events without plugin stack
+      // frames (e.g. directory removed externally or Linux inotify ENOSPC):
+      // catch and degrade cleanly to uncached reads instead of crashing DSH.
+      entry.watcher?.on?.('error', () => {
+        entry.changes += 1
+        this.closeWatch(entry)
       })
     } catch {
       // A watch that cannot be established is not an error: the status is

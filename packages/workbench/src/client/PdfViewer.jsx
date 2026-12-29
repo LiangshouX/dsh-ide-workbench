@@ -192,28 +192,32 @@ function statusOf(error) {
  *
  * @param {{ t: Function, url: string, size?: number, name?: string, onOpenExternal?: Function }} props
  */
-export function PdfViewer({ t, url, size = 0, name = '', onOpenExternal }) {
+export function PdfViewer({ t, url, size = 0, name = '', initialPage = 1, onPageChange, onOpenExternal }) {
   const scrollRef = useRef(null)
   const pagesRef = useRef(null)
   const engineRef = useRef(null)
-  const currentPageRef = useRef(1)
-  const pendingPageRef = useRef(null)
+  const currentPageRef = useRef(Math.max(1, Math.trunc(initialPage) || 1))
+  const pendingPageRef = useRef(initialPage > 1 ? Math.trunc(initialPage) : null)
+  const onPageChangeRef = useRef(onPageChange)
+  onPageChangeRef.current = onPageChange
   const scrollFrameRef = useRef(0)
   const [doc, setDoc] = useState({ status: 'loading', numPages: 0, error: null, progress: 0 })
   const [retryTick, setRetryTick] = useState(0)
   const [dims, setDims] = useState(() => new Map())
   const [zoom, setZoom] = useState({ mode: 'fit', scale: 1 })
   const [viewport, setViewport] = useState({ width: 0, height: 0 })
-  const [currentPage, setCurrentPage] = useState(1)
+  const [currentPage, setCurrentPage] = useState(() => Math.max(1, Math.trunc(initialPage) || 1))
   const [range, setRange] = useState({ first: 1, last: 1 })
 
   // ── the engine ─────────────────────────────────────────────────────────
   useEffect(() => {
     let cancelled = false
+    const startPage = Math.max(1, Math.trunc(initialPage) || 1)
     setDoc({ status: 'loading', numPages: 0, error: null, progress: 0 })
     setDims(new Map())
-    setCurrentPage(1)
-    currentPageRef.current = 1
+    setCurrentPage(startPage)
+    currentPageRef.current = startPage
+    pendingPageRef.current = startPage > 1 ? startPage : null
     engineRef.current = null
     void import('./pdf-engine.js')
       .then(async (engine) => {
@@ -288,7 +292,10 @@ export function PdfViewer({ t, url, size = 0, name = '', onOpenExternal }) {
     if (scroll === null || pages === null) return
     const geometry = readPageGeometry(pages)
     const page = pdfPageAtOffset(geometry, scroll.scrollTop, scroll.clientHeight)
-    currentPageRef.current = page
+    if (currentPageRef.current !== page) {
+      currentPageRef.current = page
+      onPageChangeRef.current?.(page)
+    }
     setCurrentPage(previous => (previous === page ? previous : page))
     const visible = pdfVisibleRange(geometry, scroll.scrollTop, scroll.clientHeight)
     setRange(previous => (previous.first === visible.first && previous.last === visible.last ? previous : visible))

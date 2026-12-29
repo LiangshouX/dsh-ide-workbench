@@ -15,7 +15,7 @@
  * keeps the behaviour testable on its own.
  */
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { ShortcutCapture } from './ui.jsx'
+import { ErrorBoundary, ShortcutCapture } from './ui.jsx'
 import { SLOT_KEYS } from '../contract/index.js'
 import { DEFAULT_ENTRY_SIDE } from './layout.js'
 import { useStoreSlice } from './hooks.js'
@@ -92,7 +92,7 @@ export function resetPatch() {
     vscode: { path: '' },
     terminal: { shell: 'auto', copyOnSelect: false, fontSize: 13, outputLimitBytes: DEFAULT_TERMINAL_OUTPUT_LIMIT },
     project: { alwaysSelectOpened: true, showHidden: true, showIgnored: false, singleClickOpen: false },
-    commit: { groupByDirectory: false },
+    commit: { groupByDirectory: false, testCommand: '', optimizeImportsCommand: '', cleanupCommand: '' },
     delete: { useRecycleBin: true },
     editor: { fontSize: 13, highlight: true, openMode: 'auto', editableMaxBytes: 1 << 20, markdownPreview: true },
     links: { chatFiles: 'ide' },
@@ -830,7 +830,7 @@ export const SettingsForm = React.memo(function SettingsForm({
       // the slot. The slot is part of the full page - a single category is a
       // view of the core's own settings.
       category === ALL && renderSlot !== null && contract !== null
-        ? renderSlot(SLOT_KEYS.settingsSection, { contract })
+        ? React.createElement(ErrorBoundary, { fallback: null, resetKey: SLOT_KEYS.settingsSection }, renderSlot(SLOT_KEYS.settingsSection, { contract }))
         : null,
     ),
     compact === true ? null : React.createElement('div', { className: 'iwb-settings-footer' },

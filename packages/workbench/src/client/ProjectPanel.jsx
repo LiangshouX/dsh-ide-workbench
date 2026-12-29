@@ -755,7 +755,7 @@ const TreeRow = React.memo(function TreeRow({
     className: active ? `${classes} iwb-opened` : classes,
     style,
     title: entry.rel,
-    draggable: isDir ? true : !editing,
+    draggable: !editing,
     onClick: event => onRowClick(event, entry, quick),
     onDoubleClick: () => onRowDoubleClick(entry),
     onContextMenu: event => onContextMenu(event, entry),
@@ -783,20 +783,22 @@ const TreeRow = React.memo(function TreeRow({
     isDir
       ? React.createElement(FileTypeIcon, { kind: 'folder', size: 15 })
       : React.createElement(FileTypeIcon, { path: entry.name, size: 15 }),
-    isDir
-      ? React.createElement('span', { className: 'iwb-tree-name iwb-dir' }, label ?? entry.name)
-      : (editing
-          ? React.createElement('input', {
-              className: 'iwb-rename-input',
-              autoFocus: true,
-              value: renameValue,
-              onChange: event => onRenameChange(event.target.value),
-              onKeyDown: onRenameKeyDown,
-              onBlur: onRenameBlur,
-              onClick: event => event.stopPropagation(),
-              onDoubleClick: event => event.stopPropagation(),
-            })
-          : React.createElement('span', { className: 'iwb-tree-name' }, entry.name)),
+    editing
+      ? React.createElement('input', {
+          className: 'iwb-rename-input',
+          autoFocus: true,
+          value: renameValue,
+          onChange: event => onRenameChange(event.target.value),
+          onKeyDown: onRenameKeyDown,
+          onBlur: onRenameBlur,
+          onClick: event => event.stopPropagation(),
+          onDoubleClick: event => event.stopPropagation(),
+        })
+      : React.createElement(
+          'span',
+          { className: isDir ? 'iwb-tree-name iwb-dir' : 'iwb-tree-name' },
+          isDir ? (label ?? entry.name) : entry.name,
+        ),
     relative !== undefined
       ? React.createElement('span', { className: 'iwb-tree-relative' }, relative)
       : null,
@@ -1755,10 +1757,11 @@ export function ProjectPanel({ store, state: _state, initialScrollTop = 0 }) {
           // project-relative. A file outside that repository has no status —
           // it must not borrow the colour of a same-named file elsewhere.
           const statusKey = statusKeyOf(slice, entry.path)
-          const kind = statusKey === null
+          const gitColorsEnabled = slice.settings?.git?.colors !== false
+          const kind = !gitColorsEnabled || statusKey === null
             ? undefined
             : (row.kind === 'dir' ? status.dirs.get(statusKey) : status.files.get(statusKey))
-          const ignoredFile = statusKey !== null && status.ignored.has(statusKey)
+          const ignoredFile = gitColorsEnabled && statusKey !== null && status.ignored.has(statusKey)
           const excludedEntry = isExcluded(entry.rel, excluded)
           const editing = renaming !== null && renaming.path === entry.path
           const active = row.kind === 'file'

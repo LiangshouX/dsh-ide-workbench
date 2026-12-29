@@ -98,9 +98,18 @@ function isGitTimeout(error) {
   return error instanceof ApiError && error.code === 'git-timeout'
 }
 
-/** Repository-relative path → workspace-relative path. */
+/**
+ * Repository-relative path → workspace-relative path.
+ * Returns `null` when `env.subPrefix` scopes the workspace to a sub-directory
+ * of a monorepo and `path` belongs to a sibling directory outside that scope.
+ */
 function mapPath(env, path) {
   const normalized = String(path).split('\\').join('/')
+  if (typeof env.subPrefix === 'string' && env.subPrefix !== '') {
+    if (normalized === env.subPrefix) return ''
+    if (normalized.startsWith(`${env.subPrefix}/`)) return normalized.slice(env.subPrefix.length + 1)
+    return null
+  }
   return env.prefix === '' || env.prefix === undefined ? normalized : `${env.prefix}/${normalized}`
 }
 
@@ -349,12 +358,14 @@ export async function listFiles(env, options = {}) {
   if (isRepo(env)) {
     const run = typeof options.git === 'function' ? options.git : runGit
     try {
-      const result = await run(env, ['ls-files', '--cached', '--others', '--exclude-standard', '-z'], {
+      const lsArgs = ['ls-files', '--cached', '--others', '--exclude-standard', '-z']
+      if (typeof env.subPrefix === 'string' && env.subPrefix !== '') lsArgs.push('--', env.subPrefix)
+      const result = await run(env, lsArgs, {
         allowFailure: true,
         signal: options.signal,
       })
       if (result.code === 0) {
-        const all = [...new Set(result.stdout.split('\0').filter(Boolean).map(path => mapPath(env, path)))]
+        const all = [...new Set(result.stdout.split('\0').filter(Boolean).map(path => mapPath(env, path)).filter(Boolean))]
           .sort(comparePaths)
         // The index of a huge repository is capped - and the answer says so:
         // a silent cap looks like a search that found nothing.
@@ -889,9 +900,15 @@ async function searchWithGit(env, query, options) {
   // A plain prefix is a pathspec of git as well - a glob is not (the pathspec
   // of git has a syntax of its own), so a glob is filtered in JS.
   const include = normalizePatterns(options.include)
+  const subPrefix = typeof env.subPrefix === 'string' ? env.subPrefix : ''
+  let pushedInclude = false
   for (const pattern of include) {
-    if (!isGlob(pattern)) base.push(pattern)
+    if (!isGlob(pattern)) {
+      base.push(subPrefix === '' ? pattern : `${subPrefix}/${pattern}`)
+      pushedInclude = true
+    }
   }
+  if (!pushedInclude && subPrefix !== '') base.push(subPrefix)
   const maxResults = options.maxResults ?? MAX_RESULTS
   const entries = []
   let hits = 0
@@ -910,6 +927,7 @@ async function searchWithGit(env, query, options) {
       onLine: (line) => {
         const entry = parseScanRecord(line)
         if (entry === null) return true
+        if (mapPath(env, entry.path) === null) return true
         if (entry.kind === 'hit') {
           hits += 1
           if (hits > maxResults) {
@@ -940,7 +958,10 @@ async function searchWithGit(env, query, options) {
     }
     return null
   }
-  const grouped = groupScanEntries(entries, path => mapPath(env, path))
+  const grouped = groupScanEntries(
+    entries.filter(entry => mapPath(env, entry.path) !== null),
+    path => mapPath(env, path) ?? path,
+  )
   const accept = pathFilter(options)
   return { files: grouped.files.filter(file => accept(file.path)), truncated }
 }

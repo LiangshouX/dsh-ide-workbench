@@ -15,7 +15,7 @@ import { PdfViewer } from './PdfViewer.jsx'
 import { isPdfPath } from './pdf-view.js'
 import { DiffView } from './DiffView.jsx'
 import { FindBar } from './FindBar.jsx'
-import { ChevronDown, ConfirmModal, ContextMenu, Kbd } from './ui.jsx'
+import { ChevronDown, ConfirmModal, ContextMenu, ErrorBoundary, Kbd, safeRenderSlot } from './ui.jsx'
 import {
   FileTypeIcon, IconChrome, IconClose, IconCode, IconEdit, IconEye, IconGlobe, IconLock,
   IconMore, IconOutline, IconPin, IconRestore, IconSave, StripeIcon, WorkbenchMark,
@@ -164,6 +164,8 @@ function FilePreview({ store, slice, tab, onEditorReady, onFindRequest, onFindIn
       url: store.rawUrl(tab.path),
       size: payload.size,
       name: tab.name,
+      initialPage: store.getPdfPage?.(tab.id) ?? 1,
+      onPageChange: page => store.savePdfPage?.(tab.id, page),
       onOpenExternal: () => { void store.openInDefaultBrowser(tab.path) },
     })
   }
@@ -186,9 +188,19 @@ function FilePreview({ store, slice, tab, onEditorReady, onFindRequest, onFindIn
   }
   const saved = payload.content ?? ''
   const text = tab.dirty === true ? (tab.draft ?? saved) : saved
+  const highlightEnabled = store.state?.settings?.editor?.highlight !== false
+  const editSessionKey = `${tab.id}:edit`
+  const readonlySessionKey = `${tab.id}:readonly`
   if (tab.editing === true && payload.truncated !== true) {
     return React.createElement(CodeEditor, {
       key: `${tab.id}:${tab.resetToken ?? 0}`,
+      sessionKey: editSessionKey,
+      getSession: key => store.getEditorSession?.(key, { resetToken: tab.resetToken ?? 0, readOnly: false, path: tab.path }) ?? null,
+      saveSession: (key, snapshot) => {
+        store.saveEditorSession?.(key, { ...snapshot, resetToken: tab.resetToken ?? 0, readOnly: false, path: tab.path })
+        if (Number.isFinite(snapshot?.scrollTop)) onScrollTop(snapshot.scrollTop)
+      },
+      highlightEnabled,
       value: tab.draft ?? saved,
       path: tab.path,
       fontSize: slice.fontSize,
@@ -199,7 +211,7 @@ function FilePreview({ store, slice, tab, onEditorReady, onFindRequest, onFindIn
       onFindRequest,
       onFindInFiles,
       onReady: onEditorReady,
-      onChange: value => store.updateDraft(tab.id, value),
+      onChange: (value, cursor) => store.updateDraft(tab.id, value, cursor),
       onSave: () => { void store.saveTab(tab.id) },
       onCursor: position => store.setCursor(position),
       onSendToChat: selection => store.sendSelectionToChat({ path: tab.path, rel: tab.rel, ...selection }),
@@ -238,6 +250,13 @@ function FilePreview({ store, slice, tab, onEditorReady, onFindRequest, onFindIn
   // Ctrl+A/Ctrl+C, FindBar and horizontal scrolling all come for free.
   return React.createElement(CodeEditor, {
     key: `${tab.id}:readonly:${tab.resetToken ?? 0}`,
+    sessionKey: readonlySessionKey,
+    getSession: key => store.getEditorSession?.(key, { resetToken: tab.resetToken ?? 0, readOnly: true, path: tab.path }) ?? null,
+    saveSession: (key, snapshot) => {
+      store.saveEditorSession?.(key, { ...snapshot, resetToken: tab.resetToken ?? 0, readOnly: true, path: tab.path })
+      if (Number.isFinite(snapshot?.scrollTop)) onScrollTop(snapshot.scrollTop)
+    },
+    highlightEnabled,
     value: text,
     path: tab.path,
     fontSize: slice.fontSize,
@@ -1034,12 +1053,12 @@ export function EditorArea({ store, state: _state, contract = null, renderSlot =
     // line numbers, see `blame-gutter.js`), not a dock: the editor receives
     // the blame slice only for the document it belongs to, so a stale answer
     // can never annotate another file's lines.
-    content,
+    React.createElement(ErrorBoundary, { resetKey: active?.id ?? 'none' }, content),
     // The contract bridge of the editor (PRD-v6 §3.3): the occupant sits on
     // the same level as the editor itself and receives the contract as its
     // prop. The core does not know who occupies it.
     renderSlot !== null && contract !== null
-      ? renderSlot(SLOT_KEYS.editorBridge, { contract })
+      ? React.createElement(ErrorBoundary, { fallback: null, resetKey: SLOT_KEYS.editorBridge }, renderSlot(SLOT_KEYS.editorBridge, { contract }))
       : null,
     React.createElement(HtmlPreviewActions, { store, tab: active }),
     conflictDialog !== null

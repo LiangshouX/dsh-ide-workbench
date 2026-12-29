@@ -262,13 +262,23 @@ export class EditorSeam {
     } catch {
       document = null
     }
-    const before = JSON.stringify(this.lastDocument ?? null)
-    const after = JSON.stringify(document ?? null)
-    if (before === after) return
-    this.lastDocument = document
+    const prev = this.lastDocument ?? null
+    const next = document ?? null
+    if (prev === next || (
+      prev !== null
+      && next !== null
+      && prev.uri === next.uri
+      && prev.absolutePath === next.absolutePath
+      && prev.languageId === next.languageId
+      && prev.dirty === next.dirty
+      && prev.content === next.content
+    )) {
+      return
+    }
+    this.lastDocument = next
     for (const listener of [...this.documentListeners]) {
       try {
-        listener(document)
+        listener(next)
       } catch {
         /* a consumer must not break the editor */
       }

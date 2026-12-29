@@ -631,6 +631,7 @@ function TerminalView({ store, session, active, visible }) {
     const connect = () => {
       const url = wsUrl('ide-workbench/ws/terminal')
       url.searchParams.set('root', store.state.root)
+      url.searchParams.set('clientId', `${store.state.root}::${session.key}`)
       if (session.cwd !== undefined && session.cwd !== '') url.searchParams.set('cwd', session.cwd)
       if (session.shell !== undefined && session.shell !== '') url.searchParams.set('shell', session.shell)
       url.searchParams.set('cols', String(terminal.cols || 80))
@@ -676,6 +677,10 @@ function TerminalView({ store, session, active, visible }) {
       })
       socket.addEventListener('close', () => {
         if (socketRef.current === socket) socketRef.current = null
+        // Unmounting the React view (e.g. switching DSH Sessions in the same
+        // workspace) detaches the socket while keeping the workspace PTY
+        // running on the host so the session and scrollback resume seamlessly.
+        if (disposed) return
         const current = store.state.terminal.sessions.find(item => item.key === session.key)
         if (current !== undefined && current.status === 'running') {
           store.patchTerminal(session.key, { status: 'exited' })
@@ -716,14 +721,20 @@ function TerminalView({ store, session, active, visible }) {
     }, 1200)
 
     const onKeyDown = (event) => {
+      if (event.isComposing || event.keyCode === 229) return
       if (event.ctrlKey && event.shiftKey && event.key.toLowerCase() === 'v') {
         event.preventDefault()
-        void navigator.clipboard.readText().then(text => { if (text !== '') send({ type: 'input', data: text }) }).catch(() => {})
+        void navigator.clipboard.readText().then((text) => {
+          if (text === '') return
+          if (typeof terminal.paste === 'function') terminal.paste(text)
+          else send({ type: 'input', data: text })
+        }).catch(() => {})
         return
       }
       if (event.ctrlKey && !event.shiftKey && event.key.toLowerCase() === 'c' && terminal.hasSelection()) {
         event.preventDefault()
         void navigator.clipboard.writeText(terminal.getSelection()).catch(() => {})
+        terminal.clearSelection?.()
         return
       }
       if (event.ctrlKey && event.key.toLowerCase() === 'f') {

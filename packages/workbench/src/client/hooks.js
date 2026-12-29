@@ -59,7 +59,7 @@ export function useStoreSlice(store, selector, isEqual = Object.is) {
   const getSnapshot = useCallback(() => {
     const cache = cacheRef.current
     const state = store.getSnapshot()
-    const next = selector(state)
+    const next = selectorRef.current(state)
     const localeTick = state?.localeTick
     if (cache.ready && cache.localeTick === localeTick && isEqualRef.current(cache.value, next)) return cache.value
     cache.value = next

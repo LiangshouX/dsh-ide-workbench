@@ -253,15 +253,30 @@ export function ShortcutCapture({
       event.preventDefault()
       event.stopPropagation()
       if (event.key === 'Escape') { setArmed(false); onActivate?.(false); return }
+      const hasPrimaryMod = event.ctrlKey || event.altKey || event.metaKey
+      if (!hasPrimaryMod && !event.shiftKey && (event.key === 'Backspace' || event.key === 'Delete')) {
+        // Unmodified Backspace / Delete unbinds the shortcut instead of
+        // hijacking the delete key globally across the host app.
+        onCapture('')
+        setArmed(false)
+        onActivate?.(false)
+        return
+      }
+      let key = event.key
+      if (key === ' ' || key === 'Spacebar') key = 'Space'
+      if (key === '+') key = 'Plus'
+      if (['Control', 'Alt', 'Shift', 'Meta'].includes(key)) return
+      const isFunctionKey = /^F([1-9]|1[0-2])$/i.test(key)
+      // Refuse bare printable / editing keys without Ctrl/Alt/Meta so a user
+      // cannot accidentally bind a plain letter or Space and lock out chat input.
+      if (!hasPrimaryMod && !isFunctionKey) return
       const parts = []
       if (event.ctrlKey) parts.push('Ctrl')
       if (event.altKey) parts.push('Alt')
       if (event.shiftKey) parts.push('Shift')
       if (event.metaKey) parts.push('Meta')
-      let key = event.key
-      if (key === ' ' || key === 'Spacebar') key = 'Space'
-      if (['Control', 'Alt', 'Shift', 'Meta'].includes(key)) return
       if (key.length === 1) key = key.toUpperCase()
+      else if (isFunctionKey) key = key.toUpperCase()
       parts.push(key)
       onCapture(parts.join('+'))
       setArmed(false)
@@ -277,7 +292,7 @@ export function ShortcutCapture({
   // The chip shows the shortcut it holds, so a name that was only the hint
   // never told a screen reader WHICH shortcut is bound - the one thing the
   // chip is about.
-  const shown = armed ? pressText : value
+  const shown = armed ? pressText : (value || '—')
   const name = armed
     ? pressText
     : (typeof value === 'string' && value !== '' ? `${value} · ${hint}` : hint)
@@ -292,6 +307,68 @@ export function ShortcutCapture({
 
 export function Kbd({ children }) {
   return React.createElement('span', { className: 'iwb-kbd' }, children)
+}
+
+/**
+ * React error boundary that contains a render crash inside one panel, viewer,
+ * or external contract slot instead of unmounting the entire right sidebar.
+ */
+export class ErrorBoundary extends React.Component {
+  constructor(props) {
+    super(props)
+    this.state = { error: null }
+  }
+
+  static getDerivedStateFromError(error) {
+    return { error }
+  }
+
+  componentDidCatch(error) {
+    this.props.onError?.(error)
+  }
+
+  componentDidUpdate(prevProps) {
+    if (this.state.error !== null && prevProps.resetKey !== this.props.resetKey) {
+      this.setState({ error: null })
+    }
+  }
+
+  render() {
+    if (this.state.error !== null) {
+      if ('fallback' in this.props) {
+        return typeof this.props.fallback === 'function'
+          ? this.props.fallback(this.state.error, () => this.setState({ error: null }))
+          : this.props.fallback
+      }
+      const message = this.state.error instanceof Error
+        ? this.state.error.message
+        : String(this.state.error)
+      return React.createElement('div', { className: 'iwb-editor-empty', style: { flexDirection: 'column', gap: 10 } },
+        React.createElement('div', { className: 'iwb-error-box' }, message || 'Component render error'),
+        React.createElement('button', {
+          type: 'button',
+          className: 'iwb-textbtn iwb-small',
+          onClick: () => this.setState({ error: null }),
+        }, this.props.retryLabel ?? 'Retry'),
+      )
+    }
+    return this.props.children
+  }
+}
+
+/**
+ * Render an external contract slot inside a silent ErrorBoundary so a broken
+ * third-party or companion plugin slot cannot take down the workbench UI.
+ */
+export function safeRenderSlot(renderSlot, key, props) {
+  if (typeof renderSlot !== 'function') return null
+  let child = null
+  try {
+    child = renderSlot(key, props)
+  } catch {
+    return null
+  }
+  return React.createElement(ErrorBoundary, { fallback: null, resetKey: key }, child)
 }
 
 /* ── icons used across panels (inline, 14px) ─────────────────────────── */

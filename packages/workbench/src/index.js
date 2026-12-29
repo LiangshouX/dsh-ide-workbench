@@ -24,8 +24,9 @@ import { SettingsStore, setProfileBase, settingsFile, terminalOutputLimit } from
 import { openInIdea, openInIde } from './host/idea.js'
 import { openExternalUrl } from './host/shell.js'
 import {
-  canonicalRoot, listDirectory, listProjectCandidates, MAX_PDF_BYTES, readFileForPreview, resolveInside,
-  revealInExplorer, runCommand, samePath, shellArgv, shellCandidates, terminalEnv, toRelative, writeFileText,
+  canonicalRoot, isInsidePath, listDirectory, listProjectCandidates, MAX_PDF_BYTES, readFileForPreview,
+  resolveInside, resolveRealInside, revealInExplorer, runCommand, samePath, shellArgv, shellCandidates,
+  terminalEnv, toRelative, writeFileText,
 } from './host/workspace.js'
 import {
   appendIgnore, createEntry, deleteEntries, duplicateEntry, moveEntries, renameEntry,
@@ -147,6 +148,8 @@ export function apply(ctx) {
   const settings = new SettingsStore(ctx)
   /** Live terminal handles by session id, for the activity endpoint and unload. */
   const terminals = new Map()
+  /** Persistent workspace terminal sessions keyed by `clientId`, surviving DSH session switches. */
+  const persistentTerminals = new Map()
 
   /**
    * The cached status of the repositories, and the watch on their work trees.
@@ -283,28 +286,79 @@ export function apply(ctx) {
   }
 
   /**
+   * Canonicalize `input` and verify that it belongs to a workspace registered
+   * in the host `workspaceRegistry` whenever the host maintains a non-empty
+   * registry list.
+   *
+   * @param {unknown} input candidate workspace or sub-project root
+   * @returns {Promise<string>} canonical directory path
+   */
+  const authorizedRoot = async (input) => {
+    const root = await canonicalRoot(input)
+    const registered = typeof ctx.workspaceRegistry?.list === 'function'
+      ? ctx.workspaceRegistry.list()
+      : []
+    if (!Array.isArray(registered) || registered.length === 0) return root
+    const rawCandidates = registered
+      .map(item => item?.path)
+      .filter(value => typeof value === 'string' && value.trim() !== '')
+    const defaultDir = ctx.get?.('workingDirectory')?.defaultDirectory
+    if (typeof defaultDir === 'string' && defaultDir.trim() !== '') rawCandidates.push(defaultDir)
+    if (rawCandidates.length === 0) return root
+    const canonicalAllowed = (await Promise.all(
+      rawCandidates.map(candidate => canonicalRoot(candidate).catch(() => null)),
+    )).filter(Boolean)
+    if (canonicalAllowed.length > 0 && !canonicalAllowed.some(base => isInsidePath(base, root))) {
+      throw new ApiError('forbidden', 'workspace root is not registered in the host', 403)
+    }
+    return root
+  }
+
+  /**
    * Canonical workspace root + git command environment.
    *
-   * A workspace can be a container whose repository lives deeper; git then
-   * reports repository-relative paths while the tree/API speak
-   * workspace-relative paths. `prefix` is the bridge, and every git call runs
-   * at the repository toplevel.
+   * Supports both topologies:
+   *   1. Monorepo sub-package (`toplevel` is an ancestor of `workspaceRoot`,
+   *      e.g. `packages/workbench` inside `dsh-ide-workbench`): `subPrefix`
+   *      maps workspace-relative `src/index.js` <-> repo-relative
+   *      `packages/workbench/src/index.js`.
+   *   2. Container workspace (`workspaceRoot` is an ancestor of `toplevel`):
+   *      `prefix` maps workspace-relative `repo/src/a.js` <-> `src/a.js`.
    */
   const repoEnv = async (payload) => {
     const current = await settings.get()
-    const workspaceRoot = await canonicalRoot(payload?.root)
+    const workspaceRoot = await authorizedRoot(payload?.root)
     const toplevel = await repoRootOf({ gitPath: current.git.path, root: workspaceRoot })
     const root = toplevel ?? workspaceRoot
-    const prefix = toplevel === null || toplevel === workspaceRoot
-      ? ''
-      : relative(workspaceRoot, toplevel).split(sep).join('/')
-    return { root, workspaceRoot, repoRoot: toplevel ?? null, isRepo: toplevel !== null, prefix, gitPath: current.git.path }
+    let prefix = ''
+    let subPrefix = ''
+    if (toplevel !== null && !samePath(toplevel, workspaceRoot)) {
+      if (isInsidePath(toplevel, workspaceRoot)) {
+        subPrefix = relative(toplevel, workspaceRoot).split(sep).join('/')
+      } else if (isInsidePath(workspaceRoot, toplevel)) {
+        prefix = relative(workspaceRoot, toplevel).split(sep).join('/')
+      }
+    }
+    return {
+      root,
+      workspaceRoot,
+      repoRoot: toplevel ?? null,
+      isRepo: toplevel !== null,
+      prefix,
+      subPrefix,
+      gitPath: current.git.path,
+    }
   }
 
   /** Workspace-relative path → repository-relative path. */
   const toRepoPath = (env, path) => {
-    const normalized = String(path).split('\\').join('/')
+    const fenced = resolveInside(env.workspaceRoot, path)
+    const normalized = toRelative(env.workspaceRoot, fenced)
+    if (env.subPrefix !== undefined && env.subPrefix !== '') {
+      return normalized === '' ? env.subPrefix : `${env.subPrefix}/${normalized}`
+    }
     if (env.prefix === '') return normalized
+    if (normalized === env.prefix) return ''
     const prefix = `${env.prefix}/`
     if (!normalized.startsWith(prefix)) {
       throw new ApiError('forbidden', 'path is outside the repository', 403)
@@ -312,8 +366,20 @@ export function apply(ctx) {
     return normalized.slice(prefix.length)
   }
 
-  /** Prefix a repository-relative path with the workspace prefix. */
-  const fromRepoPath = (env, path) => (env.prefix === '' ? path : `${env.prefix}/${path}`)
+  /**
+   * Repository-relative path → workspace-relative path.
+   * Returns `null` when `env.subPrefix` is active and `path` belongs to a
+   * sibling directory outside `env.workspaceRoot`.
+   */
+  const fromRepoPath = (env, path) => {
+    const normalized = String(path).split('\\').join('/')
+    if (env.subPrefix !== undefined && env.subPrefix !== '') {
+      if (normalized === env.subPrefix) return ''
+      if (normalized.startsWith(`${env.subPrefix}/`)) return normalized.slice(env.subPrefix.length + 1)
+      return null
+    }
+    return env.prefix === '' ? normalized : `${env.prefix}/${normalized}`
+  }
 
   /**
    * Forward one request to the host's own review API.
@@ -409,21 +475,21 @@ export function apply(ctx) {
 
     /** Root + first-level folders that can be selected as the IDE project. */
     'workspace.projects': async (payload) => {
-      const root = await canonicalRoot(payload?.root)
+      const root = await authorizedRoot(payload?.root)
       return listProjectCandidates(root)
     },
 
     // ── filesystem ───────────────────────────────────────────────────────
     'fs.tree': async (payload) => {
       const current = await settings.get()
-      const root = await canonicalRoot(payload.root)
+      const root = await authorizedRoot(payload.root)
       const path = typeof payload.path === 'string' && payload.path !== '' ? payload.path : root
       const listing = await listDirectory(root, path, { showHidden: current.project.showHidden })
       return { root, ...listing }
     },
 
     'fs.read': async (payload) => {
-      const root = await canonicalRoot(payload.root)
+      const root = await authorizedRoot(payload.root)
       return readFileForPreview(root, requireString(payload, 'path'))
     },
 
@@ -433,8 +499,8 @@ export function apply(ctx) {
     },
 
     'fs.stat': async (payload) => {
-      const root = await canonicalRoot(payload.root)
-      const absolute = resolveInside(root, requireString(payload, 'path'))
+      const root = await authorizedRoot(payload.root)
+      const absolute = await resolveRealInside(root, requireString(payload, 'path'), { followLeaf: true })
       try {
         const info = await stat(absolute)
         return { path: toRelative(root, absolute), size: info.size, mtimeMs: info.mtimeMs, isDirectory: info.isDirectory() }
@@ -461,7 +527,7 @@ export function apply(ctx) {
     },
 
     'fs.write': async (payload) => {
-      const root = await canonicalRoot(payload.root)
+      const root = await authorizedRoot(payload.root)
       const path = requireString(payload, 'path')
       const content = requireString(payload, 'content', { allowEmpty: true })
       const encoding = typeof payload.encoding === 'string' ? payload.encoding : 'utf-8'
@@ -470,28 +536,35 @@ export function apply(ctx) {
     },
 
     'fs.reveal': async (payload) => {
-      const root = await canonicalRoot(payload.root)
-      const absolute = resolveInside(root, requireString(payload, 'path'))
+      const root = await authorizedRoot(payload.root)
+      const absolute = await resolveRealInside(root, requireString(payload, 'path'), { followLeaf: true })
       return { revealed: revealInExplorer(absolute), path: toRelative(root, absolute) }
     },
 
     'fs.openInIde': async (payload) => {
       const ide = requireString(payload, 'ide')
       if (!['idea', 'webstorm', 'vscode'].includes(ide)) throw new ApiError('bad-request', 'Unknown IDE: choose idea, webstorm or vscode')
+      if (payload?.root !== undefined) await authorizedRoot(payload.root)
       const current = await settings.get()
       return openInIde(payload, current[ide].path)
     },
 
     'fs.openInIdea': async (payload) => {
+      if (payload?.root !== undefined) await authorizedRoot(payload.root)
       const current = await settings.get()
       // Use the selected IDE project root, never repoEnv's git toplevel.
       return openInIdea(payload, current.idea.path)
     },
 
-    'shell.openExternal': async (payload) => openExternalUrl(payload),
+    'shell.openExternal': async (payload) => {
+      const allowedRoot = typeof payload?.root === 'string' && payload.root.trim() !== ''
+        ? await authorizedRoot(payload.root)
+        : undefined
+      return openExternalUrl(payload, { allowedRoot })
+    },
 
     'fs.create': async (payload) => {
-      const root = await canonicalRoot(payload.root)
+      const root = await authorizedRoot(payload.root)
       return createEntry(root, {
         parent: requireString(payload, 'parent'),
         name: requireString(payload, 'name'),
@@ -501,7 +574,7 @@ export function apply(ctx) {
     },
 
     'fs.rename': async (payload) => {
-      const root = await canonicalRoot(payload.root)
+      const root = await authorizedRoot(payload.root)
       return renameEntry(root, {
         path: requireString(payload, 'path'),
         name: requireString(payload, 'name'),
@@ -509,12 +582,12 @@ export function apply(ctx) {
     },
 
     'fs.duplicate': async (payload, request) => {
-      const root = await canonicalRoot(payload.root)
+      const root = await authorizedRoot(payload.root)
       return duplicateEntry(root, { path: requireString(payload, 'path'), signal: request?.signal })
     },
 
     'fs.move': async (payload, request) => {
-      const root = await canonicalRoot(payload.root)
+      const root = await authorizedRoot(payload.root)
       const conflict = ['error', 'skip', 'rename', 'overwrite'].includes(payload.conflict)
         ? payload.conflict
         : 'error'
@@ -530,7 +603,7 @@ export function apply(ctx) {
     },
 
     'fs.delete': async (payload) => {
-      const root = await canonicalRoot(payload.root)
+      const root = await authorizedRoot(payload.root)
       const current = await settings.get()
       return deleteEntries(root, {
         paths: stringArray(payload, 'paths'),
@@ -544,7 +617,7 @@ export function apply(ctx) {
       // file and `repoRoot` the absolute root of the repository it belongs
       // to: both must name that repository, because the `.gitignore` entry is
       // written relative to it (PRD-v4 review R3).
-      const root = await canonicalRoot(payload.root)
+      const root = await authorizedRoot(payload.root)
       const repoRoot = typeof payload.repoRoot === 'string' ? payload.repoRoot : undefined
       return appendIgnore(root, { path: requireString(payload, 'path'), repoRoot })
     },
@@ -595,7 +668,12 @@ export function apply(ctx) {
         root: env.workspaceRoot,
         workspaceRoot: env.workspaceRoot,
         repoRoot: snapshot.root ?? null,
-        entries: (snapshot.entries ?? []).map(entry => ({ ...entry, path: fromRepoPath(env, entry.path) })),
+        entries: (snapshot.entries ?? [])
+          .map((item) => {
+            const mapped = fromRepoPath(env, item.path)
+            return mapped === null || mapped === '' ? null : { ...item, path: mapped }
+          })
+          .filter(Boolean),
         gitPath: env.gitPath,
       }
     },
@@ -643,7 +721,8 @@ export function apply(ctx) {
       const paths = stringArray(payload, 'paths').map(path => toRepoPath(env, path))
       const untracked = stringArray(payload, 'untracked')
       for (const path of untracked) {
-        await unlink(resolveInside(env.workspaceRoot, path)).catch(() => {})
+        const target = await resolveRealInside(env.workspaceRoot, path, { followLeaf: false })
+        await unlink(target).catch(() => {})
       }
       if (paths.length > 0) await gitDiscard(env, paths)
       return { ok: true }
@@ -664,8 +743,36 @@ export function apply(ctx) {
     },
 
     'run.command': async (payload) => {
-      const root = await canonicalRoot(payload.root)
-      const command = requireString(payload, 'command')
+      const root = await authorizedRoot(payload.root)
+      const current = await settings.get()
+      const commitCfg = current?.commit ?? {}
+      const taskMap = {
+        tests: commitCfg.testCommand,
+        testCommand: commitCfg.testCommand,
+        optimize: commitCfg.optimizeImportsCommand,
+        optimizeImportsCommand: commitCfg.optimizeImportsCommand,
+        cleanup: commitCfg.cleanupCommand,
+        cleanupCommand: commitCfg.cleanupCommand,
+      }
+      let command = ''
+      if (typeof payload?.task === 'string' && payload.task !== '') {
+        if (!Object.prototype.hasOwnProperty.call(taskMap, payload.task)) {
+          throw new ApiError('bad-request', `unknown commit task: ${payload.task}`, 400)
+        }
+        command = typeof taskMap[payload.task] === 'string' ? taskMap[payload.task].trim() : ''
+        if (command === '') throw new ApiError('bad-request', `commit task "${payload.task}" is empty`, 400)
+      } else {
+        const asked = requireString(payload, 'command').trim()
+        const allowed = [
+          commitCfg.testCommand,
+          commitCfg.optimizeImportsCommand,
+          commitCfg.cleanupCommand,
+        ].some(configured => typeof configured === 'string' && configured.trim() !== '' && configured.trim() === asked)
+        if (!allowed) {
+          throw new ApiError('forbidden', 'command is not configured as an allowed pre-commit task', 403)
+        }
+        command = asked
+      }
       const timeoutMs = optionalInteger(payload, 'timeoutMs', 600_000)
       return runCommand(root, command, { timeoutMs })
     },
@@ -725,7 +832,7 @@ export function apply(ctx) {
 
     'git.show': async (payload) => {
       const env = await repoEnv(payload)
-      const content = await showFile(env, requireString(payload, 'rev'), requireString(payload, 'path'))
+      const content = await showFile(env, requireString(payload, 'rev'), toRepoPath(env, requireString(payload, 'path')))
       return { content }
     },
 
@@ -739,13 +846,29 @@ export function apply(ctx) {
 
     'terminal.activity': async (payload) => {
       const id = requireString(payload, 'id')
-      const handle = terminals.get(id)
+      const handle = terminals.get(id) ?? persistentTerminals.get(id)?.handle
       if (handle === undefined) return { state: 'unknown' }
       try {
         return await handle.inspectActivity()
       } catch {
         return { state: 'unknown' }
       }
+    },
+
+    'terminal.close': async (payload) => {
+      const id = requireString(payload, 'id')
+      const persistent = persistentTerminals.get(id)
+      if (persistent !== undefined) {
+        persistent.dispose()
+        return { closed: true }
+      }
+      const handle = terminals.get(id)
+      if (handle !== undefined) {
+        terminals.delete(id)
+        await handle.terminate().catch(() => {})
+        return { closed: true }
+      }
+      return { closed: false }
     },
 
     // ── the review of a chat turn ─────────────────────────────────────────
@@ -982,8 +1105,8 @@ export function apply(ctx) {
       }
       try {
         const url = new URL(req.url ?? '/', 'http://dsh.internal')
-        const root = await canonicalRoot(url.searchParams.get('root'))
-        const absolute = resolveInside(root, rawPathOf(url))
+        const root = await authorizedRoot(url.searchParams.get('root'))
+        const absolute = await resolveRealInside(root, rawPathOf(url), { followLeaf: true })
         let info
         try {
           info = await stat(absolute)
@@ -1020,29 +1143,50 @@ export function apply(ctx) {
   // take the whole IDE with it.
   guardEmitter(ctx, wss, 'WebSocket server')
 
+  /** Max scrollback replay kept per persistent workspace terminal (256 KiB). */
+  const MAX_TERMINAL_REPLAY_BYTES = 256 * 1024
+  /** Detached persistent terminal TTL when no socket reconnects (30 minutes). */
+  const PERSISTENT_TERMINAL_IDLE_MS = 30 * 60 * 1000
+
   /**
-   * Serve one terminal socket: allocate a real PTY, stream output, accept
-   * input/resize/signal frames, and terminate the process when the socket
-   * closes (a closed tab must not leave a shell running).
+   * Serve one terminal socket: allocate (or resume when `clientId` is given) a
+   * real PTY, stream output, accept input/resize/signal/terminate frames, and
+   * clean up cleanly without leaking processes on early disconnect.
    */
   const attachTerminal = async (ws, req) => {
     const url = new URL(req.url ?? '/', 'http://dsh.internal')
-    // A socket that fails is a closed tab, not a reason to end the IDE: the
-    // 'error' event of a socket without a listener is an uncaught exception.
     guardEmitter(ctx, ws, 'terminal socket')
+    let socketClosed = false
+    ws.once('close', () => { socketClosed = true })
+
     let handle
+    const clientId = (url.searchParams.get('clientId') ?? '').trim()
     let sessionId = randomUUID()
     try {
       const current = await settings.get()
-      const root = await canonicalRoot(url.searchParams.get('root'))
+      const root = await authorizedRoot(url.searchParams.get('root'))
       const requestedCwd = url.searchParams.get('cwd')
-      const cwd = requestedCwd !== null && requestedCwd !== '' ? resolveInside(root, requestedCwd) : root
+      const cwd = requestedCwd !== null && requestedCwd !== ''
+        ? await resolveRealInside(root, requestedCwd, { followLeaf: true })
+        : root
+      const cols = clamp(url.searchParams.get('cols'), 20, 400, 80)
+      const rows = clamp(url.searchParams.get('rows'), 5, 200, 24)
+
+      // ── Resume an existing persistent workspace terminal across DSH Session switches ──
+      if (clientId !== '') {
+        const existing = persistentTerminals.get(clientId)
+        if (existing !== undefined && !existing.exited && samePath(existing.root, root)) {
+          if (socketClosed || ws.readyState !== WebSocket.OPEN) return
+          existing.attachSocket(ws, cols, rows)
+          return
+        }
+        if (existing !== undefined) existing.dispose()
+      }
+
       const shells = shellCandidates()
       const requestedShell = url.searchParams.get('shell') ?? current.terminal.shell
       const shell = shells.find(item => item.id === requestedShell) ?? shells[0]
       if (shell === undefined) throw new ApiError('terminal-unavailable', 'no supported shell was found')
-      const cols = clamp(url.searchParams.get('cols'), 20, 400, 80)
-      const rows = clamp(url.searchParams.get('rows'), 5, 200, 24)
       handle = await ctx.subprocess.spawnTerminal({
         argv: shellArgv(shell.id, shell.path),
         cwd,
@@ -1052,18 +1196,173 @@ export function apply(ctx) {
         terminalType: 'xterm-256color',
         graceMs: 2000,
       })
+      if (socketClosed || ws.readyState !== WebSocket.OPEN) {
+        void handle.terminate().catch(() => {})
+        return
+      }
       terminals.set(sessionId, handle)
+      const info = { id: sessionId, shell: { id: shell.id, label: shell.label, path: shell.path }, cwd, root }
+      const limit = terminalOutputLimit(current)
+
+      if (clientId !== '') {
+        const record = {
+          id: sessionId,
+          clientId,
+          root,
+          info,
+          handle,
+          limit,
+          ws: null,
+          sentBytes: 0,
+          truncated: false,
+          exited: false,
+          replayChunks: [],
+          replayBytes: 0,
+          idleTimer: null,
+          writeChain: Promise.resolve(),
+          send(frame) {
+            if (this.ws !== null && this.ws.readyState === WebSocket.OPEN) {
+              this.ws.send(JSON.stringify(frame))
+            }
+          },
+          pushReplay(text, byteSize) {
+            this.replayChunks.push({ text, byteSize })
+            this.replayBytes += byteSize
+            while (this.replayBytes > MAX_TERMINAL_REPLAY_BYTES && this.replayChunks.length > 1) {
+              const removed = this.replayChunks.shift()
+              this.replayBytes -= removed.byteSize
+            }
+          },
+          dispose() {
+            if (this.idleTimer !== null) {
+              clearTimeout(this.idleTimer)
+              this.idleTimer = null
+            }
+            persistentTerminals.delete(this.clientId)
+            terminals.delete(this.id)
+            const active = this.ws
+            this.ws = null
+            if (active !== null && active.readyState === WebSocket.OPEN) active.close()
+            if (!this.exited) {
+              this.exited = true
+              void this.handle.terminate().catch(() => {})
+            }
+          },
+          attachSocket(socket, nextCols, nextRows) {
+            if (this.idleTimer !== null) {
+              clearTimeout(this.idleTimer)
+              this.idleTimer = null
+            }
+            const previous = this.ws
+            this.ws = socket
+            if (previous !== null && previous !== socket && previous.readyState === WebSocket.OPEN) {
+              previous.close()
+            }
+            const resumed = this.replayChunks.length > 0 || this.sentBytes > 0
+            this.send({ type: 'ready', info: this.info, resumed })
+            for (const item of this.replayChunks) {
+              this.send({ type: 'data', data: item.text })
+            }
+            if (this.truncated) {
+              this.send({ type: 'truncated', bytes: this.sentBytes, limit: this.limit })
+            }
+            void this.handle.resize(nextCols, nextRows).catch(() => {})
+            socket.on('message', (raw) => {
+              let frame
+              try {
+                frame = JSON.parse(typeof raw === 'string' ? raw : raw.toString('utf8'))
+              } catch {
+                return
+              }
+              if (frame === null || typeof frame !== 'object') return
+              if (frame.type === 'input') {
+                const data = frame.data
+                if (typeof data === 'string' && data !== '') {
+                  this.writeChain = this.writeChain.then(() => this.handle.write(data)).catch(() => {})
+                }
+              } else if (frame.type === 'resize') {
+                const resizeCols = clamp(frame.cols, 20, 400, nextCols)
+                const resizeRows = clamp(frame.rows, 5, 200, nextRows)
+                void this.handle.resize(resizeCols, resizeRows).catch(() => {})
+              } else if (frame.type === 'signal') {
+                const allowed = new Set(['SIGINT', 'SIGTERM', 'SIGKILL', 'SIGTSTP', 'SIGHUP'])
+                if (allowed.has(frame.signal)) void this.handle.signalForeground(frame.signal).catch(() => {})
+              } else if (frame.type === 'terminate') {
+                this.dispose()
+              }
+            })
+            socket.on('close', () => {
+              if (this.ws !== socket) return
+              this.ws = null
+              if (!this.exited && persistentTerminals.get(this.clientId) === this) {
+                this.idleTimer = setTimeout(() => this.dispose(), PERSISTENT_TERMINAL_IDLE_MS)
+                this.idleTimer.unref?.()
+              }
+            })
+          },
+        }
+        persistentTerminals.set(clientId, record)
+        const sendTruncated = () => {
+          if (record.truncated) return
+          record.truncated = true
+          record.send({ type: 'truncated', bytes: record.sentBytes, limit: record.limit })
+        }
+        handle.output.setEncoding('utf8')
+        handle.output.on('data', (chunk) => {
+          if (record.truncated) return
+          const text = typeof chunk === 'string' ? chunk : Buffer.from(chunk).toString('utf8')
+          if (text === '') return
+          const size = Buffer.byteLength(text, 'utf8')
+          const room = record.limit - record.sentBytes
+          if (room <= 0) {
+            sendTruncated()
+            return
+          }
+          if (size <= room) {
+            record.sentBytes += size
+            record.pushReplay(text, size)
+            record.send({ type: 'data', data: text })
+            return
+          }
+          const part = sliceUtf8(Buffer.from(text, 'utf8'), room)
+          if (part.length > 0) {
+            const partText = part.toString('utf8')
+            record.sentBytes += part.length
+            record.pushReplay(partText, part.length)
+            record.send({ type: 'data', data: partText })
+          }
+          sendTruncated()
+        })
+        handle.output.on('error', (error) => {
+          record.send({ type: 'error', message: error instanceof Error ? error.message : String(error) })
+        })
+        handle.done.then((outcome) => {
+          record.exited = true
+          record.send({ type: 'exit', exitCode: outcome.exitCode, signal: outcome.signal })
+          const active = record.ws
+          record.ws = null
+          if (record.idleTimer !== null) clearTimeout(record.idleTimer)
+          persistentTerminals.delete(clientId)
+          terminals.delete(sessionId)
+          active?.close()
+        }).catch((error) => {
+          record.exited = true
+          record.send({ type: 'error', message: error instanceof Error ? error.message : String(error) })
+          const active = record.ws
+          record.ws = null
+          if (record.idleTimer !== null) clearTimeout(record.idleTimer)
+          persistentTerminals.delete(clientId)
+          terminals.delete(sessionId)
+          active?.close()
+        })
+        record.attachSocket(ws, cols, rows)
+        return
+      }
+
       const send = (frame) => {
         if (ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify(frame))
       }
-      send({ type: 'ready', info: { id: sessionId, shell: { id: shell.id, label: shell.label, path: shell.path }, cwd, root } })
-      // The output of a session is capped (PRD-v8 TERM-01): `cat` of a big
-      // file used to stream an unbounded number of bytes into the renderer
-      // of the IDE. The cap counts the BYTES that were sent - the UTF-8
-      // length of the text, not the length of the string - and the session
-      // survives it: only the output stops, the shell keeps running and its
-      // exit is still reported.
-      const limit = terminalOutputLimit(current)
+      send({ type: 'ready', info })
       let sentBytes = 0
       let truncated = false
       const sendTruncated = () => {
@@ -1087,8 +1386,6 @@ export function apply(ctx) {
           send({ type: 'data', data: text })
           return
         }
-        // The chunk does not fit any more: the part that fits is sent, the
-        // rest is dropped, and the user is told that the output stopped.
         const part = sliceUtf8(Buffer.from(text, 'utf8'), room)
         if (part.length > 0) {
           sentBytes += part.length
@@ -1183,10 +1480,14 @@ export function apply(ctx) {
   ctx.effect(() => () => {
     for (const client of wss.clients) client.close()
     wss.close()
+    for (const [, record] of [...persistentTerminals]) {
+      record.dispose()
+    }
     for (const [id, handle] of terminals) {
       terminals.delete(id)
       void handle.terminate().catch(() => {})
     }
+    projectListeners.clear()
     // The watch on the work trees belongs to the plugin: it closes with it,
     // and no handle of the host process outlives the plugin.
     statusCache.clear()

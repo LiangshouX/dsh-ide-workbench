@@ -52677,11 +52677,27 @@ function comboOf(event) {
 }
 function normalizeShortcut(value) {
   if (typeof value !== "string") return "";
-  return value.split("+").map((part) => part.trim().toLowerCase()).filter((part) => part !== "").map((part) => part === "del" ? "delete" : part === "esc" ? "escape" : part === "return" ? "enter" : part).join("+");
+  const trimmed = value.trim();
+  if (trimmed === "") return "";
+  const prepared = trimmed === "+" ? "plus" : trimmed.replace(/\+\+$/, "+plus");
+  return prepared.split("+").map((part) => part.trim().toLowerCase()).filter((part) => part !== "").map((part) => part === "del" ? "delete" : part === "esc" ? "escape" : part === "return" ? "enter" : part).join("+");
+}
+function isModifiedOrFunctionShortcut(shortcut) {
+  const normalized = normalizeShortcut(shortcut);
+  if (normalized === "") return false;
+  const parts = normalized.split("+");
+  if (parts.includes("ctrl") || parts.includes("alt") || parts.includes("meta")) return true;
+  const key = parts[parts.length - 1] ?? "";
+  return /^f([1-9]|1[0-2])$/.test(key);
 }
 function matchesShortcut(shortcut, event) {
   const normalized = normalizeShortcut(shortcut);
   return normalized !== "" && normalized === comboOf(event);
+}
+function isEditableTarget(target) {
+  if (!(target instanceof HTMLElement)) return false;
+  const tag = target.tagName;
+  return tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || target.isContentEditable;
 }
 function isTerminalTarget(target) {
   if (!(target instanceof HTMLElement)) return false;
@@ -57046,13 +57062,15 @@ var EditorSeam = class {
     } catch {
       document2 = null;
     }
-    const before = JSON.stringify(this.lastDocument ?? null);
-    const after = JSON.stringify(document2 ?? null);
-    if (before === after) return;
-    this.lastDocument = document2;
+    const prev = this.lastDocument ?? null;
+    const next = document2 ?? null;
+    if (prev === next || prev !== null && next !== null && prev.uri === next.uri && prev.absolutePath === next.absolutePath && prev.languageId === next.languageId && prev.dirty === next.dirty && prev.content === next.content) {
+      return;
+    }
+    this.lastDocument = next;
     for (const listener of [...this.documentListeners]) {
       try {
-        listener(document2);
+        listener(next);
       } catch {
       }
     }
@@ -57447,6 +57465,9 @@ var WorkbenchStore = class {
     }, 700);
     this.toastTimer = null;
     this.treeTokens = /* @__PURE__ */ new Map();
+    this.tabLoadTokens = /* @__PURE__ */ new Map();
+    this.editorSessions = /* @__PURE__ */ new Map();
+    this.pdfPages = /* @__PURE__ */ new Map();
     this.gitRequestToken = 0;
     this.gitDetailToken = 0;
     this.blameToken = 0;
@@ -57686,9 +57707,9 @@ var WorkbenchStore = class {
         void this.refreshStatus({ initial: true });
         void this.refreshShells();
         if (settings?.lastRoot === void 0 || settings.lastRoot === "") {
-          this.state.settings = { ...this.state.settings ?? settings, lastRoot: preferred };
+          this.state = { ...this.state, settings: { ...this.state.settings ?? settings, lastRoot: preferred } };
           void call2("settings.update", { patch: { lastRoot: preferred } }).then((result) => {
-            this.state.settings = result.value;
+            if (result?.value != null) this.state = { ...this.state, settings: result.value };
           }).catch(() => {
           });
         }
@@ -57867,7 +57888,7 @@ var WorkbenchStore = class {
   async openInDefaultBrowser(path2) {
     if (typeof path2 !== "string" || path2 === "") return false;
     try {
-      await call2("shell.openExternal", { url: fileUrlForPath(path2) });
+      await call2("shell.openExternal", { url: fileUrlForPath(path2), root: this.state.root });
       return true;
     } catch (error) {
       this.toast("error", this.t("browser.openFailed"), errorMessage(error));
@@ -57995,10 +58016,10 @@ var WorkbenchStore = class {
     const workspaceRoot = this.state.workspaceRoot;
     if (workspaceRoot === "" || projectRoot === "") return;
     const projectRoots = { ...this.state.settings?.projectRoots ?? {}, [workspaceRoot]: projectRoot };
-    this.state.settings = { ...this.state.settings ?? {}, projectRoots };
+    this.state = { ...this.state, settings: { ...this.state.settings ?? {}, projectRoots } };
     void call2("settings.update", { patch: { projectRoots: { [workspaceRoot]: projectRoot } } }).then((result) => {
       if (result !== null && typeof result === "object" && result.value !== null && typeof result.value === "object") {
-        this.state.settings = result.value;
+        this.state = { ...this.state, settings: result.value };
       }
     }).catch(() => {
     });
@@ -58021,6 +58042,12 @@ var WorkbenchStore = class {
     await this.#switchWorkspace(workspaceRoot);
   }
   async #switchWorkspace(workspaceRoot) {
+    this.searchAbort?.abort();
+    this.searchAbort = null;
+    this.searchToken += 1;
+    this.editorSessions.clear();
+    this.pdfPages.clear();
+    this.tabLoadTokens.clear();
     await this.loadProjects(workspaceRoot);
     const projectRoot = this.#projectRootFor(workspaceRoot);
     this.set({
@@ -58125,6 +58152,12 @@ var WorkbenchStore = class {
     return text;
   }
   async #switchProject(projectRoot) {
+    this.searchAbort?.abort();
+    this.searchAbort = null;
+    this.searchToken += 1;
+    this.editorSessions.clear();
+    this.pdfPages.clear();
+    this.tabLoadTokens.clear();
     this.set({
       root: projectRoot,
       gitRepoRoot: this.#defaultGitRepoRoot(projectRoot),
@@ -58246,7 +58279,7 @@ var WorkbenchStore = class {
       const result = await call2("settings.update", { patch });
       const answer = result !== null && typeof result === "object" && result.value !== null && typeof result.value === "object" ? result.value : null;
       const next = answer === null ? { ...state.settings ?? {} } : { ...state.settings ?? {}, ...answer };
-      this.state.settings = next;
+      this.state = { ...this.state, settings: next };
     } catch {
     }
   }
@@ -58296,11 +58329,40 @@ var WorkbenchStore = class {
       clearInterval(this.pollTimer);
       this.pollTimer = null;
     }
+    if (this.restoredTimer !== null) {
+      clearTimeout(this.restoredTimer);
+      this.restoredTimer = null;
+    }
+    if (this.toastTimer !== null) {
+      clearTimeout(this.toastTimer);
+      this.toastTimer = null;
+    }
+    this.searchAbort?.abort();
+    this.searchAbort = null;
+    this.pasteController?.abort();
+    this.pasteController = null;
     if (this.visibilityBound && typeof document !== "undefined" && typeof document.removeEventListener === "function") {
       document.removeEventListener("visibilitychange", this.#onVisibilityChange);
     }
     this.visibilityBound = false;
+    for (const unsubscribe of this.unsubscribers.splice(0)) {
+      try {
+        unsubscribe();
+      } catch {
+      }
+    }
+    this.editorSeam?.dispose?.();
+    this.editorSessions.clear();
+    this.pdfPages.clear();
+    this.tabLoadTokens.clear();
+    if (this.state.root !== "") {
+      for (const session of this.state.terminal?.sessions ?? []) {
+        void call2("terminal.close", { id: `${this.state.root}::${session.key}` }).catch(() => {
+        });
+      }
+    }
     this.deactivate();
+    this.listeners.clear();
   }
   async pollStatus(options = {}) {
     if (!this.state.active || this.state.root === "" || this.polling) return;
@@ -58319,24 +58381,42 @@ var WorkbenchStore = class {
    */
   async #checkActiveFileOnDisk() {
     const active = this.state.tabs.find((tab3) => tab3.id === this.state.activeId);
-    if (active === void 0 || active.kind !== "file" || active.loading === true) return;
-    if (!Number.isFinite(active.payload?.mtimeMs)) return;
+    if (active === void 0) return;
+    await this.#checkTabOnDisk(active.id);
+  }
+  /**
+   * Probe one open file tab's mtime on disk.
+   *
+   * Only tabs with actual unsaved user edits (`dirty === true`) raise a
+   * conflict prompt; clean tabs (even when opened in editable mode) reload
+   * seamlessly so external AI or git edits never trigger false conflicts.
+   * @param {string} tabId
+   */
+  async #checkTabOnDisk(tabId) {
+    const target = this.state.tabs.find((tab3) => tab3.id === tabId);
+    if (target === void 0 || target.kind !== "file" || target.loading === true) return;
+    if (!Number.isFinite(target.payload?.mtimeMs)) return;
+    const requestedRoot = this.state.root;
     try {
-      const info2 = await call2("fs.stat", { root: this.state.root, path: active.path });
-      if (!Number.isFinite(info2.mtimeMs) || Math.abs(info2.mtimeMs - active.payload.mtimeMs) <= 0.5) return;
-      if (active.dirty === true || active.editing === true) {
-        const result = await call2("fs.read", { root: this.state.root, path: active.path });
-        const latest = this.state.tabs.find((tab3) => tab3.id === active.id);
+      const info2 = await call2("fs.stat", { root: requestedRoot, path: target.path });
+      if (this.state.root !== requestedRoot) return;
+      if (!Number.isFinite(info2.mtimeMs) || Math.abs(info2.mtimeMs - target.payload.mtimeMs) <= 0.5) return;
+      const current = this.state.tabs.find((tab3) => tab3.id === tabId);
+      if (current === void 0) return;
+      if (current.dirty === true) {
+        const result = await call2("fs.read", { root: requestedRoot, path: current.path });
+        if (this.state.root !== requestedRoot) return;
+        const latest = this.state.tabs.find((tab3) => tab3.id === current.id);
         if (latest === void 0) return;
         if (result.kind === "text" && normalizeNewlines(result.content) === normalizeNewlines(latest.payload?.content)) {
-          this.#updateTab(active.id, {
+          this.#updateTab(current.id, {
             payload: { ...latest.payload ?? {}, ...result, content: normalizeNewlines(result.content) }
           });
           return;
         }
-        this.#updateTab(active.id, { conflict: { at: Date.now(), message: this.t("editor.conflictBody") } });
+        this.#updateTab(current.id, { conflict: { at: Date.now(), message: this.t("editor.conflictBody") } });
       } else {
-        await this.ensureTabContent(active.id, { force: true });
+        await this.ensureTabContent(current.id, { force: true });
       }
     } catch {
     }
@@ -58353,7 +58433,7 @@ var WorkbenchStore = class {
   }
   async refreshStatus(options = {}) {
     if (this.state.root === "") return;
-    if (this.polling && options.silent !== false && options.force !== true) return;
+    if (this.polling && options.silent === true && options.force !== true && options.initial !== true) return;
     this.polling = true;
     const root = this.gitRoot;
     const background = options.silent === true && options.force !== true && options.fresh !== true;
@@ -58390,8 +58470,11 @@ var WorkbenchStore = class {
         });
       }
       if (changed || options.initial === true) {
+        if (changed && this.state.fileIndexRoot !== "") {
+          this.set({ fileIndexRoot: "" });
+        }
         this.#invalidateChangedDirs(status);
-        this.#refreshActiveFile(status);
+        this.#refreshOpenFiles(status);
         if (this.state.layout.bottom === "git") void this.loadLog(true, { silent: true });
       }
       if (options.initial === true) {
@@ -58431,26 +58514,31 @@ var WorkbenchStore = class {
       void this.loadDir(this.state.root, { force: true });
     }
   }
-  /** Refresh one open file when its content changed on disk. */
-  #refreshActiveFile(status) {
-    const active = this.state.tabs.find((tab3) => tab3.id === this.state.activeId);
-    if (active === void 0 || active.kind !== "file") return;
-    const key = this.#statusKeyOf(active.path);
-    if (key === null) return;
-    const entry = status.entries.find((item) => item.path === key);
-    if (entry === void 0) return;
-    if (active.editing === true || active.dirty === true) {
-      void call2("fs.read", { root: this.state.root, path: active.path }).then((result) => {
-        const latest = this.state.tabs.find((tab3) => tab3.id === active.id);
-        if (latest === void 0 || result.kind !== "text") return;
-        if (normalizeNewlines(result.content) !== normalizeNewlines(latest.payload?.content)) {
-          this.#updateTab(active.id, { conflict: { at: Date.now(), message: this.t("editor.conflictBody") } });
-        }
-      }).catch(() => {
-      });
-      return;
+  /** Refresh open file tabs (both active and background) when changed on disk. */
+  #refreshOpenFiles(status) {
+    const entries = Array.isArray(status?.entries) ? status.entries : [];
+    if (entries.length === 0) return;
+    for (const tab3 of this.state.tabs) {
+      if (tab3.kind !== "file" || tab3.content === null) continue;
+      const key = this.#statusKeyOf(tab3.path);
+      if (key === null) continue;
+      const entry = entries.find((item) => item.path === key);
+      if (entry === void 0) continue;
+      if (tab3.dirty === true) {
+        const requestedRoot = this.state.root;
+        void call2("fs.read", { root: requestedRoot, path: tab3.path }).then((result) => {
+          if (this.state.root !== requestedRoot) return;
+          const latest = this.state.tabs.find((item) => item.id === tab3.id);
+          if (latest === void 0 || result.kind !== "text") return;
+          if (normalizeNewlines(result.content) !== normalizeNewlines(latest.payload?.content)) {
+            this.#updateTab(tab3.id, { conflict: { at: Date.now(), message: this.t("editor.conflictBody") } });
+          }
+        }).catch(() => {
+        });
+      } else {
+        void this.ensureTabContent(tab3.id, { force: true });
+      }
     }
-    void this.ensureTabContent(active.id, { force: true });
   }
   // ── file tree ─────────────────────────────────────────────────────────
   async loadDir(path2, options = {}) {
@@ -58638,13 +58726,16 @@ var WorkbenchStore = class {
       return this.state.fileIndex;
     }
     if (this.state.fileIndexLoading && !force) return this.state.fileIndex;
+    const requestedRoot = this.state.root;
     this.set({ fileIndexLoading: true, fileIndexError: null });
     try {
-      const result = await call2("fs.files", { root: this.state.root });
+      const result = await call2("fs.files", { root: requestedRoot });
+      if (this.state.root !== requestedRoot) return this.state.fileIndex;
       const files = Array.isArray(result.files) ? result.files : [];
-      this.set({ fileIndex: files, fileIndexRoot: this.state.root, fileIndexLoading: false });
+      this.set({ fileIndex: files, fileIndexRoot: requestedRoot, fileIndexLoading: false });
       return files;
     } catch (error) {
+      if (this.state.root !== requestedRoot) return this.state.fileIndex;
       this.set({
         fileIndexLoading: false,
         fileIndexError: error instanceof Error ? error.message : String(error)
@@ -58989,6 +59080,7 @@ var WorkbenchStore = class {
         content: typeof options.content === "string" ? options.content : ""
       });
       await this.loadDir(target, { force: true });
+      this.set({ fileIndexRoot: "" });
       await this.refreshStatus();
       const absolute = this.#absoluteOf(result.path);
       this.setSelection([absolute], absolute);
@@ -59011,6 +59103,7 @@ var WorkbenchStore = class {
     try {
       const result = await call2("fs.rename", { root: this.state.root, path: path2, name: next });
       this.#applyPathMapping([[path2, this.#absoluteOf(result.target)]]);
+      this.set({ fileIndexRoot: "" });
       await this.loadDir(parentPath(path2), { force: true });
       await this.refreshStatus();
       this.persist();
@@ -59032,6 +59125,7 @@ var WorkbenchStore = class {
     }
     if (last2 !== void 0) {
       const absolute = this.#absoluteOf(last2.target);
+      this.set({ fileIndexRoot: "" });
       this.setSelectedPath(absolute);
     }
     await this.refreshStatus();
@@ -59139,6 +59233,7 @@ ${target}`,
       if (done.length > 0) {
         const removed = done.map((item) => this.#absoluteOf(item.path));
         this.#closeTabsUnder(removed);
+        this.set({ fileIndexRoot: "" });
         const dirs = new Set(list.map(parentPath));
         for (const dir of dirs) {
           try {
@@ -59226,8 +59321,13 @@ ${target}`,
       anchorPath: selectedPath
     });
   }
-  /** Close file tabs whose path is gone. */
+  /**Close file tabs whose path is gone. */
   #closeTabsUnder(roots) {
+    for (const tab3 of this.state.tabs) {
+      if (tab3.kind === "file" && roots.some((root) => tab3.path === root || tab3.path.startsWith(`${root}\\`) || tab3.path.startsWith(`${root}/`))) {
+        this.dropEditorSession(tab3.id);
+      }
+    }
     const tabs = this.state.tabs.filter((tab3) => tab3.kind !== "file" || !roots.some((root) => tab3.path === root || tab3.path.startsWith(`${root}\\`) || tab3.path.startsWith(`${root}/`)));
     const activeId = tabs.some((tab3) => tab3.id === this.state.activeId) ? this.state.activeId : tabs[tabs.length - 1]?.id ?? null;
     this.set({ tabs, activeId });
@@ -59255,7 +59355,49 @@ ${target}`,
   openInIdea(path2) {
     return this.openInIde("idea", path2);
   }
-  // ── editor tabs ───────────────────────────────────────────────────────
+  /**
+   * Read a cached CodeMirror session snapshot for `key` if it matches the
+   * current `resetToken`, `readOnly` mode, and `path`.
+   */
+  getEditorSession(key, meta2 = {}) {
+    const found = this.editorSessions.get(key);
+    if (found === void 0) return null;
+    if (meta2.resetToken !== void 0 && found.resetToken !== meta2.resetToken) return null;
+    if (meta2.readOnly !== void 0 && found.readOnly !== meta2.readOnly) return null;
+    if (meta2.path !== void 0 && found.path !== meta2.path) return null;
+    this.editorSessions.delete(key);
+    this.editorSessions.set(key, found);
+    return found;
+  }
+  /** Save a CodeMirror session snapshot into the bounded LRU pool (max 20 tabs). */
+  saveEditorSession(key, snapshot) {
+    if (typeof key !== "string" || key === "" || snapshot == null) return;
+    this.editorSessions.delete(key);
+    this.editorSessions.set(key, snapshot);
+    while (this.editorSessions.size > 20) {
+      const oldest = this.editorSessions.keys().next().value;
+      if (oldest === void 0) break;
+      this.editorSessions.delete(oldest);
+    }
+  }
+  /** Drop cached editor/PDF session snapshots for one closed tab id. */
+  dropEditorSession(tabId) {
+    if (typeof tabId !== "string" || tabId === "") return;
+    this.editorSessions.delete(`${tabId}:edit`);
+    this.editorSessions.delete(`${tabId}:readonly`);
+    this.pdfPages.delete(tabId);
+    this.tabLoadTokens.delete(tabId);
+  }
+  getPdfPage(tabId) {
+    return this.pdfPages.get(tabId) ?? 1;
+  }
+  savePdfPage(tabId, page) {
+    if (typeof tabId !== "string" || tabId === "" || !Number.isFinite(page) || page < 1) return;
+    this.pdfPages.set(tabId, Math.trunc(page));
+  }
+  #shouldAutoSelectOpened() {
+    return this.state.settings?.project?.alwaysSelectOpened !== false;
+  }
   get activeTab() {
     return this.state.tabs.find((tab3) => tab3.id === this.state.activeId) ?? null;
   }
@@ -59356,7 +59498,7 @@ ${target}`,
           revealColumn: Number.isInteger(options.column) ? options.column : null
         });
       }
-      this.setSelectedPath(path2);
+      if (this.#shouldAutoSelectOpened()) this.setSelectedPath(path2);
       if (options.preview !== true) void this.pinTab(existing.id, { silent: true });
       void this.ensureTabContent(existing.id);
       this.persist();
@@ -59398,6 +59540,7 @@ ${target}`,
         if (current.dirty === true) {
           tabs = [...tabs.map((item, index) => index === previewIndex ? { ...item, preview: false, pinned: true } : item), tab3];
         } else {
+          this.dropEditorSession(current.id);
           tabs = tabs.map((item, index) => index === previewIndex ? tab3 : item);
         }
       } else {
@@ -59408,7 +59551,7 @@ ${target}`,
     }
     this.set({ tabs, activeId: tab3.id });
     this.#syncBlameToTab(tab3.id);
-    this.setSelectedPath(path2);
+    if (this.#shouldAutoSelectOpened()) this.setSelectedPath(path2);
     void this.ensureTabContent(tab3.id);
     this.persist();
   }
@@ -59416,22 +59559,29 @@ ${target}`,
   async ensureTabContent(id2, options = {}) {
     const tab3 = this.state.tabs.find((item) => item.id === id2);
     if (tab3 === void 0) return;
-    if (tab3.loading === true) return;
+    if (tab3.loading === true && options.force !== true) return;
     if (options.force !== true) {
       if (tab3.kind === "file" && tab3.content !== null) return;
       if (tab3.kind === "diff" && tab3.payload !== void 0) return;
       if (tab3.kind === "commit" && tab3.detail !== void 0) return;
     }
+    const loadToken = (this.tabLoadTokens.get(id2) ?? 0) + 1;
+    this.tabLoadTokens.set(id2, loadToken);
+    const requestedRoot = this.state.root;
+    const requestedGitRoot = this.gitRoot;
     this.#updateTab(id2, { loading: true, error: null });
     try {
       if (tab3.kind === "file") {
-        const result = await call2("fs.read", { root: this.state.root, path: tab3.path });
+        const result = await call2("fs.read", { root: requestedRoot, path: tab3.path });
+        if (this.state.root !== requestedRoot || this.tabLoadTokens.get(id2) !== loadToken) return;
         const latest = this.state.tabs.find((item) => item.id === id2);
+        if (latest === void 0) return;
         const text = result.kind === "text" ? normalizeNewlines(result.content) : null;
         const eol2 = typeof result.content === "string" && result.content.includes("\r\n") ? "\r\n" : "\n";
         const keepDraft = latest?.dirty === true && options.force === true && options.discardDraft !== true;
-        const editable2 = result.kind === "text" && result.truncated !== true ? latest?.editingUserSet === true ? latest.editing === true : this.defaultEditing(result.size, tab3.path) : false;
+        const editable2 = result.kind === "text" && result.truncated !== true && result.readOnly !== true ? latest?.editingUserSet === true ? latest.editing === true : this.defaultEditing(result.size, tab3.path) : false;
         const rebuilt = options.force === true && !keepDraft && options.discardDraft !== true;
+        if (rebuilt) this.dropEditorSession(id2);
         this.#updateTab(id2, {
           loading: false,
           conflict: null,
@@ -59448,21 +59598,24 @@ ${target}`,
           // even though the tab was created optimistically editable. A
           // binary payload (image, PDF, office document) has no editor at
           // all, so it must never keep the optimistic edit flag.
-          ...result.kind !== "text" || result.truncated === true || !editable2 ? { editing: false } : {}
+          ...result.kind !== "text" || result.truncated === true || result.readOnly === true || !editable2 ? { editing: false } : {}
         });
       } else if (tab3.kind === "diff") {
-        const result = tab3.compare !== void 0 ? await call2("git.diff-refs", { root: this.gitRoot, a: tab3.compare.a, b: tab3.compare.b }) : tab3.commitHash !== void 0 ? await call2("git.commit-file-diff", { root: this.gitRoot, hash: tab3.commitHash, path: tab3.rel }) : tab3.against === "head" || tab3.against === "latest" ? await call2("git.diff-rev", { root: this.gitRoot, path: tab3.rel, rev: tab3.against }) : await call2("git.diff", {
-          root: this.gitRoot,
+        const result = tab3.compare !== void 0 ? await call2("git.diff-refs", { root: requestedGitRoot, a: tab3.compare.a, b: tab3.compare.b }) : tab3.commitHash !== void 0 ? await call2("git.commit-file-diff", { root: requestedGitRoot, hash: tab3.commitHash, path: tab3.rel }) : tab3.against === "head" || tab3.against === "latest" ? await call2("git.diff-rev", { root: requestedGitRoot, path: tab3.rel, rev: tab3.against }) : await call2("git.diff", {
+          root: requestedGitRoot,
           path: tab3.rel,
           staged: tab3.staged === true,
           untracked: tab3.untracked === true
         });
+        if (this.gitRoot !== requestedGitRoot || this.tabLoadTokens.get(id2) !== loadToken) return;
         this.#updateTab(id2, { loading: false, payload: result });
       } else if (tab3.kind === "commit") {
-        const detail = await call2("git.detail", { root: this.gitRoot, hash: tab3.hash });
+        const detail = await call2("git.detail", { root: requestedGitRoot, hash: tab3.hash });
+        if (this.gitRoot !== requestedGitRoot || this.tabLoadTokens.get(id2) !== loadToken) return;
         this.#updateTab(id2, { loading: false, detail });
       }
     } catch (error) {
+      if (this.tabLoadTokens.get(id2) !== loadToken) return;
       if (tab3.kind === "file" && error?.code === "not-found") {
         this.closeTab(id2, { force: true });
         return;
@@ -59482,9 +59635,13 @@ ${target}`,
     if (!this.state.tabs.some((tab4) => tab4.id === id2)) return;
     this.set({ activeId: id2 });
     const tab3 = this.state.tabs.find((item) => item.id === id2);
-    if (tab3?.kind === "file") this.setSelectedPath(tab3.path);
+    if (tab3?.kind === "file" && this.#shouldAutoSelectOpened()) this.setSelectedPath(tab3.path);
     this.#syncBlameToTab(id2);
-    void this.ensureTabContent(id2);
+    if (tab3?.kind === "file" && tab3.content !== null && tab3.dirty !== true && Number.isFinite(tab3.payload?.mtimeMs)) {
+      void this.#checkTabOnDisk(id2);
+    } else {
+      void this.ensureTabContent(id2);
+    }
     this.persist();
   }
   async pinTab(id2, options = {}) {
@@ -59526,6 +59683,7 @@ ${target}`,
       );
       return;
     }
+    this.dropEditorSession(id2);
     const tabs = this.state.tabs.filter((item) => item.id !== id2);
     let activeId = this.state.activeId;
     if (activeId === id2) {
@@ -59543,6 +59701,9 @@ ${target}`,
       this.toast("error", this.t("editor.saveFailed"), this.t("editor.unsavedClose"));
       return;
     }
+    for (const tab3 of this.state.tabs) {
+      if (tab3.id !== id2) this.dropEditorSession(tab3.id);
+    }
     this.set({ tabs: this.state.tabs.filter((tab3) => tab3.id === id2), activeId: id2 });
     this.persist();
   }
@@ -59550,6 +59711,10 @@ ${target}`,
   setTabEditing(id2, editing) {
     const tab3 = this.state.tabs.find((item) => item.id === id2);
     if (tab3 === void 0 || tab3.kind !== "file" || tab3.payload?.kind !== "text") return;
+    if (editing === true && tab3.payload?.readOnly === true) {
+      this.toast("error", this.t("editor.saveFailed"), `Read-only encoding (${tab3.payload.encoding ?? "non-UTF-8"})`);
+      return;
+    }
     if (editing === true) {
       this.#updateTab(id2, {
         editing: true,
@@ -59572,18 +59737,33 @@ ${target}`,
     if (tab3 === void 0 || tab3.kind !== "file") return;
     this.#updateTab(id2, { view: view === "preview" ? "preview" : "code" });
   }
-  /** Record one editor keystroke (dirty = differs from the saved buffer). */
-  updateDraft(id2, text) {
+  /**
+   * Record one editor keystroke (dirty = differs from the saved buffer) and
+   * optionally update the cursor in the same state commit to avoid double
+   * store notifications per keystroke.
+   */
+  updateDraft(id2, text, cursor) {
     const tab3 = this.state.tabs.find((item) => item.id === id2);
     if (tab3 === void 0 || tab3.kind !== "file") return;
-    const saved = normalizeNewlines(tab3.payload?.kind === "text" ? tab3.payload.content : tab3.content ?? "");
     const draft = normalizeNewlines(text);
-    this.#updateTab(id2, { draft, dirty: draft !== saved });
+    const saved = tab3.payload?.kind === "text" && typeof tab3.payload.content === "string" ? tab3.payload.content : normalizeNewlines(tab3.content ?? "");
+    const dirty = draft !== saved;
+    const tabs = tab3.draft === draft && tab3.dirty === dirty ? this.state.tabs : this.state.tabs.map((item) => item.id === id2 ? { ...item, draft, dirty } : item);
+    const patch = {};
+    if (tabs !== this.state.tabs) patch.tabs = tabs;
+    if (cursor !== void 0) {
+      const current = this.state.cursor;
+      if (current === null || cursor === null || current.line !== cursor.line || current.col !== cursor.col) {
+        patch.cursor = cursor;
+      }
+    }
+    if (Object.keys(patch).length > 0) this.set(patch);
   }
   /** Throw the buffer away and return to the saved content. */
   discardDraft(id2) {
     const tab3 = this.state.tabs.find((item) => item.id === id2);
     if (tab3 === void 0 || tab3.kind !== "file") return;
+    this.dropEditorSession(id2);
     const saved = normalizeNewlines(tab3.payload?.kind === "text" ? tab3.payload.content : "");
     this.#updateTab(id2, {
       draft: saved,
@@ -59694,6 +59874,7 @@ ${target}`,
     await this.ensureTabContent(id2, { force: true, discardDraft: true });
     const latest = this.state.tabs.find((item) => item.id === id2);
     if (latest === void 0) return;
+    this.dropEditorSession(id2);
     this.#updateTab(id2, {
       draft: latest.payload?.content ?? "",
       dirty: false,
@@ -60087,7 +60268,7 @@ ${name2}`,
       ];
       for (const [key, command2, labelKey] of configured) {
         if (tasks[key] !== true || typeof command2 !== "string" || command2.trim() === "") continue;
-        const outcome = await call2("run.command", { root: this.state.root, command: command2 });
+        const outcome = await call2("run.command", { root: this.state.root, task: key, command: command2 });
         if (outcome.code !== 0) {
           const text = `${this.t(labelKey)} \xB7 exit ${outcome.code}
 ${outcome.output ?? ""}`.trim();
@@ -60513,6 +60694,13 @@ ${outcome.output ?? ""}`.trim();
     const session = this.state.terminal.sessions.find((item) => item.key === key);
     if (session === void 0) return;
     const remove2 = () => {
+      if (this.state.root !== "") {
+        void call2("terminal.close", { id: `${this.state.root}::${key}` }).catch(() => {
+        });
+      } else if (session.id !== void 0) {
+        void call2("terminal.close", { id: session.id }).catch(() => {
+        });
+      }
       const sessions = this.state.terminal.sessions.filter((item) => item.key !== key);
       const activeKey = this.state.terminal.activeKey === key ? sessions[sessions.length - 1]?.key ?? null : this.state.terminal.activeKey;
       const layout = sessions.length === 0 ? { ...this.state.layout, bottom: null } : this.state.layout;
@@ -60678,8 +60866,15 @@ ${outcome.output ?? ""}`.trim();
       const result = await call2("settings.update", { patch });
       const before = this.state.settings?.project?.showIgnored === true;
       const after = result.value?.project?.showIgnored === true;
+      const hiddenBefore = this.state.settings?.project?.showHidden !== false;
+      const hiddenAfter = result.value?.project?.showHidden !== false;
       this.set({ settings: result.value });
       if (before !== after) void this.refreshStatus({ silent: true, force: true });
+      if (hiddenBefore !== hiddenAfter && this.state.root !== "") {
+        for (const dir of [...this.state.dirs.keys()]) {
+          void this.loadDir(dir, { force: true });
+        }
+      }
     } catch (error) {
       this.toast("error", this.t("commit.failed"), error instanceof Error ? error.message : String(error));
     }
@@ -60826,7 +61021,7 @@ function useStoreSlice(store, selector, isEqual = Object.is) {
   const getSnapshot = (0, import_react.useCallback)(() => {
     const cache4 = cacheRef.current;
     const state = store.getSnapshot();
-    const next = selector(state);
+    const next = selectorRef.current(state);
     const localeTick = state?.localeTick;
     if (cache4.ready && cache4.localeTick === localeTick && isEqualRef.current(cache4.value, next)) return cache4.value;
     cache4.value = next;
@@ -61481,15 +61676,26 @@ function ShortcutCapture({
         onActivate?.(false);
         return;
       }
+      const hasPrimaryMod = event.ctrlKey || event.altKey || event.metaKey;
+      if (!hasPrimaryMod && !event.shiftKey && (event.key === "Backspace" || event.key === "Delete")) {
+        onCapture("");
+        setArmed(false);
+        onActivate?.(false);
+        return;
+      }
+      let key = event.key;
+      if (key === " " || key === "Spacebar") key = "Space";
+      if (key === "+") key = "Plus";
+      if (["Control", "Alt", "Shift", "Meta"].includes(key)) return;
+      const isFunctionKey = /^F([1-9]|1[0-2])$/i.test(key);
+      if (!hasPrimaryMod && !isFunctionKey) return;
       const parts = [];
       if (event.ctrlKey) parts.push("Ctrl");
       if (event.altKey) parts.push("Alt");
       if (event.shiftKey) parts.push("Shift");
       if (event.metaKey) parts.push("Meta");
-      let key = event.key;
-      if (key === " " || key === "Spacebar") key = "Space";
-      if (["Control", "Alt", "Shift", "Meta"].includes(key)) return;
       if (key.length === 1) key = key.toUpperCase();
+      else if (isFunctionKey) key = key.toUpperCase();
       parts.push(key);
       onCapture(parts.join("+"));
       setArmed(false);
@@ -61501,7 +61707,7 @@ function ShortcutCapture({
   (0, import_react4.useEffect)(() => {
     if (active === false) setArmed(false);
   }, [active]);
-  const shown = armed ? pressText : value;
+  const shown = armed ? pressText : value || "\u2014";
   const name2 = armed ? pressText : typeof value === "string" && value !== "" ? `${value} \xB7 ${hint}` : hint;
   return import_react4.default.createElement("button", {
     type: "button",
@@ -61517,6 +61723,42 @@ function ShortcutCapture({
 function Kbd({ children }) {
   return import_react4.default.createElement("span", { className: "iwb-kbd" }, children);
 }
+var ErrorBoundary = class extends import_react4.default.Component {
+  constructor(props) {
+    super(props);
+    this.state = { error: null };
+  }
+  static getDerivedStateFromError(error) {
+    return { error };
+  }
+  componentDidCatch(error) {
+    this.props.onError?.(error);
+  }
+  componentDidUpdate(prevProps) {
+    if (this.state.error !== null && prevProps.resetKey !== this.props.resetKey) {
+      this.setState({ error: null });
+    }
+  }
+  render() {
+    if (this.state.error !== null) {
+      if ("fallback" in this.props) {
+        return typeof this.props.fallback === "function" ? this.props.fallback(this.state.error, () => this.setState({ error: null })) : this.props.fallback;
+      }
+      const message = this.state.error instanceof Error ? this.state.error.message : String(this.state.error);
+      return import_react4.default.createElement(
+        "div",
+        { className: "iwb-editor-empty", style: { flexDirection: "column", gap: 10 } },
+        import_react4.default.createElement("div", { className: "iwb-error-box" }, message || "Component render error"),
+        import_react4.default.createElement("button", {
+          type: "button",
+          className: "iwb-textbtn iwb-small",
+          onClick: () => this.setState({ error: null })
+        }, this.props.retryLabel ?? "Retry")
+      );
+    }
+    return this.props.children;
+  }
+};
 function ChevronRight({ size = 12 }) {
   return import_react4.default.createElement(
     "svg",
@@ -62285,7 +62527,7 @@ var TreeRow = import_react5.default.memo(function TreeRow2({
       className: active ? `${classes} iwb-opened` : classes,
       style,
       title: entry.rel,
-      draggable: isDir ? true : !editing,
+      draggable: !editing,
       onClick: (event) => onRowClick(event, entry, quick),
       onDoubleClick: () => onRowDoubleClick(entry),
       onContextMenu: (event) => onContextMenu(event, entry),
@@ -62309,7 +62551,7 @@ var TreeRow = import_react5.default.memo(function TreeRow2({
       onDoubleClick: (event) => event.stopPropagation()
     }, open ? import_react5.default.createElement(ChevronDown, null) : import_react5.default.createElement(ChevronRight, null)) : import_react5.default.createElement("span", { className: "iwb-tree-twisty" }),
     isDir ? import_react5.default.createElement(FileTypeIcon, { kind: "folder", size: 15 }) : import_react5.default.createElement(FileTypeIcon, { path: entry.name, size: 15 }),
-    isDir ? import_react5.default.createElement("span", { className: "iwb-tree-name iwb-dir" }, label3 ?? entry.name) : editing ? import_react5.default.createElement("input", {
+    editing ? import_react5.default.createElement("input", {
       className: "iwb-rename-input",
       autoFocus: true,
       value: renameValue,
@@ -62318,7 +62560,11 @@ var TreeRow = import_react5.default.memo(function TreeRow2({
       onBlur: onRenameBlur,
       onClick: (event) => event.stopPropagation(),
       onDoubleClick: (event) => event.stopPropagation()
-    }) : import_react5.default.createElement("span", { className: "iwb-tree-name" }, entry.name),
+    }) : import_react5.default.createElement(
+      "span",
+      { className: isDir ? "iwb-tree-name iwb-dir" : "iwb-tree-name" },
+      isDir ? label3 ?? entry.name : entry.name
+    ),
     relative !== void 0 ? import_react5.default.createElement("span", { className: "iwb-tree-relative" }, relative) : null
   );
 });
@@ -63116,8 +63362,9 @@ function ProjectPanel({ store, state: _state, initialScrollTop = 0 }) {
       const entry = row.entry;
       const selected = selection.has(entry.path);
       const statusKey = statusKeyOf(slice, entry.path);
-      const kind = statusKey === null ? void 0 : row.kind === "dir" ? status.dirs.get(statusKey) : status.files.get(statusKey);
-      const ignoredFile = statusKey !== null && status.ignored.has(statusKey);
+      const gitColorsEnabled = slice.settings?.git?.colors !== false;
+      const kind = !gitColorsEnabled || statusKey === null ? void 0 : row.kind === "dir" ? status.dirs.get(statusKey) : status.files.get(statusKey);
+      const ignoredFile = gitColorsEnabled && statusKey !== null && status.ignored.has(statusKey);
       const excludedEntry = isExcluded(entry.rel, excluded);
       const editing = renaming !== null && renaming.path === entry.path;
       const active = row.kind === "file" ? slice.tabs.find((tab3) => tab3.kind === "file" && tab3.path === entry.path && tab3.id === slice.activeId) !== void 0 : false;
@@ -74694,6 +74941,7 @@ function TerminalView({ store, session, active, visible }) {
     const connect = () => {
       const url = wsUrl("ide-workbench/ws/terminal");
       url.searchParams.set("root", store.state.root);
+      url.searchParams.set("clientId", `${store.state.root}::${session.key}`);
       if (session.cwd !== void 0 && session.cwd !== "") url.searchParams.set("cwd", session.cwd);
       if (session.shell !== void 0 && session.shell !== "") url.searchParams.set("shell", session.shell);
       url.searchParams.set("cols", String(terminal.cols || 80));
@@ -74740,6 +74988,7 @@ function TerminalView({ store, session, active, visible }) {
       });
       socket.addEventListener("close", () => {
         if (socketRef.current === socket) socketRef.current = null;
+        if (disposed) return;
         const current = store.state.terminal.sessions.find((item) => item.key === session.key);
         if (current !== void 0 && current.status === "running") {
           store.patchTerminal(session.key, { status: "exited" });
@@ -74773,10 +75022,13 @@ function TerminalView({ store, session, active, visible }) {
       if (Math.abs(element.offsetWidth - host.clientWidth) > 32) scheduleFit(0);
     }, 1200);
     const onKeyDown = (event) => {
+      if (event.isComposing || event.keyCode === 229) return;
       if (event.ctrlKey && event.shiftKey && event.key.toLowerCase() === "v") {
         event.preventDefault();
         void navigator.clipboard.readText().then((text) => {
-          if (text !== "") send({ type: "input", data: text });
+          if (text === "") return;
+          if (typeof terminal.paste === "function") terminal.paste(text);
+          else send({ type: "input", data: text });
         }).catch(() => {
         });
         return;
@@ -74785,6 +75037,7 @@ function TerminalView({ store, session, active, visible }) {
         event.preventDefault();
         void navigator.clipboard.writeText(terminal.getSelection()).catch(() => {
         });
+        terminal.clearSelection?.();
         return;
       }
       if (event.ctrlKey && event.key.toLowerCase() === "f") {
@@ -75499,11 +75752,16 @@ function editorExtensions(options = {}) {
     blameField,
     blameCompartment.of(blameActive ? buildBlameGutter() : []),
     EditorView.updateListener.of((update) => {
-      if (update.docChanged) onChangeRef.current?.(update.state.doc.toString());
+      let nextCursor = void 0;
       if (update.selectionSet || update.docChanged) {
         const head = update.state.selection.main.head;
         const line = update.state.doc.lineAt(head);
-        onCursorRef.current?.({ line: line.number, col: head - line.from + 1 });
+        nextCursor = { line: line.number, col: head - line.from + 1 };
+      }
+      if (update.docChanged) {
+        onChangeRef.current?.(update.state.doc.toString(), nextCursor);
+      } else if (nextCursor !== void 0) {
+        onCursorRef.current?.(nextCursor);
       }
     })
   ];
@@ -75516,6 +75774,10 @@ function CodeEditor({
   readOnly: readOnly2 = false,
   revealLine = null,
   revealColumn = null,
+  sessionKey = null,
+  getSession = null,
+  saveSession = null,
+  highlightEnabled = true,
   onFindRequest,
   onFindInFiles,
   onReady,
@@ -75556,6 +75818,12 @@ function CodeEditor({
   const onFindRef = (0, import_react9.useRef)(onFindRequest);
   const onFindInFilesRef = (0, import_react9.useRef)(onFindInFiles);
   const onReadyRef = (0, import_react9.useRef)(onReady);
+  const getSessionRef = (0, import_react9.useRef)(getSession);
+  const saveSessionRef = (0, import_react9.useRef)(saveSession);
+  const highlightEnabledRef = (0, import_react9.useRef)(highlightEnabled);
+  getSessionRef.current = getSession;
+  saveSessionRef.current = saveSession;
+  highlightEnabledRef.current = highlightEnabled;
   onChangeRef.current = onChange;
   onSaveRef.current = onSave;
   onCursorRef.current = onCursor;
@@ -75637,14 +75905,55 @@ function CodeEditor({
       onChangeRef,
       onCursorRef
     });
+    const savedSession = sessionKey !== null && typeof getSessionRef.current === "function" ? getSessionRef.current(sessionKey) : null;
+    let initialState2 = null;
+    if (savedSession !== null && savedSession !== void 0 && savedSession.json !== void 0) {
+      try {
+        const candidate = EditorState.fromJSON(
+          savedSession.json,
+          { extensions },
+          { history: historyField }
+        );
+        if (candidate.doc.toString() === (value ?? "")) {
+          initialState2 = candidate;
+        }
+      } catch {
+        initialState2 = null;
+      }
+    }
+    if (initialState2 === null) {
+      initialState2 = EditorState.create({ doc: value ?? "", extensions });
+    }
     const view = new EditorView({
-      state: EditorState.create({ doc: value ?? "", extensions }),
+      state: initialState2,
       parent: host
     });
     viewRef.current = view;
     view.focus();
+    const applySavedFolds = () => {
+      if (!Array.isArray(savedSession?.folds) || savedSession.folds.length === 0) return;
+      const docLen = view.state.doc.length;
+      const effects = [];
+      for (const range of savedSession.folds) {
+        if (Number.isInteger(range?.from) && Number.isInteger(range?.to) && range.from >= 0 && range.to > range.from && range.to <= docLen) {
+          effects.push(foldEffect.of({ from: range.from, to: range.to }));
+        }
+      }
+      if (effects.length > 0) {
+        try {
+          view.dispatch({ effects });
+        } catch {
+        }
+      }
+    };
+    applySavedFolds();
     const initial = revealPosition(view.state, revealLine, revealColumn);
-    if (initial !== null) view.dispatch({ selection: { anchor: initial }, scrollIntoView: true });
+    if (initial !== null) {
+      view.dispatch({ selection: { anchor: initial }, scrollIntoView: true });
+    } else if (savedSession !== null && savedSession !== void 0 && view.scrollDOM != null) {
+      if (Number.isFinite(savedSession.scrollTop)) view.scrollDOM.scrollTop = savedSession.scrollTop;
+      if (Number.isFinite(savedSession.scrollLeft)) view.scrollDOM.scrollLeft = savedSession.scrollLeft;
+    }
     let matches = [];
     let active = -1;
     const clearQueryEffect = () => {
@@ -75739,8 +76048,54 @@ function CodeEditor({
     };
     onReadyRef.current?.(api);
     let languageCancelled = false;
+    if (highlightEnabledRef.current !== false) {
+      loadLanguageForPath(path2).then((extension) => {
+        if (languageCancelled) return;
+        try {
+          view.dispatch({ effects: languageCompartment.reconfigure(extension) });
+          applySavedFolds();
+        } catch {
+        }
+      }).catch(() => {
+      });
+    }
+    return () => {
+      languageCancelled = true;
+      onReadyRef.current?.(null);
+      if (sessionKey !== null && typeof saveSessionRef.current === "function") {
+        try {
+          const folds = [];
+          const cursor = foldedRanges(view.state).iter();
+          while (cursor.value !== null) {
+            folds.push({ from: cursor.from, to: cursor.to });
+            cursor.next();
+          }
+          saveSessionRef.current(sessionKey, {
+            json: view.state.toJSON({ history: historyField }),
+            folds,
+            scrollTop: view.scrollDOM?.scrollTop ?? 0,
+            scrollLeft: view.scrollDOM?.scrollLeft ?? 0
+          });
+        } catch {
+        }
+      }
+      viewRef.current = null;
+      view.destroy();
+    };
+  }, [path2, resetToken, readOnly2, sessionKey]);
+  (0, import_react9.useEffect)(() => {
+    const view = viewRef.current;
+    if (view === null) return void 0;
+    let cancelled = false;
+    if (highlightEnabled === false) {
+      try {
+        view.dispatch({ effects: languageCompartment.reconfigure([]) });
+      } catch {
+      }
+      return void 0;
+    }
     loadLanguageForPath(path2).then((extension) => {
-      if (languageCancelled) return;
+      if (cancelled) return;
       try {
         view.dispatch({ effects: languageCompartment.reconfigure(extension) });
       } catch {
@@ -75748,12 +76103,9 @@ function CodeEditor({
     }).catch(() => {
     });
     return () => {
-      languageCancelled = true;
-      onReadyRef.current?.(null);
-      viewRef.current = null;
-      view.destroy();
+      cancelled = true;
     };
-  }, [path2, resetToken, readOnly2]);
+  }, [highlightEnabled, path2]);
   (0, import_react9.useEffect)(() => {
     const view = viewRef.current;
     if (view === null) return;
@@ -75834,7 +76186,7 @@ function CodeEditor({
       items,
       // The commands of the plugins that come through the slot of the
       // contract: the occupant draws its own entry (PRD-v6 §3.2).
-      extra: renderSlot !== null && contract !== null ? renderSlot(SLOT_KEYS.commandItem, { contract }) : null
+      extra: renderSlot !== null && contract !== null ? import_react9.default.createElement(ErrorBoundary, { fallback: null, resetKey: SLOT_KEYS.commandItem }, renderSlot(SLOT_KEYS.commandItem, { contract })) : null
     }) : null
   );
 }
@@ -76856,26 +77208,30 @@ function statusOf(error) {
   if (error.name === "InvalidPDFException") return "invalid";
   return "error";
 }
-function PdfViewer({ t: t3, url, size = 0, name: name2 = "", onOpenExternal }) {
+function PdfViewer({ t: t3, url, size = 0, name: name2 = "", initialPage = 1, onPageChange, onOpenExternal }) {
   const scrollRef = (0, import_react13.useRef)(null);
   const pagesRef = (0, import_react13.useRef)(null);
   const engineRef = (0, import_react13.useRef)(null);
-  const currentPageRef = (0, import_react13.useRef)(1);
-  const pendingPageRef = (0, import_react13.useRef)(null);
+  const currentPageRef = (0, import_react13.useRef)(Math.max(1, Math.trunc(initialPage) || 1));
+  const pendingPageRef = (0, import_react13.useRef)(initialPage > 1 ? Math.trunc(initialPage) : null);
+  const onPageChangeRef = (0, import_react13.useRef)(onPageChange);
+  onPageChangeRef.current = onPageChange;
   const scrollFrameRef = (0, import_react13.useRef)(0);
   const [doc2, setDoc] = (0, import_react13.useState)({ status: "loading", numPages: 0, error: null, progress: 0 });
   const [retryTick, setRetryTick] = (0, import_react13.useState)(0);
   const [dims, setDims] = (0, import_react13.useState)(() => /* @__PURE__ */ new Map());
   const [zoom, setZoom] = (0, import_react13.useState)({ mode: "fit", scale: 1 });
   const [viewport, setViewport] = (0, import_react13.useState)({ width: 0, height: 0 });
-  const [currentPage, setCurrentPage] = (0, import_react13.useState)(1);
+  const [currentPage, setCurrentPage] = (0, import_react13.useState)(() => Math.max(1, Math.trunc(initialPage) || 1));
   const [range, setRange] = (0, import_react13.useState)({ first: 1, last: 1 });
   (0, import_react13.useEffect)(() => {
     let cancelled = false;
+    const startPage = Math.max(1, Math.trunc(initialPage) || 1);
     setDoc({ status: "loading", numPages: 0, error: null, progress: 0 });
     setDims(/* @__PURE__ */ new Map());
-    setCurrentPage(1);
-    currentPageRef.current = 1;
+    setCurrentPage(startPage);
+    currentPageRef.current = startPage;
+    pendingPageRef.current = startPage > 1 ? startPage : null;
     engineRef.current = null;
     void Promise.resolve().then(() => (init_pdf_engine(), pdf_engine_exports)).then(async (engine) => {
       const bytes = await fetchPdfBytes(url);
@@ -76938,7 +77294,10 @@ function PdfViewer({ t: t3, url, size = 0, name: name2 = "", onOpenExternal }) {
     if (scroll === null || pages2 === null) return;
     const geometry = readPageGeometry(pages2);
     const page = pdfPageAtOffset(geometry, scroll.scrollTop, scroll.clientHeight);
-    currentPageRef.current = page;
+    if (currentPageRef.current !== page) {
+      currentPageRef.current = page;
+      onPageChangeRef.current?.(page);
+    }
     setCurrentPage((previous) => previous === page ? previous : page);
     const visible = pdfVisibleRange(geometry, scroll.scrollTop, scroll.clientHeight);
     setRange((previous) => previous.first === visible.first && previous.last === visible.last ? previous : visible);
@@ -78375,6 +78734,8 @@ function FilePreview({ store, slice, tab: tab3, onEditorReady, onFindRequest, on
       url: store.rawUrl(tab3.path),
       size: payload.size,
       name: tab3.name,
+      initialPage: store.getPdfPage?.(tab3.id) ?? 1,
+      onPageChange: (page) => store.savePdfPage?.(tab3.id, page),
       onOpenExternal: () => {
         void store.openInDefaultBrowser(tab3.path);
       }
@@ -78402,9 +78763,19 @@ function FilePreview({ store, slice, tab: tab3, onEditorReady, onFindRequest, on
   }
   const saved = payload.content ?? "";
   const text = tab3.dirty === true ? tab3.draft ?? saved : saved;
+  const highlightEnabled = store.state?.settings?.editor?.highlight !== false;
+  const editSessionKey = `${tab3.id}:edit`;
+  const readonlySessionKey = `${tab3.id}:readonly`;
   if (tab3.editing === true && payload.truncated !== true) {
     return import_react16.default.createElement(CodeEditor, {
       key: `${tab3.id}:${tab3.resetToken ?? 0}`,
+      sessionKey: editSessionKey,
+      getSession: (key) => store.getEditorSession?.(key, { resetToken: tab3.resetToken ?? 0, readOnly: false, path: tab3.path }) ?? null,
+      saveSession: (key, snapshot) => {
+        store.saveEditorSession?.(key, { ...snapshot, resetToken: tab3.resetToken ?? 0, readOnly: false, path: tab3.path });
+        if (Number.isFinite(snapshot?.scrollTop)) onScrollTop(snapshot.scrollTop);
+      },
+      highlightEnabled,
       value: tab3.draft ?? saved,
       path: tab3.path,
       fontSize: slice.fontSize,
@@ -78415,7 +78786,7 @@ function FilePreview({ store, slice, tab: tab3, onEditorReady, onFindRequest, on
       onFindRequest,
       onFindInFiles,
       onReady: onEditorReady,
-      onChange: (value) => store.updateDraft(tab3.id, value),
+      onChange: (value, cursor) => store.updateDraft(tab3.id, value, cursor),
       onSave: () => {
         void store.saveTab(tab3.id);
       },
@@ -78454,6 +78825,13 @@ function FilePreview({ store, slice, tab: tab3, onEditorReady, onFindRequest, on
   }
   return import_react16.default.createElement(CodeEditor, {
     key: `${tab3.id}:readonly:${tab3.resetToken ?? 0}`,
+    sessionKey: readonlySessionKey,
+    getSession: (key) => store.getEditorSession?.(key, { resetToken: tab3.resetToken ?? 0, readOnly: true, path: tab3.path }) ?? null,
+    saveSession: (key, snapshot) => {
+      store.saveEditorSession?.(key, { ...snapshot, resetToken: tab3.resetToken ?? 0, readOnly: true, path: tab3.path });
+      if (Number.isFinite(snapshot?.scrollTop)) onScrollTop(snapshot.scrollTop);
+    },
+    highlightEnabled,
     value: text,
     path: tab3.path,
     fontSize: slice.fontSize,
@@ -79135,11 +79513,11 @@ function EditorArea({ store, state: _state, contract = null, renderSlot = null }
     // line numbers, see `blame-gutter.js`), not a dock: the editor receives
     // the blame slice only for the document it belongs to, so a stale answer
     // can never annotate another file's lines.
-    content2,
+    import_react16.default.createElement(ErrorBoundary, { resetKey: active?.id ?? "none" }, content2),
     // The contract bridge of the editor (PRD-v6 §3.3): the occupant sits on
     // the same level as the editor itself and receives the contract as its
     // prop. The core does not know who occupies it.
-    renderSlot !== null && contract !== null ? renderSlot(SLOT_KEYS.editorBridge, { contract }) : null,
+    renderSlot !== null && contract !== null ? import_react16.default.createElement(ErrorBoundary, { fallback: null, resetKey: SLOT_KEYS.editorBridge }, renderSlot(SLOT_KEYS.editorBridge, { contract })) : null,
     import_react16.default.createElement(HtmlPreviewActions, { store, tab: active }),
     conflictDialog !== null ? import_react16.default.createElement(ConfirmModal, {
       dialog: conflictDialog,
@@ -79483,7 +79861,7 @@ function resetPatch() {
     vscode: { path: "" },
     terminal: { shell: "auto", copyOnSelect: false, fontSize: 13, outputLimitBytes: DEFAULT_TERMINAL_OUTPUT_LIMIT },
     project: { alwaysSelectOpened: true, showHidden: true, showIgnored: false, singleClickOpen: false },
-    commit: { groupByDirectory: false },
+    commit: { groupByDirectory: false, testCommand: "", optimizeImportsCommand: "", cleanupCommand: "" },
     delete: { useRecycleBin: true },
     editor: { fontSize: 13, highlight: true, openMode: "auto", editableMaxBytes: 1 << 20, markdownPreview: true },
     links: { chatFiles: "ide" },
@@ -80120,7 +80498,7 @@ var SettingsForm = import_react17.default.memo(function SettingsForm2({
       // its language-server group here; the core does not know who occupies
       // the slot. The slot is part of the full page - a single category is a
       // view of the core's own settings.
-      category === ALL && renderSlot !== null && contract !== null ? renderSlot(SLOT_KEYS.settingsSection, { contract }) : null
+      category === ALL && renderSlot !== null && contract !== null ? import_react17.default.createElement(ErrorBoundary, { fallback: null, resetKey: SLOT_KEYS.settingsSection }, renderSlot(SLOT_KEYS.settingsSection, { contract })) : null
     ),
     compact === true ? null : import_react17.default.createElement(
       "div",
@@ -80796,7 +81174,7 @@ function StatusBar({ store, state, contract = null, renderSlot = null }) {
   const stats = active?.stats;
   const lines = stats?.lines;
   const words = stats?.words;
-  const encoding = text === void 0 ? void 0 : text.encoding === "utf-8-bom" ? "UTF-8 BOM" : text.encoding === "utf-16le" ? "UTF-16 LE" : text.encoding === "utf-16be" ? "UTF-16 BE" : "UTF-8";
+  const encoding = text === void 0 ? void 0 : text.encoding === "utf-8-bom" ? "UTF-8 BOM" : text.encoding === "utf-16le" ? "UTF-16 LE" : text.encoding === "utf-16be" ? "UTF-16 BE" : typeof text.encoding === "string" && text.encoding !== "utf-8" ? text.encoding.toUpperCase() : "UTF-8";
   const eol2 = text === void 0 ? void 0 : text.eol === "\r\n" ? "CRLF" : "LF";
   const cursor = state.cursor !== null && state.cursor !== void 0 && active?.editing === true ? state.cursor : null;
   return import_react20.default.createElement(
@@ -80814,7 +81192,7 @@ function StatusBar({ store, state, contract = null, renderSlot = null }) {
     // The status items of the plugins sit on the right of the bar. They are
     // ordinary slot occupants: the core hands them the contract and does not
     // know what they show.
-    renderSlot !== null && contract !== null ? renderSlot(SLOT_KEYS.statusItem, { contract }) : null,
+    renderSlot !== null && contract !== null ? import_react20.default.createElement(ErrorBoundary, { fallback: null, resetKey: SLOT_KEYS.statusItem }, renderSlot(SLOT_KEYS.statusItem, { contract })) : null,
     cursor !== null ? import_react20.default.createElement("span", { className: "iwb-status-item" }, `${t3("editor.line")} ${cursor.line}:${cursor.col}`) : null,
     lines !== void 0 ? import_react20.default.createElement("span", { className: "iwb-status-item" }, `${lines} ${t3("editor.lines")}`) : null,
     // The word count belongs to the Markdown and the plain text files only
@@ -83833,7 +84211,11 @@ function BoundWorkbench({ getStore, sessionId, useTabInfo, ctx, reportVisible, s
     return import_react21.default.createElement(ChangesReviewBridge, { store, tab: tab3, ctx, suppressSelf });
   }
   if (!isMounted) return null;
-  return import_react21.default.createElement(Workbench, { store, visible: tab3.visible, renderSlot });
+  return import_react21.default.createElement(
+    ErrorBoundary,
+    { resetKey: sessionId },
+    import_react21.default.createElement(Workbench, { store, visible: tab3.visible, renderSlot })
+  );
 }
 function BoundSettings({ store }) {
   const state = useWorkbench(store);
@@ -84212,6 +84594,7 @@ function apply(ctx) {
           return;
         }
       }
+      const inEditable = isEditableTarget(event.target);
       const pairs = [
         ["project", shortcuts.project],
         ["commit", shortcuts.commit],
@@ -84222,6 +84605,7 @@ function apply(ctx) {
       ];
       for (const [action, shortcut] of pairs) {
         if (!shortcut || !matchesShortcut(shortcut, event)) continue;
+        if (inEditable && !isModifiedOrFunctionShortcut(shortcut)) continue;
         if (inTerminal && (action === "focusCommit" || action === "push")) continue;
         if (action === "focusCommit" && !inWorkbench) continue;
         if (action === "push") {

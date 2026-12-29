@@ -15,7 +15,7 @@ import {
 } from 'node:fs/promises'
 import { basename, dirname, extname, isAbsolute, join, relative, resolve as resolvePath, sep } from 'node:path'
 import { ApiError } from './wire.js'
-import { resolveInside, toRelative } from './workspace.js'
+import { isInsidePath, resolveInside, resolveRealInside, sameDiskIdentity, samePath, toRelative } from './workspace.js'
 
 /** Characters no portable file name may contain. */
 const ILLEGAL_NAME = /[<>:"/\\|?*\u0000-\u001F]/
@@ -45,11 +45,12 @@ async function statOrNull(path) {
   }
 }
 
-/** Resolve one existing directory inside the workspace. */
+/** Resolve one existing directory inside the workspace (blocking symlink escapes). */
 async function requireDirectory(root, path) {
-  const absolute = resolveInside(root, path)
+  const absolute = await resolveRealInside(root, path, { followLeaf: true })
   const info = await statOrNull(absolute)
   if (info === null) throw new ApiError('not-found', `folder not found: ${toRelative(root, absolute)}`, 404)
+  if (info.isSymbolicLink()) throw new ApiError('forbidden', 'refusing to write through a symlink', 403)
   if (!info.isDirectory()) throw new ApiError('bad-request', `not a folder: ${toRelative(root, absolute)}`)
   return absolute
 }
@@ -124,6 +125,7 @@ export async function createEntry(root, input) {
   const segments = splitEntryPath(input.name)
   const parent = await requireDirectory(root, input.parent)
   const dest = joinInside(root, parent, segments)
+  await resolveRealInside(root, dest, { followLeaf: false })
   if ((await statOrNull(dest)) !== null) {
     throw new ApiError('exists', `"${toRelative(root, dest)}" already exists`)
   }
@@ -154,13 +156,17 @@ export async function createEntry(root, input) {
  */
 export async function renameEntry(root, input) {
   const name = validateEntryName(input.name)
-  const source = resolveInside(root, input.path)
+  const source = await resolveRealInside(root, input.path, { followLeaf: false })
   const info = await statOrNull(source)
   if (info === null) throw new ApiError('not-found', 'path not found', 404)
   if (info.isSymbolicLink()) throw new ApiError('forbidden', 'refusing to rename a symlink', 403)
   const dest = joinInside(root, dirname(source), name)
   if (dest === source) return { path: toRelative(root, source), target: toRelative(root, source) }
-  if ((await statOrNull(dest)) !== null) {
+  const existing = await statOrNull(dest)
+  // On case-insensitive filesystems (Windows NTFS / macOS APFS), `foo.ts` ->
+  // `Foo.ts` hits the source file itself (`samePath` / `sameDiskIdentity`):
+  // allow case-only renames while still rejecting collisions with another file.
+  if (existing !== null && !samePath(source, dest) && !sameDiskIdentity(info, existing)) {
     throw new ApiError('exists', `"${toRelative(root, dest)}" already exists`)
   }
   await rename(source, dest)
@@ -173,7 +179,7 @@ export async function renameEntry(root, input) {
  * @param {{ path: string, signal?: AbortSignal }} input
  */
 export async function duplicateEntry(root, input) {
-  const source = resolveInside(root, input.path)
+  const source = await resolveRealInside(root, input.path, { followLeaf: false })
   const info = await statOrNull(source)
   if (info === null) throw new ApiError('not-found', 'path not found', 404)
   if (info.isSymbolicLink()) throw new ApiError('forbidden', 'refusing to duplicate a symlink', 403)
@@ -191,10 +197,9 @@ export async function duplicateEntry(root, input) {
   return { path: toRelative(root, source), target: toRelative(root, dest) }
 }
 
-/** Whether `child` is `parent` itself or inside it. */
+/** Whether `child` is `parent` itself or inside it (case-aware on Windows). */
 function isInside(parent, child) {
-  const rel = relative(parent, child)
-  return rel === '' || (!rel.startsWith('..') && !rel.startsWith(`..${sep}`))
+  return isInsidePath(parent, child)
 }
 
 /**
@@ -343,7 +348,14 @@ export async function copyTree(source, dest, options = {}) {
       }
       try {
         if (item.isSymbolicLink()) {
-          await symlink(await readlink(childFrom), childTo)
+          const linkTarget = await readlink(childFrom)
+          const resolvedFrom = resolvePath(dirname(childFrom), linkTarget)
+          const resolvedTo = resolvePath(dirname(childTo), linkTarget)
+          if (!isInsidePath(from, resolvedFrom) && !isInsidePath(to, resolvedTo)) {
+            failures.push({ path: childFrom, message: 'refusing to copy a symlink pointing outside the copied tree' })
+            continue
+          }
+          await symlink(linkTarget, childTo)
         } else {
           await copyFile(childFrom, childTo)
         }
@@ -384,6 +396,7 @@ export async function moveEntries(root, input) {
     const source = resolveInside(root, raw)
     const display = toRelative(root, source)
     try {
+      await resolveRealInside(root, raw, { followLeaf: false })
       const info = await statOrNull(source)
       if (info === null) throw new ApiError('not-found', 'path not found', 404)
       if (info.isSymbolicLink()) throw new ApiError('forbidden', 'refusing to move a symlink', 403)
@@ -393,15 +406,22 @@ export async function moveEntries(root, input) {
           : 'cannot move an entry into itself or its own subfolder')
       }
       let dest = join(target, basename(source))
-      if (dest === source) throw new ApiError('forbidden', 'the entry already lives in that folder')
       const existing = await statOrNull(dest)
+      if (samePath(dest, source) || sameDiskIdentity(info, existing)) {
+        throw new ApiError('forbidden', 'the entry already lives in that folder')
+      }
       if (existing !== null) {
         if (conflict === 'skip') {
           results.push({ path: display, ok: false, skipped: true })
           continue
         }
         if (conflict === 'rename') dest = await uniqueCopyPath(dest)
-        else if (conflict === 'overwrite') await rm(dest, { recursive: true, force: true })
+        else if (conflict === 'overwrite') {
+          if (existing.isSymbolicLink()) {
+            throw new ApiError('forbidden', 'refusing to overwrite a symlink', 403)
+          }
+          await rm(dest, { recursive: true, force: true })
+        }
         else throw new ApiError('exists', `"${toRelative(root, dest)}" already exists`)
       }
       if (copy) {
@@ -472,14 +492,19 @@ function trashViaPowerShell(absolute, isDir) {
 export async function deleteEntries(root, input) {
   const trash = input.trash === true
   const allowPermanent = input.allowPermanent === true
+  const rootInfo = await statOrNull(root)
   const results = []
   for (const raw of input.paths) {
     const source = resolveInside(root, raw)
     const display = toRelative(root, source)
     try {
-      if (source === root) throw new ApiError('forbidden', 'refusing to delete the project root')
+      if (samePath(source, root)) throw new ApiError('forbidden', 'refusing to delete the project root', 403)
+      await resolveRealInside(root, raw, { followLeaf: false })
       const info = await statOrNull(source)
       if (info === null) throw new ApiError('not-found', 'path not found', 404)
+      if (sameDiskIdentity(info, rootInfo)) {
+        throw new ApiError('forbidden', 'refusing to delete the project root', 403)
+      }
       if (info.isSymbolicLink()) throw new ApiError('forbidden', 'refusing to delete a symlink', 403)
       let trashed = false
       if (trash) {
