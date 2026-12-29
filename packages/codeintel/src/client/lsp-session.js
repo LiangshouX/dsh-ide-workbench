@@ -2361,26 +2361,43 @@ function canonicalPoolLang(lang) {
   return raw
 }
 
+export function samePoolServerFamily(left, right) {
+  const a = canonicalPoolLang(left)
+  const b = canonicalPoolLang(right)
+  if (a === '' || b === '') return false
+  if (a === b) return true
+  return (a === 'typescript' || a === 'javascript') && (b === 'typescript' || b === 'javascript')
+}
+
 /**
  * Ensure a warm pooled `(scopeRoot, poolLanguage)` LSPClient exists when the
  * user opens a file belonging to a sibling sub-project or secondary language
  * in a polyglot workspace. Capped at `MAX_CLIENT_POOL` (3) with LRU eviction.
  */
-export function ensurePooledLspClient({ scopeRoot, poolLanguage }) {
+export function ensurePooledLspClient({ scopeRoot, poolLanguage, force = false }) {
   const store = sessionStore
   const library = lspLibrary()
   if (!store || !library || !sessionEnabled || store.state?.settings?.lsp?.enabled === false) return null
   if (typeof scopeRoot !== 'string' || scopeRoot === '') return null
   const lang = canonicalPoolLang(poolLanguage)
   if (lang === '') return null
+  if (store.state?.settings?.lsp?.servers?.[lang]?.enabled === false) return null
 
-  // If the primary `currentClient` already covers this scopeRoot and language, reuse it directly!
+  // If the primary `currentClient` already covers this scopeRoot and language family, reuse it directly!
   const primaryLang = canonicalPoolLang(store.state?.lsp?.languageId)
   const primaryScope = sessionScopeRoot || sessionRoot
   if (currentClient !== null
-    && normalizeScopePath(primaryScope) === normalizeScopePath(scopeRoot)
-    && (primaryLang === '' || primaryLang === lang)) {
+    && (normalizeScopePath(primaryScope) === normalizeScopePath(scopeRoot) || isPathWithin(primaryScope, scopeRoot))
+    && (primaryLang === '' || samePoolServerFamily(primaryLang, lang))) {
     return currentClient
+  }
+
+  for (const existingEntry of pooledClients.values()) {
+    if (normalizeScopePath(existingEntry.scopeRoot) === normalizeScopePath(scopeRoot)
+      && samePoolServerFamily(existingEntry.poolLanguage, lang)) {
+      existingEntry.touchedAt = Date.now()
+      return existingEntry.client
+    }
   }
 
   const key = `${normalizeScopePath(scopeRoot)}::${lang}`
@@ -2427,7 +2444,17 @@ export function ensurePooledLspClient({ scopeRoot, poolLanguage }) {
   watchSemanticRequests(client)
   const transport = createLspTransport({
     url: () => lspSocketUrl(scopeRoot, lang),
-    onOpen: () => { bumpVersion() },
+    onOpen: (info) => {
+      if (info?.reopened === true) {
+        try {
+          client.disconnect()
+          client.timeout = HANDSHAKE_TIMEOUT_MS
+          client.connect(transport)
+          applyRequestBudget(client)
+        } catch { /* ignore */ }
+      }
+      bumpVersion()
+    },
     onClose: () => { bumpVersion() },
     onError: () => {},
     onControl: (event) => { store?.lspControl?.(event) },
@@ -2446,7 +2473,12 @@ export function ensurePooledLspClient({ scopeRoot, poolLanguage }) {
   }
   pooledClients.set(key, entry)
   if (hostIsReachable()) {
-    void call('lsp.start', { root: scopeRoot, languageId: lang, poolLanguage: lang }).catch(() => {})
+    void call('lsp.start', {
+      root: scopeRoot,
+      languageId: lang,
+      poolLanguage: lang,
+      force: force === true,
+    }).catch(() => {})
   }
   bumpVersion()
   return client
@@ -2458,7 +2490,7 @@ export function clientForFile(path) {
     let best = null
     let bestLen = -1
     for (const entry of pooledClients.values()) {
-      if (entry.poolLanguage === lang && isPathWithin(entry.scopeRoot, path)) {
+      if (samePoolServerFamily(entry.poolLanguage, lang) && isPathWithin(entry.scopeRoot, path)) {
         const len = normalizeScopePath(entry.scopeRoot).length
         if (len > bestLen) {
           best = entry

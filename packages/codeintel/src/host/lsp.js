@@ -1623,13 +1623,15 @@ export function resolveFileScopeOf(workspaceRoot, filePath, languageId = null) {
 
   let resolvedScope = nearestProject ?? scopeRootOf(wsAbs, 'auto', canonicalLang)
   // For TS/JS packages inside a monorepo workspace that lives within workspaceRoot,
-  // check if an ancestor inside workspaceRoot is a unified monorepo workspace with tsconfig.
+  // unify onto the monorepo workspace root (`workspaces` / `pnpm-workspace.yaml` /
+  // solution `tsconfig.json`) so sibling packages share one tsserver instance.
   if (canonicalLang === 'typescript' || canonicalLang === 'javascript') {
     const cfg = configOf(resolvedScope)
     const mono = workspaceRootOf(resolvedScope, cfg)
     if (mono !== null) {
       const monoKey = rootKey(mono)
-      if ((monoKey === wsKey || monoKey.startsWith(`${wsKey}/`)) && configOf(mono) !== null) {
+      if ((monoKey === wsKey || monoKey.startsWith(`${wsKey}/`))
+        && (configOf(mono) !== null || isWorkspaceRoot(mono, cfg))) {
         resolvedScope = mono
       }
     }
@@ -4264,6 +4266,9 @@ export class LspManager {
       cwd: session.scopeRoot ?? entry.root,
       stdio: { stdin: 'pipe', stdout: 'pipe', stderr: 'pipe' },
       graceMs: this.#graceMs,
+    }
+    if (process.versions?.electron !== undefined && resolution.scriptPath !== null && resolution.scriptPath !== undefined) {
+      spec.env = { ELECTRON_RUN_AS_NODE: '1' }
     }
     let handle
     // The free memory right BEFORE the process starts (MEM-06).

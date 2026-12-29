@@ -105,19 +105,39 @@ export function createHostApi(store) {
 }
 
 /**
- * The contract of one workbench session.
+ * Cache one contract per workspace `WorkbenchStore` so switching between
+ * multiple conversation Sessions inside the same workspace reuses the exact
+ * same contract, `CodeIntelStore`, and warm LSP connection (`O(1)` per
+ * workspace instead of `n * m`).
+ * @type {WeakMap<object, object>}
+ */
+const contractsByStore = new WeakMap()
+
+/**
+ * The contract of one workbench workspace store.
  *
- * The editor seam belongs to the store, so the extensions of one session
- * never leak into another one. The contract is therefore built once per
- * store and handed to every occupant of the four slots.
+ * The editor seam belongs to the store, so the extensions of one workspace
+ * never leak into another one. The contract is built once per store and
+ * handed to every occupant of the four slots.
  *
  * @param {object} store the workbench store
  * @returns {object} the contract
  */
 export function createContract(store) {
+  if (store !== null && typeof store === 'object') {
+    const cached = contractsByStore.get(store)
+    if (cached !== undefined) return cached
+    const created = {
+      version: CONTRACT_VERSION,
+      editor: store.editorSeam,
+      host: createHostApi(store),
+    }
+    contractsByStore.set(store, created)
+    return created
+  }
   return {
     version: CONTRACT_VERSION,
-    editor: store.editorSeam,
+    editor: store?.editorSeam,
     host: createHostApi(store),
   }
 }

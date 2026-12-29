@@ -1411,7 +1411,18 @@ export function apply(ctx) {
      */
     health: () => ({ ok: true }),
   }
-  ctx.provide(HOST_SERVICE, hostApi)
+  try {
+    ctx.provide?.(HOST_SERVICE, hostApi)
+  } catch {
+    /* fallback to global contract symbol below */
+  }
+  const hostContractSymbol = Symbol.for(HOST_SERVICE)
+  globalThis[hostContractSymbol] = hostApi
+  ctx.effect(() => () => {
+    if (globalThis[hostContractSymbol] === hostApi) {
+      delete globalThis[hostContractSymbol]
+    }
+  }, 'dsh-ide-workbench: host contract symbol')
 
   // ── JSON API route ─────────────────────────────────────────────────────
   ctx.effect(() => ctx.webServer.register({

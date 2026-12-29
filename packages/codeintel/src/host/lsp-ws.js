@@ -132,7 +132,15 @@ export function registerLspWebSocket(ctx, { manager, fence } = {}) {
   }
 
   const handler = (req, socket, head) => {
-    if (typeof fence === 'function' && !fence(req)) {
+    let allowed = true
+    if (typeof fence === 'function') {
+      try {
+        allowed = fence(req)
+      } catch {
+        allowed = false
+      }
+    }
+    if (!allowed) {
       socket.destroy()
       return
     }
@@ -141,6 +149,7 @@ export function registerLspWebSocket(ctx, { manager, fence } = {}) {
 
   ctx.effect(() => ctx.webServer.registerUpgrade({
     path: LSP_WS_PATH,
+    auth: 'required',
     handler,
   }), 'dsh-ide-codeintel: LSP WebSocket')
 

@@ -59,12 +59,13 @@ export const PLUGIN_DIR = dirname(fileURLToPath(import.meta.url)).split(sep).joi
  */
 function coreOf(ctx) {
   try {
-    return ctx.get?.(HOST_SERVICE)
+    const found = ctx.get?.(HOST_SERVICE)
+    if (found !== undefined) return found
   } catch {
-    // A host whose service lookup is strict would throw here; the plugin
-    // treats that as "the workbench is not installed".
-    return undefined
+    // A host whose service lookup is strict would throw here; fall back to
+    // the in-process contract symbol below.
   }
+  return globalThis[Symbol.for(HOST_SERVICE)]
 }
 
 /**
@@ -97,8 +98,43 @@ export function apply(ctx) {
   // The store takes the context: a settings document that cannot be written
   // has to leave a trace in the log of the plugin.
   const settings = new SettingsStore(ctx)
-  /** The fence of the host: the same check every route of every plugin uses. */
-  const fence = (req) => ctx.connection.requestRejection(req) === undefined
+  /**
+   * Browser confused-deputy guard when the host WebServer carrier already
+   * authenticated the request via `auth: 'required'` (DSH 0.2.2-rc.2+ / 0.3.x).
+   */
+  const fenceByMarkers = (req) => {
+    const headers = req?.headers ?? {}
+    if (headers['sec-fetch-site'] === 'cross-site') return false
+    const origin = typeof headers.origin === 'string' ? headers.origin : ''
+    if (origin === '') return true
+    if (origin === 'null') return false
+    try {
+      return new URL(origin).host === headers.host
+    } catch {
+      return false
+    }
+  }
+
+  /**
+   * The fence of the host across both DSH 0.3.x (`connection.admit` + carrier
+   * `auth: 'required'`) and legacy DSH 0.1.x (`connection.requestRejection`).
+   */
+  const fence = (req) => {
+    const connection = ctx.connection
+    if (typeof connection?.admit === 'function') return fenceByMarkers(req)
+    if (typeof connection?.requestRejection === 'function') {
+      try {
+        return connection.requestRejection(req) === undefined
+      } catch (error) {
+        ctx.logger?.warn?.(
+          'dsh-ide-codeintel: the admission of the request failed: %s',
+          error instanceof Error ? error.message : String(error),
+        )
+        return false
+      }
+    }
+    return false
+  }
   /** The language server surface, once the workbench is there. */
   let surface = null
 
@@ -381,8 +417,15 @@ export function apply(ctx) {
     ctx.effect(() => ctx.webServer.register({
       kind: 'prefix',
       path: API_PATH,
+      auth: 'required',
       handler: async (req, res) => {
-        if (!fence(req)) {
+        let allowed = false
+        try {
+          allowed = fence(req)
+        } catch {
+          allowed = false
+        }
+        if (!allowed) {
           writeError(res, new ApiError('forbidden', 'forbidden', 403))
           return
         }

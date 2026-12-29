@@ -25,31 +25,34 @@ import { languageLabel } from './language-label.js'
  */
 export function IndexDecision({ store, state }) {
   const t = store.t
+  const tpl = typeof store.tpl === 'function' ? store.tpl.bind(store) : (k => t(k))
   const decision = state?.indexDecision ?? null
   if (decision === null) return null
-  const button = (key, label, hint, onClick) => React.createElement('button', {
+  const langName = decision.language ? languageLabel(decision.language) : ''
+  const estTime = t('index.decision.time.under1')
+  const titleText = tpl('index.decision.title', { name: decision.name || decision.path || '' })
+  const bodyText = langName !== ''
+    ? tpl('index.decision.body', { language: langName, time: estTime })
+    : tpl('index.decision.bodyUnknown', { time: estTime })
+  const button = (key, label, hint, onClick, primary = false) => React.createElement('button', {
     key,
     type: 'button',
-    className: 'iwb-textbtn iwb-index-decision-button',
+    className: `iwb-textbtn iwb-index-decision-button${primary ? ' iwb-primary' : ''}`,
     title: hint,
     onClick,
   }, label)
   return React.createElement('div', { className: 'iwb-modal-backdrop iwb-index-decision-backdrop' },
-    React.createElement('div', { className: 'iwb-modal iwb-index-decision' },
-      React.createElement('div', { className: 'iwb-modal-title' }, t('index.decision.title')),
-      React.createElement('div', { className: 'iwb-modal-body' },
-        React.createElement('div', null, t('index.decision.body')),
-        decision.language === ''
-          ? null
-          // The host speaks language ids, the user reads names.
-          : React.createElement('div', null, languageLabel(decision.language)),
+    React.createElement('div', { className: 'iwb-modal iwb-index-decision', role: 'dialog', 'aria-modal': 'true' },
+      React.createElement('h2', { className: 'iwb-modal-title' }, titleText),
+      React.createElement('div', { className: 'iwb-modal-body', style: { padding: '4px 0 14px' } },
+        React.createElement('p', { style: { margin: '0 0 8px' } }, bodyText),
         decision.isRepo === false
-          ? React.createElement('div', { className: 'iwb-index-decision-warning' }, t('index.decision.rootWarning'))
+          ? React.createElement('div', { className: 'iwb-settings-warning' }, t('index.decision.rootWarning'))
           : null),
       React.createElement('div', { className: 'iwb-modal-actions' },
-        button('build', t('index.decision.build'), t('index.decision.buildRoot'), () => { store.resolveIndexDecision('build') }),
+        button('cancel', t('index.decision.cancel'), t('index.decision.cancelHint'), () => { store.resolveIndexDecision('cancel') }),
         button('conservative', t('index.decision.conservative'), t('index.decision.conservativeHint'), () => { store.resolveIndexDecision('conservative') }),
-        button('cancel', t('index.decision.cancel'), t('index.decision.cancelHint'), () => { store.resolveIndexDecision('cancel') }))))
+        button('build', t('index.decision.build'), t('index.decision.buildRoot'), () => { store.resolveIndexDecision('build') }, true))))
 }
 
 /**
@@ -60,22 +63,26 @@ export function IndexDecision({ store, state }) {
  */
 export function MemoryDecision({ store, state }) {
   const t = store.t
+  const tpl = typeof store.tpl === 'function' ? store.tpl.bind(store) : (k => t(k))
   const decision = state?.memoryDecision ?? null
   if (decision === null) return null
-  const button = (key, label, hint, onClick) => React.createElement('button', {
+  const langName = decision.language ? languageLabel(decision.language) : ''
+  const bodyText = langName !== ''
+    ? tpl('lsp.memoryWarn.body', { free: decision.freeMB ?? 0, language: langName, need: decision.needMB ?? 0 })
+    : tpl('lsp.memoryWarn.bodyUnknown', { free: decision.freeMB ?? 0, need: decision.needMB ?? 0 })
+  const button = (key, label, hint, onClick, primary = false) => React.createElement('button', {
     key,
     type: 'button',
-    className: 'iwb-textbtn iwb-index-decision-button',
+    className: `iwb-textbtn iwb-index-decision-button${primary ? ' iwb-primary' : ''}`,
     title: hint,
     onClick,
   }, label)
   return React.createElement('div', { className: 'iwb-modal-backdrop iwb-index-decision-backdrop' },
-    React.createElement('div', { className: 'iwb-modal iwb-index-decision' },
-      React.createElement('div', { className: 'iwb-modal-title' }, t('lsp.memoryWarn.title')),
-      React.createElement('div', { className: 'iwb-modal-body' },
-        React.createElement('div', null, t('lsp.memoryWarn.body')),
-        React.createElement('div', null, `${decision.needMB} MB / ${decision.freeMB} MB`)),
+    React.createElement('div', { className: 'iwb-modal iwb-index-decision', role: 'dialog', 'aria-modal': 'true' },
+      React.createElement('h2', { className: 'iwb-modal-title' }, t('lsp.memoryWarn.title')),
+      React.createElement('div', { className: 'iwb-modal-body', style: { padding: '4px 0 14px' } },
+        React.createElement('p', { style: { margin: 0 } }, bodyText)),
       React.createElement('div', { className: 'iwb-modal-actions' },
-        button('start', t('lsp.memoryWarn.start'), '', () => { store.resolveMemoryDecision('start') }),
-        button('conservative', t('lsp.memoryWarn.conservative'), t('lsp.memoryWarn.conservativeHint'), () => { store.resolveMemoryDecision('conservative') }))))
+        button('conservative', t('lsp.memoryWarn.conservative'), t('lsp.memoryWarn.conservativeHint'), () => { store.resolveMemoryDecision('conservative') }),
+        button('start', t('lsp.memoryWarn.start'), '', () => { store.resolveMemoryDecision('start') }, true))))
 }

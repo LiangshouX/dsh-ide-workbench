@@ -102,6 +102,8 @@ export class EditorSeam {
     this.listeners = new Set()
     /** The listeners of the open document. */
     this.documentListeners = new Set()
+    /** Listeners notified only when the owning workspace store is permanently disposed. */
+    this.disposeListeners = new Set()
     /** The host of the seam: the workbench store behind it. */
     this.host = options
     /** The last document that was broadcast, so it is sent only on a change. */
@@ -285,8 +287,30 @@ export class EditorSeam {
     }
   }
 
+  /**
+   * Subscribe to permanent disposal of this seam's owning workspace store.
+   * Unlike React component unmount (which happens on sidebar collapse or
+   * session switching inside the same workspace), this fires only when the
+   * workspace store is evicted from `StoreCache` or unloaded.
+   * @param {() => void} cb
+   * @returns {() => void}
+   */
+  onDispose(cb) {
+    if (typeof cb !== 'function') return () => {}
+    this.disposeListeners.add(cb)
+    return () => { this.disposeListeners.delete(cb) }
+  }
+
   /** Release everything the seam holds. */
   dispose() {
+    for (const listener of [...this.disposeListeners]) {
+      try {
+        listener()
+      } catch {
+        /* a consumer must not break teardown */
+      }
+    }
+    this.disposeListeners.clear()
     this.providers = []
     this.keymapEntries = []
     this.commandItems = []

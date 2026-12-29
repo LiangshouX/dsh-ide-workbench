@@ -39,8 +39,9 @@ export function CodeIntelBridge({ contract, t, onContract }) {
     onContract?.(contract)
     // The contract is the only channel to the core: the project root, the
     // documents and the files all come from it.
+    const hasScopedDispose = typeof contract?.editor?.onDispose === 'function'
     store.attachContract(contract)
-    void store.init()
+    store.activate()
     // The extensions are a PROVIDER: the core asks for them on every
     // refresh, so the semantic extensions (and per-file LSPPlugin) appear as
     // soon as the client session exists or the active document switches.
@@ -55,8 +56,11 @@ export function CodeIntelBridge({ contract, t, onContract }) {
         extensions.refresh()
       }
     })
+    // Bootstrap settings, language server registry, and lazy file-driven LSP
+    // readiness after `onDocument` seeded the initial open tab (if any).
+    void store.bootstrapSession?.()
     // The session of the browser belongs to the contract: it starts with it
-    // and ends with it.
+    // and ends when the workspace store is evicted (or switched away).
     //
     // The library of the language-server client needs the CodeMirror runtime
     // of the core, so it is loaded HERE - after the contract arrived, and
@@ -88,7 +92,14 @@ export function CodeIntelBridge({ contract, t, onContract }) {
       offCommands()
       if (offKeymap !== null) offKeymap()
       extensions.dispose()
-      store.detachContract()
+      store.suspendPolling?.()
+      // Only tear down the warm LSP session on React unmount when the contract
+      // lacks workspace-store disposal hooks (e.g. standalone test doubles).
+      // In DSH, collapsing the sidebar or switching between Sessions inside the
+      // same workspace keeps the warm LSP session alive for instant 0ms resume.
+      if (!hasScopedDispose) {
+        store.detachContract()
+      }
     }
   }, [contract, store, onContract])
 

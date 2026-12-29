@@ -1,4 +1,8 @@
 {
+  "meta": {
+    "title": "IDE 代码智能",
+    "description": "为 IDE 工作台提供语义补全、跳转定义、查找引用、实时诊断与多语言服务器（TypeScript / Python / Java / YAML / Go / Rust / C++）按需生命周期调度。"
+  },
   "name": "dsh-ide-codeintel",
   "displayName": "IDE 代码智能",
   "description": "IDE 工作台的代码智能插件，需与 IDE 工作台插件配合使用。"

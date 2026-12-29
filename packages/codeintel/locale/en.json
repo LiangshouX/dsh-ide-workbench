@@ -1,4 +1,8 @@
 {
+  "meta": {
+    "title": "IDE Code Intelligence",
+    "description": "On-demand language server orchestration (TypeScript, Python, Java, YAML, Go, Rust, C++), semantic completion, go-to-definition, find usages, and diagnostics for the IDE Workbench."
+  },
   "name": "dsh-ide-codeintel",
   "displayName": "IDE Code Intelligence",
   "description": "Code intelligence for the IDE workbench. Requires the IDE Workbench plugin."

@@ -26,8 +26,8 @@ import { call } from './api.js'
 import { baseName, isPathWithin, normalizeScopePath, sameScopePath } from './workspace-scope.js'
 import { DEFAULT_LSP_SETTINGS, LSP_LANGUAGE_IDS } from '../host/settings-defaults.js'
 import {
-  LSP_HOST_HEALTHY_STATES, ensurePooledLspClient, reconnectLsp as reconnectLspSession,
-  releaseLspForStore, setLspLanguageHint,
+  LSP_HOST_HEALTHY_STATES, ensurePooledLspClient, lspClient, reconnectLsp as reconnectLspSession,
+  releaseLspForStore, samePoolServerFamily, setLspLanguageHint,
 } from './lsp-session.js'
 import { pathOfFileUri } from './lsp-uri.js'
 import { applyWorkspaceEdit } from './diagnostics-actions.js'
@@ -284,6 +284,10 @@ export class CodeIntelStore {
     this.fileScopeToken = 0
     this.toolchainPollTimer = null
     this.promptedMissingLanguages = new Set()
+    this.bootstrapped = false
+    this.bootstrapPromise = null
+    this.autoStartInFlight = new Set()
+    this.activeFileScope = null
     /**
      * Whether the listener of the visibility is registered.
      *
@@ -400,6 +404,13 @@ export class CodeIntelStore {
    */
   attachContract(contract) {
     if (contract === null || contract === undefined) return
+    if (this.contract === contract) {
+      this.#followProject()
+      return
+    }
+    for (const unsubscribe of this.unsubscribers.splice(0)) {
+      try { unsubscribe() } catch { /* ignore */ }
+    }
     this.contract = contract
     this.set({
       contractVersion: typeof contract.version === 'number' ? contract.version : 0,
@@ -408,6 +419,9 @@ export class CodeIntelStore {
     })
     this.#followProject()
     this.unsubscribers.push(this.#followProjectUnsubscribe())
+    if (typeof contract.editor?.onDispose === 'function') {
+      this.unsubscribers.push(contract.editor.onDispose(() => { this.detachContract() }))
+    }
   }
 
   /**
@@ -432,6 +446,9 @@ export class CodeIntelStore {
       console.warn('[codeintel] the session could not be released:', error instanceof Error ? error.message : error)
     }
     this.contract = null
+    this.bootstrapped = false
+    this.bootstrapPromise = null
+    this.activeFileScope = null
     this.set({ root: '', scopeRoot: null, contractVersion: 0 })
   }
 
@@ -453,7 +470,17 @@ export class CodeIntelStore {
       return
     }
     if (typeof root !== 'string') root = ''
+    const prevRoot = this.state.root
     this.set({ root, scopeRoot: typeof scopeRoot === 'string' && scopeRoot !== '' ? scopeRoot : null })
+    if (this.bootstrapped && !sameScopePath(prevRoot, root)) {
+      this.activeFileScope = null
+      if (root !== '') {
+        void (async () => {
+          await this.refreshLspStatus()
+          await this.ensureActiveFileLsp()
+        })()
+      }
+    }
   }
 
   /**
@@ -547,9 +574,129 @@ export class CodeIntelStore {
     if (languageId !== '') {
       this.set({ lsp: { ...this.state.lsp, languageId } })
       setLspLanguageHint(this.state.root, languageId)
-      void this.#syncPooledFileScope(absPath, languageId)
       this.#maybePromptMissingToolchain(languageId)
+      if (this.bootstrapped) {
+        void this.ensureActiveFileLsp()
+      } else {
+        void this.#syncPooledFileScope(absPath, languageId)
+      }
+    } else if (this.activeFileScope !== null) {
+      this.activeFileScope = null
+      if (this.bootstrapped) void this.refreshLspStatus()
     }
+  }
+
+  /**
+   * Initialize settings, language server availability, and current host status
+   * when mounted inside an active Workbench session.
+   */
+  async bootstrapSession() {
+    if (this.bootstrapPromise !== null) return this.bootstrapPromise
+    const run = (async () => {
+      await this.init()
+      await Promise.all([
+        this.loadLspServers(),
+        this.refreshLspStatus(),
+      ])
+      this.bootstrapped = true
+      await this.ensureActiveFileLsp()
+    })()
+    this.bootstrapPromise = run.finally(() => {
+      if (this.bootstrapPromise === run) this.bootstrapPromise = null
+    })
+    return this.bootstrapPromise
+  }
+
+  /**
+   * Lazily activate or pool the appropriate language server ONLY when an
+   * LSP-supported code file is actually open in the editor. Opening Markdown,
+   * JSON, Git/Commit panels, or the Welcome screen spawns zero language servers.
+   */
+  async ensureActiveFileLsp() {
+    const root = this.state.root
+    const lsp = this.state.settings?.lsp
+    if (!root || !lsp || lsp.enabled === false) return
+    const screenLang = this.languageOnScreen()
+    const absPath = this.activeDocumentPath()
+    if (screenLang === '') return
+    const langKey = canonicalRegistryLanguage(screenLang)
+    if (langKey === '') return
+    if (lsp.servers?.[langKey]?.enabled === false) return
+    const missing = this.state.lsp?.servers?.missing ?? []
+    if (missing.some(item => item?.languageId === langKey && item?.enabled !== false)) {
+      this.#maybePromptMissingToolchain(screenLang)
+      return
+    }
+
+    let scopeRoot = root
+    const injected = globalThis.__DSH_TRANSPORT__?.streamBaseUrl
+    const hasHost = (typeof injected === 'string' && injected !== '')
+      || (typeof document !== 'undefined' && typeof document.baseURI === 'string' && document.baseURI !== '')
+    const token = ++this.fileScopeToken
+    if (hasHost && absPath !== '') {
+      try {
+        const res = await call('lsp.resolveFileScope', { root, filePath: absPath, languageId: screenLang })
+        if (token !== this.fileScopeToken) return
+        if (typeof res?.scopeRoot === 'string' && res.scopeRoot !== '') {
+          scopeRoot = res.scopeRoot
+        }
+      } catch {
+        /* fallback to workspace root */
+      }
+    }
+
+    const hostState = this.state.lsp?.state ?? 'idle'
+    const primaryRunning = ['starting', 'building', 'ready', 'restarting'].includes(hostState)
+    const primaryLang = canonicalRegistryLanguage(this.state.lsp?.languageId ?? '')
+    const primaryScope = this.state.lsp?.scopeRoot || root
+    const matchesPrimary = !primaryRunning || (
+      samePoolServerFamily(primaryLang || langKey, langKey)
+      && (sameScopePath(primaryScope, scopeRoot) || isPathWithin(primaryScope, scopeRoot))
+    )
+
+    if (matchesPrimary) {
+      this.activeFileScope = null
+      if (primaryRunning) {
+        if (this.state.lsp?.clientState === 'failed' || lspClient() === null) {
+          try { reconnectLspSession() } catch { /* ignore */ }
+        }
+        return
+      }
+      if (this.lspIndexDecision(root) === 'conservative') return
+      const flightKey = normalizeScopePath(root)
+      if (this.autoStartInFlight.has(flightKey)) return
+      this.autoStartInFlight.add(flightKey)
+      try {
+        // Honour prior approval of either `root` or the resolved sub-project `scopeRoot`.
+        const subApproved = !sameScopePath(scopeRoot, root)
+          && (this.#workspaceDefault(scopeRoot) === 'build' || this.#isIndexed(scopeRoot))
+        const outcome = subApproved ? 'build' : await this.decideIndex(root)
+        if (outcome === 'conservative') {
+          this.rememberIndexDecision(root, 'conservative')
+          return
+        }
+        if (outcome !== 'build' && outcome !== 'build-forced') return
+        this.rememberIndexDecision(root, 'build')
+        const resources = this.state.lsp?.resources ?? await this.#lspResources(root)
+        const force = outcome === 'build-forced' || memoryDecisionOf(resources) === 'tight'
+        await this.#startServer(root, force)
+        try { reconnectLspSession() } catch { /* ignore */ }
+        await this.refreshLspStatus()
+      } finally {
+        this.autoStartInFlight.delete(flightKey)
+      }
+      return
+    }
+
+    // Secondary language or independent sibling sub-project in a polyglot workspace:
+    // use the bounded LRU secondary pool (`MAX_CLIENT_POOL = 3`) so the primary
+    // server stays warm while the active file gets full semantic intelligence.
+    if (this.lspIndexDecision(root) === 'conservative') return
+    this.activeFileScope = { scopeRoot, poolLanguage: langKey }
+    const resources = await this.#lspResources(scopeRoot)
+    const force = memoryDecisionOf(resources) === 'tight'
+    ensurePooledLspClient({ scopeRoot, poolLanguage: langKey, force })
+    await this.refreshLspStatus()
   }
 
   activeDocumentPath() {
@@ -1620,6 +1767,18 @@ export class CodeIntelStore {
     if (this.lspPollTimer !== null) return
     this.lspPollTimer = setInterval(() => { void this.pollLspStatus() }, 2000)
     if (typeof this.lspPollTimer?.unref === 'function') this.lspPollTimer.unref()
+    if (this.bootstrapped) void this.pollLspStatus()
+  }
+
+  /**
+   * Pause status-bar polling while the workbench panel is collapsed or hidden,
+   * without tearing down the warm LSP client or host process.
+   */
+  suspendPolling() {
+    if (this.lspPollTimer !== null) {
+      clearInterval(this.lspPollTimer)
+      this.lspPollTimer = null
+    }
   }
 
   /**
@@ -1656,9 +1815,13 @@ export class CodeIntelStore {
   async refreshLspStatus() {
     const root = this.state.root
     if (root === '') return
+    const activePool = this.activeFileScope
+    const statusPayload = activePool !== null
+      ? { root: activePool.scopeRoot, poolLanguage: activePool.poolLanguage }
+      : { root }
     let result = null
     try {
-      result = await call('lsp.status', { root })
+      result = await call('lsp.status', statusPayload)
     } catch {
       // A failed poll leaves the client with a value that may be minutes old:
       // the status bar has to say that it does not know, not repeat it.
@@ -2043,7 +2206,7 @@ export class CodeIntelStore {
       this.toastTimer = null
     }
     if (this.lspPollTimer !== null) {
-      clearTimeout(this.lspPollTimer)
+      clearInterval(this.lspPollTimer)
       this.lspPollTimer = null
     }
     if (this.toolchainPollTimer !== null) {
