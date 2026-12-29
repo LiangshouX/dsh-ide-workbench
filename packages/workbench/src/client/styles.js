@@ -2530,4 +2530,146 @@ label.iwb-settings-title { cursor: pointer; }
 .iwb-root .iwb-settings-reset { display: inline-flex; }
 .iwb-root .iwb-settings-reset-confirm { display: block; }
 .iwb-root .iwb-settings-footer { display: flex; }
+
+/* ── Phase 5: JetBrains Search Everywhere, Recent Files, Structure, Live VCS Gutter & Breadcrumbs ── */
+.iwb-codemirror-stage {
+  flex: 1 1 auto; min-height: 0; min-width: 0; display: flex; position: relative; overflow: hidden;
+}
+.iwb-codemirror-stage > .iwb-codemirror { flex: 1 1 auto; }
+
+/* Live VCS Change Gutter (3px colored stripe beside line numbers) */
+.iwb-codemirror .cm-gutter.iwb-vcs-gutter { width: 6px; padding: 0; }
+.iwb-codemirror .cm-gutter.iwb-vcs-gutter .cm-gutterElement {
+  padding: 0; display: flex; align-items: stretch; justify-content: center;
+}
+.iwb-vcs-bar {
+  display: block; width: 3px; min-height: 100%; border-radius: 1.5px; cursor: pointer;
+  transition: width 120ms ease, filter 120ms ease;
+}
+.iwb-vcs-bar:hover { width: 5px; filter: brightness(1.15); }
+.iwb-vcs-added { background: var(--iwb-success); }
+.iwb-vcs-modified { background: var(--iwb-accent); }
+.iwb-vcs-deleted {
+  width: 0; height: 0; min-height: 0; align-self: flex-start; margin-top: -3px;
+  border-top: 4px solid transparent; border-bottom: 4px solid transparent;
+  border-left: 6px solid var(--iwb-warn); background: transparent; border-radius: 0;
+}
+.iwb-vcs-deleted.iwb-vcs-del-below { align-self: flex-end; margin-top: 0; margin-bottom: -3px; }
+.iwb-vcs-deleted:hover { width: 0; transform: scale(1.2); }
+
+/* Floating Mini-Diff & Line Rollback Popover */
+.iwb-vcs-popover {
+  position: absolute; left: 54px; right: 24px; max-width: 560px; z-index: 26;
+  border-radius: var(--iwb-radius-md); border: 1px solid var(--iwb-border-strong);
+  background: var(--iwb-surface-overlay); box-shadow: var(--iwb-highlight), var(--iwb-shadow-lg);
+  overflow: hidden;
+}
+.iwb-vcs-popover-bar {
+  display: flex; align-items: center; gap: 4px; padding: 5px 8px;
+  border-bottom: 1px solid var(--iwb-border); background: var(--iwb-panel);
+}
+.iwb-vcs-popover-bar .iwb-spacer { flex: 1 1 auto; }
+.iwb-vcs-tag {
+  font-size: 10.5px; font-weight: 600; padding: 1px 6px; border-radius: var(--iwb-radius-xs);
+}
+.iwb-vcs-tag-added { color: var(--iwb-success); background: color-mix(in srgb, var(--iwb-success) 14%, transparent); }
+.iwb-vcs-tag-modified { color: var(--iwb-accent); background: color-mix(in srgb, var(--iwb-accent) 14%, transparent); }
+.iwb-vcs-tag-deleted { color: var(--iwb-warn); background: color-mix(in srgb, var(--iwb-warn) 14%, transparent); }
+.iwb-vcs-popover-code {
+  margin: 0; padding: 7px 10px; max-height: 140px; overflow: auto;
+  font-family: var(--iwb-mono); font-size: 11.5px; line-height: 1.45;
+  color: var(--iwb-del); background: color-mix(in srgb, var(--iwb-del) 8%, var(--iwb-bg));
+  white-space: pre;
+}
+
+/* Right-Edge Scrollbar Overview Stripe Ruler */
+.iwb-overview-ruler {
+  position: absolute; top: 4px; bottom: 4px; right: 2px; width: 7px; z-index: 8; pointer-events: none;
+}
+.iwb-ruler-tick {
+  position: absolute; left: 0; right: 0; height: 3px; min-height: 3px; padding: 0; border: 0;
+  border-radius: 1.5px; pointer-events: auto; cursor: pointer; opacity: .82;
+}
+.iwb-ruler-tick:hover { opacity: 1; transform: scaleX(1.3); }
+.iwb-ruler-added { background: var(--iwb-success); }
+.iwb-ruler-modified { background: var(--iwb-accent); }
+.iwb-ruler-deleted { background: var(--iwb-muted); }
+.iwb-ruler-search { background: var(--iwb-warn); }
+
+/* Inline Ctrl+G Go-to-Line Bar */
+.iwb-goto-bar {
+  position: absolute; top: 8px; right: 20px; z-index: 25;
+  display: flex; align-items: center; gap: 6px; padding: 5px 8px;
+  border-radius: var(--iwb-radius-md); border: 1px solid var(--iwb-border-strong);
+  background: var(--iwb-surface-overlay); box-shadow: var(--iwb-highlight), var(--iwb-shadow-md);
+}
+.iwb-goto-bar .iwb-find-input { width: 140px; height: 24px; }
+.iwb-find-expand { width: 20px; padding: 0; flex: 0 0 20px; }
+
+/* Interactive Directory Breadcrumbs */
+.iwb-breadcrumb button {
+  height: 20px; line-height: 20px; padding: 0 4px; margin: 0 -2px;
+  border-radius: var(--iwb-radius-xs); color: inherit; font: inherit; cursor: pointer;
+}
+.iwb-breadcrumb button:hover { background: var(--iwb-surface-hover); color: var(--iwb-fg); }
+.iwb-crumb-btn { display: inline-flex; align-items: center; }
+
+/* Search Everywhere Scope Tabs */
+.iwb-se-tabs {
+  display: flex; align-items: center; gap: 2px; padding: 5px 10px 0;
+  border-bottom: 1px solid var(--iwb-border); background: var(--iwb-panel);
+}
+.iwb-se-tab {
+  height: 26px; padding: 0 10px; font-size: 11.5px; font-weight: 500; color: var(--iwb-muted);
+  border-bottom: 2px solid transparent; margin-bottom: -1px; cursor: pointer;
+}
+.iwb-se-tab:hover { color: var(--iwb-fg); }
+.iwb-se-tab.iwb-on { color: var(--iwb-accent); border-bottom-color: var(--iwb-accent); font-weight: 600; }
+.iwb-se-tabs .iwb-spacer { flex: 1 1 auto; }
+.iwb-se-shortcut-hint { font-family: var(--iwb-mono); font-size: 10px; color: var(--iwb-muted); opacity: .75; }
+
+/* Ctrl+E Recent Files 2-Column Modal & Ctrl+F12 Structure */
+.iwb-recent-modal { width: min(680px, calc(100vw - 32px)); }
+.iwb-structure-modal { width: min(560px, calc(100vw - 32px)); }
+.iwb-recent-columns {
+  display: grid; grid-template-columns: 196px minmax(0, 1fr); min-height: 260px; max-height: 390px;
+}
+.iwb-recent-tools {
+  border-right: 1px solid var(--iwb-border); padding: 4px; overflow-y: auto; background: var(--iwb-surface-sunken);
+}
+.iwb-recent-files { padding: 4px; overflow-y: auto; }
+.iwb-recent-col-head {
+  padding: 4px 8px; font-size: 10.5px; font-weight: 600; color: var(--iwb-muted);
+  text-transform: uppercase; letter-spacing: .04em;
+}
+.iwb-recent-tool-row { height: 28px; }
+.iwb-recent-tool-row .iwb-spacer { flex: 1 1 auto; }
+.iwb-recent-edited .iwb-quick-name { color: var(--iwb-accent); }
+.iwb-recent-dirty-dot {
+  width: 6px; height: 6px; border-radius: 50%; corner-shape: round;
+  background: var(--iwb-accent); flex: 0 0 6px;
+}
+.iwb-jb-pill-toggle {
+  height: 22px; padding: 0 8px; border-radius: var(--iwb-radius-pill); corner-shape: round;
+  border: 1px solid var(--iwb-border); background: var(--iwb-panel-2);
+  color: var(--iwb-muted); font-size: 11px; white-space: nowrap; cursor: pointer;
+}
+.iwb-jb-pill-toggle:hover { color: var(--iwb-fg); border-color: var(--iwb-border-strong); }
+.iwb-jb-pill-toggle.iwb-on {
+  color: var(--iwb-accent); border-color: var(--iwb-accent); background: var(--iwb-surface-selected-soft);
+}
+
+/* JetBrains Symbol Kind Badges (C, I, f, m, p, v, #) */
+.iwb-sym-badge {
+  width: 16px; height: 16px; flex: 0 0 16px; border-radius: 50%; corner-shape: round;
+  display: inline-flex; align-items: center; justify-content: center;
+  font-family: var(--iwb-mono); font-size: 10px; font-weight: 700;
+  color: var(--iwb-fg); background: var(--iwb-surface-active);
+}
+.iwb-sym-class, .iwb-sym-interface { color: var(--iwb-accent); background: color-mix(in srgb, var(--iwb-accent) 18%, transparent); }
+.iwb-sym-function, .iwb-sym-method { color: var(--iwb-warn); background: color-mix(in srgb, var(--iwb-warn) 18%, transparent); }
+.iwb-sym-property, .iwb-sym-type { color: var(--iwb-success); background: color-mix(in srgb, var(--iwb-success) 18%, transparent); }
+.iwb-structure-row .iwb-spacer { flex: 1 1 auto; }
+.iwb-sym-detail { font-size: 10.5px; color: var(--iwb-muted); margin-left: 4px; }
+.iwb-sym-line { font-family: var(--iwb-mono); font-size: 10.5px; color: var(--iwb-muted); }
 `

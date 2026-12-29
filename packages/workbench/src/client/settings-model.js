@@ -89,6 +89,27 @@ export const SETTING_DESCRIPTORS = Object.freeze([
 
   // ── editor ─────────────────────────────────────────────────────────────
   {
+    key: 'editor.keymap',
+    category: 'editor',
+    labelKey: 'settings.keymap',
+    hintKey: 'settings.keymapHint',
+    control: { type: 'select', options: [
+      { value: 'jetbrains', labelKey: 'settings.keymapJetBrains' },
+      { value: 'vscode', labelKey: 'settings.keymapVsCode' },
+    ] },
+  },
+  {
+    key: 'editor.autoSave',
+    category: 'editor',
+    labelKey: 'settings.autoSave',
+    hintKey: 'settings.autoSaveHint',
+    control: { type: 'select', options: [
+      { value: 'off', labelKey: 'settings.autoSaveOff' },
+      { value: 'focusChange', labelKey: 'settings.autoSaveFocus' },
+      { value: 'afterDelay', labelKey: 'settings.autoSaveDelay' },
+    ] },
+  },
+  {
     key: 'editor.openMode',
     category: 'editor',
     labelKey: 'settings.openMode',

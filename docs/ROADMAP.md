@@ -59,3 +59,33 @@
   - **全局命令面板（`Ctrl+Shift+P` / `F1` / `>`）**：在 `QuickOpen` 内合入 20+ 项实时命令检索与快捷键键帽提示，文件检索同步补齐真实文件类型图标；
   - **现代编辑器标签栏**：支持鼠标拖拽重排顺序、中键点击关闭、打开标签溢出切换菜单（`Open Tabs`）及关闭右侧 / 关闭已保存 / 关闭全部右键批处理；
   - **Commit 一体化输入框 + Split 提交按钮 & Diff 连续浏览流**：Commit 输入框内嵌修订开关、历史下拉与 AI 工具条，主操作收敛为 `Commit | ▾` 分体按钮；Diff 工具栏新增 `F7 / Shift+F7` 上下差异块跳转、多变更文件连续翻页及行暂存点击反选。
+
+---
+
+## Phase 5：JetBrains Tier-1 原生肌肉记忆、导航中枢与实时 VCS 槽（已完成）
+
+- [x] **Search Everywhere 与零延迟导航中枢**：
+  - 支持双击 `Shift`（`Shift, Shift`）呼出统一 **随处搜索（`全部 | 文件 | 符号 | 操作` 四页签，`Tab` 键循环切页）**，新增宿主轻量符号扫描 `fs.symbols` 与 `Ctrl+Alt+Shift+N` 符号搜索；
+  - 新增 **`Ctrl+E` 最近的文件** 双栏速切弹窗（左列工具窗口直达 + 右列 MRU 最近文件，再按 `Ctrl+E` 一键切换 `仅看已修改`）；
+  - 新增 **`Ctrl+F12` 文件结构树**（基于 CodeMirror Lezer AST + 多语言词法双引擎，毫秒级提取类、接口、方法、函数、属性与标题，零 LSP 内存开销）；
+  - 升级顶部 **交互式目录面包屑**（点击任意父目录或当前文件名弹出同级目录/兄弟文件快速跳转菜单）与 **`Ctrl+G` 行[:列] 跳转浮条**。
+- [x] **JetBrains 默认键位预设与编辑器核心手感**：
+  - 设置页新增 **`键位预设方案：JetBrains（默认） | VS Code`** 与 **`自动保存策略：手动 | 切换焦点时 | 空闲自动保存`**；
+  - 原生实现 **`Ctrl+W / Ctrl+Shift+W` AST 语法树逐级扩选/缩选**（兼顾引号/括号内外层渐进选区）、**`Ctrl+D` 复制行/选区**、**`Ctrl+Y` 删除整行**、**`Alt+J` 选下一匹配词**、**`Alt+Shift+Up/Down` 移动代码行**、**`Shift+Enter` 任意位置开启缩进新行**、**`Ctrl+/` 多语言行/块注释切换**、**`Ctrl+R` 单文件替换直达** 及 **`Ctrl+F4` 关闭标签页**（全部通过 `fidelityGuard` 事务签名校验）。
+- [x] **实时 VCS 变更槽、右侧滚动条刻度条与剪贴板对比**：
+  - 编辑器行号旁实时对比 `HEAD` 渲染 `3px` 绿（新增）/ 蓝（修改）/ 三角（删除）变更色条，点击弹出 **Mini-Diff 悬浮窗**（支持上下变更块跳转、复制原代码与 **一键局部回滚该块**，`Ctrl+Z` 可撤销）；
+  - 编辑器右侧边缘新增 **Overview Stripe 鸟瞰刻度条**（实时标记 Git 变更位置与单文件搜索命中行，点击直达）；
+  - 编辑器选区/全文与文件树右键新增 **`与剪贴板比较（Compare with Clipboard）`** 并排差异审阅。
+
+---
+
+## Phase 6（规划中）：AI 防丢 Local History、多 Project 终端运行栏与 Shelf / Scratch
+
+- [ ] **Local History 本地历史快照时间轴**（独立于 Git 的宿主 Profile 内容寻址增量快照，防 AI 误改未提交文件）
+- [ ] **多 Project 自适应 Run Bar（就近构建清单探测 + 持久化 PTY 终端桥接）**
+- [ ] **Git Shelf 书签暂存架 & Scratch Files 临时草稿纸**
+
+## Phase 7（规划中）：CodeIntel 多项目多语言池化架构与实时诊断重构
+
+- [ ] **多项目/多语言 `(programRoot, languageId)` LSP 实例池 + Monorepo `workspaces` 数组/`pnpm-workspace.yaml` 修复 + 增量文档同步去 LCS**
+- [ ] **`publishDiagnostics` 实时波浪线诊断 + `Alt+6` Problems 面板 + `F2` 跳错 + `Alt+Enter` Quick Fix + `Shift+F6` 重命名 + `Ctrl+Alt+L` 格式化**

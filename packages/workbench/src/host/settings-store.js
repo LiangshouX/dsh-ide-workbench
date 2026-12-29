@@ -140,6 +140,8 @@ export const DEFAULT_SETTINGS = {
     fileTypes: {},
   },
   editor: {
+    keymap: 'jetbrains',
+    autoSave: 'off',
     fontSize: 13,
     sideBySide: true,
     highlight: true,
@@ -332,6 +334,8 @@ export function migrateLegacyShortcuts(value) {
  * default instead of reaching the panel as a broken control.
  */
 export const SETTINGS_DENSITIES = Object.freeze(['comfortable', 'compact'])
+export const SETTINGS_KEYMAPS = Object.freeze(['jetbrains', 'vscode'])
+export const SETTINGS_AUTOSAVE_MODES = Object.freeze(['off', 'focusChange', 'afterDelay'])
 
 /**
  * Take the settings that nothing reads out of a document.
@@ -377,6 +381,14 @@ export function migrateSettings(value) {
     value.ui = { ...DEFAULT_SETTINGS.ui }
   } else if (!SETTINGS_DENSITIES.includes(value.ui.density)) {
     value.ui.density = DEFAULT_SETTINGS.ui.density
+  }
+  if (isPlainObject(value.editor)) {
+    if (value.editor.keymap !== undefined && !SETTINGS_KEYMAPS.includes(value.editor.keymap)) {
+      value.editor.keymap = DEFAULT_SETTINGS.editor.keymap
+    }
+    if (value.editor.autoSave !== undefined && !SETTINGS_AUTOSAVE_MODES.includes(value.editor.autoSave)) {
+      value.editor.autoSave = DEFAULT_SETTINGS.editor.autoSave
+    }
   }
   return value
 }

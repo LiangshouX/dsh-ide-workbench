@@ -31,6 +31,7 @@ import {
 import { EditorSessionPool } from './editor-session-pool.js'
 import { StoreCache as BaseStoreCache } from './store-cache.js'
 import { NavigationHistory, isSvgPath } from './nav-history.js'
+import { buildClipboardUnifiedDiff } from './file-symbols.js'
 
 export const perfCounters = process.env.NODE_ENV !== 'production'
   ? { notify: 0, git: 0, gitSubprocesses: 0, fs: 0, stores: 0 }
@@ -121,6 +122,9 @@ export class WorkbenchStore {
     this.sessionPool = new EditorSessionPool(20)
     /** Cross-file / jump navigation history stack (Alt+Left / Alt+Right). */
     this.navHistory = new NavigationHistory(60)
+    this.autoSaveTimers = new Map()
+    this.activeEditorApi = null
+    this.symbolsToken = 0
     this.gitRequestToken = 0
     this.gitDetailToken = 0
     /** Request generation of the blame panel, so a stale answer cannot win. */
@@ -1600,15 +1604,213 @@ export class WorkbenchStore {
     }
   }
 
-  // ── quick open / command palette / settings modal ────────────────────
+  // ── quick open / search everywhere / recent files / structure ─────────
+  keymapPreset() {
+    return this.state.settings?.editor?.keymap === 'vscode' ? 'vscode' : 'jetbrains'
+  }
+
+  autoSaveMode() {
+    const mode = this.state.settings?.editor?.autoSave
+    return mode === 'focusChange' || mode === 'afterDelay' ? mode : 'off'
+  }
+
+  registerActiveEditorApi(api) {
+    this.activeEditorApi = api ?? null
+  }
+
+  getActiveEditorSymbols() {
+    try {
+      return this.activeEditorApi?.getSymbols?.() ?? []
+    } catch {
+      return []
+    }
+  }
+
   openQuickOpen(initialQuery = '') {
     const query = typeof initialQuery === 'string' ? initialQuery : ''
-    this.set({ quickOpen: true, quickOpenQuery: query, quickOpenIndex: 0 })
+    this.set({ quickOpen: true, quickOpenTab: 'files', quickOpenQuery: query, quickOpenIndex: 0 })
     void this.loadFileIndex()
   }
 
   openCommandPalette() {
-    this.set({ quickOpen: true, quickOpenQuery: '>', quickOpenIndex: 0 })
+    this.set({ quickOpen: true, quickOpenTab: 'actions', quickOpenQuery: '>', quickOpenIndex: 0 })
+  }
+
+  openSearchEverywhere(tab = 'all', initialQuery = '') {
+    const validTab = ['all', 'files', 'symbols', 'actions'].includes(tab) ? tab : 'all'
+    const query = typeof initialQuery === 'string' ? initialQuery : ''
+    this.set({
+      quickOpen: true,
+      quickOpenTab: validTab,
+      quickOpenQuery: query,
+      quickOpenIndex: 0,
+    })
+    void this.loadFileIndex()
+    if (validTab === 'all' || validTab === 'symbols') {
+      void this.loadWorkspaceSymbols(query)
+    }
+  }
+
+  setQuickOpenTab(tab) {
+    const validTab = ['all', 'files', 'symbols', 'actions'].includes(tab) ? tab : 'all'
+    let nextQuery = String(this.state.quickOpenQuery ?? '')
+    if (validTab !== 'actions' && nextQuery.trimStart().startsWith('>')) {
+      nextQuery = nextQuery.trimStart().slice(1).trimStart()
+    }
+    this.set({ quickOpenTab: validTab, quickOpenQuery: nextQuery, quickOpenIndex: 0 })
+    if (validTab === 'files' || validTab === 'all') void this.loadFileIndex()
+    if (validTab === 'symbols' || validTab === 'all') void this.loadWorkspaceSymbols(nextQuery)
+  }
+
+  async loadWorkspaceSymbols(query = '') {
+    if (this.state.root === '') return []
+    const token = ++this.symbolsToken
+    const requestedRoot = this.state.root
+    const cleanQuery = String(query ?? '').trim().replace(/^>/, '').trim()
+    this.set({ workspaceSymbolsLoading: true })
+    try {
+      const res = await hostCall('fs.symbols', { root: requestedRoot, query: cleanQuery, limit: 220 })
+      if (token !== this.symbolsToken || this.state.root !== requestedRoot) return this.state.workspaceSymbols
+      const list = Array.isArray(res?.symbols) ? res.symbols : []
+      this.set({ workspaceSymbols: list, workspaceSymbolsLoading: false })
+      return list
+    } catch {
+      if (token === this.symbolsToken) this.set({ workspaceSymbolsLoading: false })
+      return []
+    }
+  }
+
+  openRecentFiles(editedOnly = false) {
+    if (this.state.recentPopup?.open === true) {
+      this.toggleRecentEditedOnly()
+      return
+    }
+    this.set({ recentPopup: { open: true, editedOnly: editedOnly === true } })
+  }
+
+  closeRecentFiles() {
+    if (this.state.recentPopup?.open !== true) return
+    this.set({ recentPopup: { ...this.state.recentPopup, open: false } })
+  }
+
+  toggleRecentEditedOnly() {
+    const cur = this.state.recentPopup?.editedOnly === true
+    this.set({ recentPopup: { open: true, editedOnly: !cur } })
+  }
+
+  openFileStructure() {
+    const active = this.activeTab
+    if (active === null || active.kind !== 'file') return
+    this.set({ structurePopup: { open: true } })
+  }
+
+  closeFileStructure() {
+    if (this.state.structurePopup?.open !== true) return
+    this.set({ structurePopup: { open: false } })
+  }
+
+  #recordRecentFile(path, rel) {
+    if (typeof path !== 'string' || path === '') return
+    const cleanRel = typeof rel === 'string' && rel !== '' ? rel : this.relOf(path)
+    const entry = { path, rel: cleanRel, name: baseName(path) }
+    const filtered = (this.state.recentFiles ?? []).filter(item => item.path !== path)
+    this.set({ recentFiles: [entry, ...filtered].slice(0, 30) })
+  }
+
+  async ensureTabHeadContent(id, options = {}) {
+    const tab = this.state.tabs.find(item => item.id === id)
+    if (tab === undefined || tab.kind !== 'file') return
+    if (this.state.status?.isRepo !== true) {
+      if (tab.headContent !== null && tab.headContent !== undefined) {
+        this.#updateTab(id, { headContent: null, headOid: null })
+      }
+      return
+    }
+    const oid = this.state.status?.oid ?? 'HEAD'
+    if (options.force !== true && tab.headOid === oid && tab.headContent !== undefined) return
+    const rel = relativePathWithin(this.gitRoot, tab.path) ?? tab.rel
+    if (typeof rel !== 'string' || rel === '') return
+    const isUntracked = (this.state.status?.entries ?? []).some(e => e.path === rel && e.untracked === true)
+    if (isUntracked) {
+      this.#updateTab(id, { headContent: '', headOid: oid })
+      return
+    }
+    try {
+      const res = await hostCall('git.show', { root: this.gitRoot, rev: 'HEAD', path: rel })
+      const latest = this.state.tabs.find(item => item.id === id)
+      if (latest === undefined) return
+      const headText = typeof res?.content === 'string' ? normalizeNewlines(res.content) : null
+      this.#updateTab(id, { headContent: headText, headOid: oid })
+    } catch {
+      // File not yet committed in HEAD or route unavailable in isolated unit tests
+    }
+  }
+
+  async listBreadcrumbSiblings(dirRel = '') {
+    if (this.state.root === '') return []
+    const targetPath = dirRel === '' ? this.state.root : joinPath(this.state.root, dirRel)
+    try {
+      const res = await hostCall('fs.tree', { root: this.state.root, path: targetPath })
+      return Array.isArray(res?.entries) ? res.entries : []
+    } catch {
+      return []
+    }
+  }
+
+  async compareWithClipboard(options = {}) {
+    let clip = typeof options.clipboardText === 'string' ? options.clipboardText : null
+    if (clip === null) {
+      try {
+        clip = await globalThis.navigator?.clipboard?.readText?.()
+      } catch {
+        clip = null
+      }
+    }
+    if (typeof clip !== 'string' || clip === '') {
+      this.toast('info', this.t('jb.clipboardEmpty'))
+      return false
+    }
+    let label = typeof options.label === 'string' && options.label !== '' ? options.label : ''
+    let leftText = typeof options.text === 'string' ? options.text : null
+    if (leftText === null) {
+      const active = this.activeTab
+      if (active === null || active.kind !== 'file') return false
+      label = active.rel || active.name
+      leftText = typeof active.draft === 'string'
+        ? active.draft
+        : (typeof active.payload?.content === 'string' ? active.payload.content : '')
+    }
+    const diff = buildClipboardUnifiedDiff(label || 'Selection', leftText, clip)
+    if (diff === '') {
+      this.toast('info', this.t('jb.clipboardIdentical'))
+      return true
+    }
+    const tabId = `diff:clipboard:${label || 'selection'}`
+    const tabName = `${baseName(label || 'Selection')} <-> Clipboard`
+    const existing = this.state.tabs.find(t => t.id === tabId)
+    const tab = {
+      id: tabId,
+      kind: 'diff',
+      path: label || 'Clipboard',
+      rel: label || 'Clipboard',
+      name: tabName,
+      readOnly: true,
+      staged: false,
+      untracked: false,
+      against: null,
+      preview: false,
+      pinned: true,
+      loading: false,
+      error: null,
+      scrollTop: 0,
+      mode: this.state.commit.mode,
+      payload: { untracked: false, diff },
+    }
+    const tabs = existing !== undefined
+      ? this.state.tabs.map(item => (item.id === tabId ? tab : item))
+      : [...this.state.tabs, tab]
+    this.set({ tabs, activeId: tabId })
+    return true
   }
 
   openSettingsModal() {
@@ -1625,6 +1827,10 @@ export class WorkbenchStore {
 
   setQuickOpenQuery(query) {
     this.set({ quickOpenQuery: query, quickOpenIndex: 0 })
+    const tab = this.state.quickOpenTab
+    if ((tab === 'all' || tab === 'symbols') && !String(query ?? '').trimStart().startsWith('>')) {
+      void this.loadWorkspaceSymbols(query)
+    }
   }
 
   moveQuickOpen(delta) {
@@ -2639,6 +2845,7 @@ export class WorkbenchStore {
       if (this.#shouldAutoSelectOpened()) this.setSelectedPath(path)
       if (options.preview !== true) void this.pinTab(existing.id, { silent: true })
       this.#recordNav(path, options.line, options.column, !Number.isInteger(options.line))
+      this.#recordRecentFile(path, rel)
       void this.ensureTabContent(existing.id)
       this.persist()
       return
@@ -2692,6 +2899,7 @@ export class WorkbenchStore {
     }
     this.set({ tabs, activeId: tab.id })
     this.#recordNav(path, options.line, options.column, !Number.isInteger(options.line))
+    this.#recordRecentFile(path, rel)
     this.#syncBlameToTab(tab.id)
     if (this.#shouldAutoSelectOpened()) this.setSelectedPath(path)
     void this.ensureTabContent(tab.id)
@@ -2748,6 +2956,9 @@ export class WorkbenchStore {
           // all, so it must never keep the optimistic edit flag.
           ...(result.kind !== 'text' || result.truncated === true || result.readOnly === true || !editable ? { editing: false } : {}),
         })
+        if (result.kind === 'text' && this.state.status?.isRepo === true) {
+          void this.ensureTabHeadContent(id)
+        }
       } else if (tab.kind === 'diff') {
         const result = tab.compare !== undefined
           ? await call('git.diff-refs', { root: requestedGitRoot, a: tab.compare.a, b: tab.compare.b })
@@ -2792,10 +3003,18 @@ export class WorkbenchStore {
 
   activateTab(id) {
     if (!this.state.tabs.some(tab => tab.id === id)) return
+    const prevId = this.state.activeId
+    if (prevId !== null && prevId !== id && this.autoSaveMode() === 'focusChange') {
+      const prevTab = this.state.tabs.find(item => item.id === prevId)
+      if (prevTab?.kind === 'file' && prevTab.dirty === true) {
+        void this.saveTab(prevId)
+      }
+    }
     this.set({ activeId: id })
     const tab = this.state.tabs.find(item => item.id === id)
     if (tab?.kind === 'file') {
       this.#recordNav(tab.path, tab.revealLine ?? 1, tab.revealColumn ?? 1, true)
+      this.#recordRecentFile(tab.path, tab.rel)
       if (this.#shouldAutoSelectOpened()) this.setSelectedPath(tab.path)
     }
     // The panel annotates one document; another document closes it.
@@ -3000,6 +3219,19 @@ export class WorkbenchStore {
       }
     }
     if (Object.keys(patch).length > 0) this.set(patch)
+    if (dirty && this.autoSaveMode() === 'afterDelay') {
+      const prevTimer = this.autoSaveTimers.get(id)
+      if (prevTimer !== undefined) clearTimeout(prevTimer)
+      const timer = setTimeout(() => {
+        this.autoSaveTimers.delete(id)
+        void this.saveTab(id)
+      }, 1100)
+      timer.unref?.()
+      this.autoSaveTimers.set(id, timer)
+    } else if (!dirty && this.autoSaveTimers.has(id)) {
+      clearTimeout(this.autoSaveTimers.get(id))
+      this.autoSaveTimers.delete(id)
+    }
   }
 
   /** Throw the buffer away and return to the saved content. */

@@ -223,6 +223,12 @@ export function initialState() {
     quickOpen: false,
     quickOpenQuery: '',
     quickOpenIndex: 0,
+    quickOpenTab: 'files',
+    workspaceSymbols: [],
+    workspaceSymbolsLoading: false,
+    recentFiles: [],
+    recentPopup: { open: false, editedOnly: false },
+    structurePopup: { open: false },
     tabs: [],
     activeId: null,
     search: {

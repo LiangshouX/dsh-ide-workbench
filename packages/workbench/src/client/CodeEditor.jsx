@@ -53,7 +53,14 @@ import { findMatches, replaceAllMatches } from './find.js'
 import { extensionCompartment, keymapCompartment } from './editor-seam.js'
 import { fidelityGuard } from './editor-fidelity.js'
 import { blameField, blameGutter, blameMapOf, setBlameAnnotations } from './blame-gutter.js'
-import { ContextMenu, ErrorBoundary } from './ui.jsx'
+import { vcsChangesField, vcsChangeGutter, setVcsChanges, computeVcsChanges, rollbackVcsHunk } from './vcs-gutter.js'
+import {
+  extendAstSelection, shrinkAstSelection, duplicateLineOrSelection, deleteLineJetBrains,
+  moveLineDelta, startNewLineBelow, toggleLineComment,
+} from './jetbrains-editor.js'
+import { extractFileSymbols } from './file-symbols.js'
+import { ChevronDown, ChevronUp, ContextMenu, ErrorBoundary } from './ui.jsx'
+import { IconClose, IconRestore } from './icons.jsx'
 import { SLOT_KEYS } from '../contract/index.js'
 
 /**
@@ -76,6 +83,8 @@ const languageCompartment = new Compartment()
  * touch the undo history.
  */
 const blameCompartment = new Compartment()
+const vcsCompartment = new Compartment()
+const presetKeymapCompartment = new Compartment()
 
 /**
  * A callback that does nothing.
@@ -294,13 +303,44 @@ function selectionOf(view, match) {
  * @param {{onSaveRef: object, onFindRef: object, onFindInFilesRef: object, readOnly: boolean}} refs
  * @returns {Array<{key: string, run: Function}>} the keymap entries
  */
-export function editorKeymap({ onSaveRef, onFindRef, onFindInFilesRef, onSendToChatRef = NOOP_REF, readOnly }) {
+export function editorKeymap({
+  onSaveRef,
+  onFindRef,
+  onReplaceRef = NOOP_REF,
+  onFindInFilesRef,
+  onSendToChatRef = NOOP_REF,
+  onGoToLineRef = NOOP_REF,
+  pathRef = { current: '' },
+  keymapPreset = 'jetbrains',
+  readOnly,
+}) {
+  const jb = keymapPreset !== 'vscode'
+  const presetEntries = jb
+    ? [
+        { key: 'Mod-w', run: view => extendAstSelection(view) },
+        { key: 'Alt-w', run: view => extendAstSelection(view) },
+        { key: 'Mod-Shift-w', run: view => shrinkAstSelection(view) },
+        { key: 'Alt-Shift-w', run: view => shrinkAstSelection(view) },
+        { key: 'Mod-d', run: view => duplicateLineOrSelection(view, readOnly === true) },
+        { key: 'Mod-y', run: view => deleteLineJetBrains(view, readOnly === true) },
+        { key: 'Alt-j', run: view => selectNextOccurrence(view) },
+        { key: 'Mod-r', run: () => { onReplaceRef.current?.(); return true } },
+      ]
+    : [
+        { key: 'Mod-d', run: view => selectNextOccurrence(view) },
+        { key: 'Mod-h', run: () => { onReplaceRef.current?.(); return true } },
+      ]
+
   return [
     { key: 'Mod-s', run: () => { if (readOnly !== true) onSaveRef.current(); return true } },
     { key: 'Mod-f', run: () => { onFindRef.current?.(); return true } },
+    { key: 'Mod-g', run: () => { onGoToLineRef.current?.(); return true } },
     { key: 'Mod-Alt-f', run: () => { onFindInFilesRef.current?.(); return true } },
-    // Multi-cursor next occurrence selection (VS Code / Cursor standard Ctrl+D / Cmd+D)
-    { key: 'Mod-d', run: view => selectNextOccurrence(view) },
+    { key: 'Mod-/', run: view => toggleLineComment(view, pathRef.current ?? '', readOnly === true) },
+    { key: 'Shift-Enter', run: view => startNewLineBelow(view, readOnly === true) },
+    { key: 'Alt-Shift-ArrowUp', run: view => moveLineDelta(view, -1, readOnly === true) },
+    { key: 'Alt-Shift-ArrowDown', run: view => moveLineDelta(view, 1, readOnly === true) },
+    ...presetEntries,
     // AI-Native Send Selection to Chat (Cursor standard Ctrl+L / Cmd+L)
     {
       key: 'Mod-l',
@@ -453,12 +493,17 @@ export function editorExtensions(options = {}) {
     seam = null,
     readOnly = false,
     fontSize = 13,
+    keymapPreset = 'jetbrains',
     blameActive = false,
     buildBlameGutter = () => [],
+    buildVcsGutter = () => [],
+    pathRef = { current: '' },
     onSaveRef = NOOP_REF,
     onFindRef = NOOP_REF,
+    onReplaceRef = NOOP_REF,
     onFindInFilesRef = NOOP_REF,
     onSendToChatRef = NOOP_REF,
+    onGoToLineRef = NOOP_REF,
     onChangeRef = NOOP_REF,
     onCursorRef = NOOP_REF,
   } = options
@@ -511,14 +556,18 @@ export function editorExtensions(options = {}) {
     // shortcut could never fire. `keymap.of` is what turns the flat binding
     // list of the seam into an extension (see the reconfigure effect above).
     keymapCompartment.of(keymap.of(seam?.keymap ?? [])),
-    keymap.of([
-      ...editorKeymap({ onSaveRef, onFindRef, onFindInFilesRef, onSendToChatRef, readOnly }),
+    presetKeymapCompartment.of(keymap.of([
+      ...editorKeymap({
+        onSaveRef, onFindRef, onReplaceRef, onFindInFilesRef, onSendToChatRef, onGoToLineRef, pathRef, keymapPreset, readOnly,
+      }),
       ...editorKeymapRest(),
-    ]),
+    ])),
     // The grammar of the document (PERF-03). It is fetched on demand, so
     // the compartment starts empty and the editor renders without
     // highlighting until the package arrives.
     languageCompartment.of([]),
+    vcsChangesField,
+    vcsCompartment.of(buildVcsGutter()),
     // The annotate column: the field carries the annotation, the
     // compartment the gutter itself (it is switched on and off while the
     // document stays open, see `blame-gutter.js`).
@@ -556,24 +605,37 @@ export function editorExtensions(options = {}) {
  *   contract?: object, renderSlot?: Function }} props
  */
 export function CodeEditor({
-  value, path, fontSize = 13, resetToken = 0, readOnly = false, revealLine = null, revealColumn = null,
+  value, baseText = null, path, fontSize = 13, keymapPreset = 'jetbrains', resetToken = 0, readOnly = false, revealLine = null, revealColumn = null,
   sessionKey = null, getSession = null, saveSession = null, highlightEnabled = true,
-  onFindRequest, onFindInFiles, onReady, onChange, onSave, onCursor,
-  onSendToChat, onAnnotateBlame = null, annotateLabel = 'Annotate with Git Blame',
+  onFindRequest, onReplaceRequest, onFindInFiles, onReady, onChange, onSave, onCursor,
+  onSendToChat, onCompareClipboard = null, onOpenStructure = null,
+  onAnnotateBlame = null, annotateLabel = 'Annotate with Git Blame',
   blame = null, onBlameCommit = null, onBlameClose = null, closeAnnotateLabel = 'Close Git Blame',
-  chatLabels = {}, contract = null, renderSlot = null,
+  chatLabels = {}, jbLabels = {}, contract = null, renderSlot = null,
 }) {
   // The seam of the editor: the extensions, the key bindings and the commands
   // of the plugins arrive through it.
   const seam = contract?.editor ?? null
   const hostRef = useRef(null)
+  const stageRef = useRef(null)
   const viewRef = useRef(null)
   const pathRef = useRef(path)
   const [menu, setMenu] = useState(null)
+  const [vcsHunks, setVcsHunks] = useState([])
+  const [searchLines, setSearchLines] = useState([])
+  const [docLineCount, setDocLineCount] = useState(1)
+  const [vcsPopover, setVcsPopover] = useState(null)
+  const [goToOpen, setGoToOpen] = useState(false)
+  const [goToValue, setGoToValue] = useState('')
+  const goToInputRef = useRef(null)
   /** Bumped when the seam changes, so the context menu offers the new commands. */
   const [, setSeamVersion] = useState(0)
   const onSendToChatRef = useRef(onSendToChat)
   onSendToChatRef.current = onSendToChat
+  const onCompareClipboardRef = useRef(onCompareClipboard)
+  onCompareClipboardRef.current = onCompareClipboard
+  const onOpenStructureRef = useRef(onOpenStructure)
+  onOpenStructureRef.current = onOpenStructure
   // The annotate command belongs to the workbench, not to this buffer: the
   // ref keeps the menu of an already-open editor pointing at the current one.
   const onAnnotateBlameRef = useRef(onAnnotateBlame)
@@ -589,11 +651,28 @@ export function CodeEditor({
   const blameLines = Array.isArray(blame?.lines) ? blame.lines : []
   /** Build the annotate gutter; the click always goes through the live ref. */
   const buildBlameGutter = () => blameGutter(hash => onBlameCommitRef.current?.(hash))
+  const openVcsHunkPopover = (hunkIndex, markerRect) => {
+    const stageRect = stageRef.current?.getBoundingClientRect()
+    const top = stageRect && markerRect ? Math.max(8, Math.min(stageRect.height - 190, markerRect.top - stageRect.top - 6)) : 28
+    setVcsPopover({ index: hunkIndex, top })
+  }
+  const buildVcsGutter = () => vcsChangeGutter((hunkIndex, rect) => openVcsHunkPopover(hunkIndex, rect))
   const onChangeRef = useRef(onChange)
   const onSaveRef = useRef(onSave)
   const onCursorRef = useRef(onCursor)
   const onFindRef = useRef(onFindRequest)
+  const onReplaceRef = useRef(onReplaceRequest ?? onFindRequest)
   const onFindInFilesRef = useRef(onFindInFiles)
+  const onGoToLineRef = useRef(() => {
+    const v = viewRef.current
+    if (v) {
+      const head = v.state.selection.main.head
+      const ln = v.state.doc.lineAt(head)
+      setGoToValue(`${ln.number}:${head - ln.from + 1}`)
+    }
+    setGoToOpen(true)
+    setTimeout(() => { goToInputRef.current?.focus(); goToInputRef.current?.select?.() }, 0)
+  })
   const onReadyRef = useRef(onReady)
   const getSessionRef = useRef(getSession)
   const saveSessionRef = useRef(saveSession)
@@ -605,6 +684,7 @@ export function CodeEditor({
   onSaveRef.current = onSave
   onCursorRef.current = onCursor
   onFindRef.current = onFindRequest
+  onReplaceRef.current = onReplaceRequest ?? onFindRequest
   onFindInFilesRef.current = onFindInFiles
   onReadyRef.current = onReady
   pathRef.current = path
@@ -679,7 +759,7 @@ export function CodeEditor({
     }
     const range = view.state.selection.main
     const hasSelection = range.empty === false
-    if (!hasSelection) return
+    if (!hasSelection && typeof onCompareClipboardRef.current !== 'function' && typeof onOpenStructureRef.current !== 'function' && commandItems.length === 0) return
     event.preventDefault()
     const fromLine = view.state.doc.lineAt(range.from).number
     const toLine = view.state.doc.lineAt(range.to).number
@@ -702,12 +782,17 @@ export function CodeEditor({
       seam,
       readOnly,
       fontSize,
+      keymapPreset,
       blameActive,
       buildBlameGutter,
+      buildVcsGutter,
+      pathRef,
       onSaveRef,
       onFindRef,
+      onReplaceRef,
       onFindInFilesRef,
       onSendToChatRef,
+      onGoToLineRef,
       onChangeRef,
       onCursorRef,
     })
@@ -798,10 +883,12 @@ export function CodeEditor({
         } catch (error) {
           matches = []
           active = -1
+          setSearchLines([])
           clearQueryEffect()
           return { total: 0, active: -1, error: error instanceof Error ? error.message : String(error) }
         }
         active = matches.length > 0 ? 0 : -1
+        setSearchLines([...new Set(matches.slice(0, 120).map(m => m.line))])
         if (active >= 0) {
           setHighlight(query, options)
           view.dispatch({ selection: selectionOf(view, matches[active]), scrollIntoView: true })
@@ -851,9 +938,12 @@ export function CodeEditor({
       clear: () => {
         matches = []
         active = -1
+        setSearchLines([])
         clearQueryEffect()
       },
       focusFind: () => view.focus(),
+      openGoToLine: () => onGoToLineRef.current?.(),
+      getSymbols: () => extractFileSymbols(view.state.doc.toString(), pathRef.current, view.state),
     }
     onReadyRef.current?.(api)
     // The grammar of the document is fetched on demand (PERF-03): the editor
@@ -920,6 +1010,40 @@ export function CodeEditor({
     return () => { cancelled = true }
   }, [highlightEnabled, path])
 
+  useEffect(() => {
+    const view = viewRef.current
+    if (view === null) return
+    try {
+      view.dispatch({
+        effects: presetKeymapCompartment.reconfigure(keymap.of([
+          ...editorKeymap({
+            onSaveRef, onFindRef, onReplaceRef, onFindInFilesRef, onSendToChatRef, onGoToLineRef, pathRef, keymapPreset, readOnly,
+          }),
+          ...editorKeymapRest(),
+        ])),
+      })
+    } catch { /* gone */ }
+  }, [keymapPreset, readOnly])
+
+  useEffect(() => {
+    const view = viewRef.current
+    if (view === null) return undefined
+    const timer = setTimeout(() => {
+      if (viewRef.current !== view) return
+      const curText = view.state.doc.toString()
+      setDocLineCount(Math.max(1, view.state.doc.lines))
+      const computed = baseText === null || baseText === undefined
+        ? { hunks: [], lineMap: new Map() }
+        : computeVcsChanges(baseText, curText)
+      setVcsHunks(computed.hunks)
+      setVcsPopover(prev => (prev !== null && prev.index < computed.hunks.length ? prev : null))
+      try {
+        view.dispatch({ effects: setVcsChanges.of(computed) })
+      } catch { /* gone */ }
+    }, 65)
+    return () => clearTimeout(timer)
+  }, [baseText, value, path])
+
   // The annotation of the open document. The data arrives after the editor
   // mounted (the user right-clicks a line number, the host answers later), so
   // it is painted by an effect: the state field is replaced without touching
@@ -978,12 +1102,31 @@ export function CodeEditor({
       items.push(null)
     }
     if (menu.kind !== 'gutter' || menu.hasSelection === true) {
-      items.push({ key: 'send', text: chatLabels.send ?? 'Send to chat', action: sendSelection })
-      items.push({
-        key: 'copy',
-        text: chatLabels.copy ?? 'Copy',
-        action: () => { void navigator.clipboard.writeText(menu.text).catch(() => {}) },
-      })
+      if (menu.hasSelection === true) {
+        items.push({ key: 'send', text: chatLabels.send ?? 'Send to chat', action: sendSelection })
+        items.push({
+          key: 'copy',
+          text: chatLabels.copy ?? 'Copy',
+          action: () => { void navigator.clipboard.writeText(menu.text).catch(() => {}) },
+        })
+      }
+      if (typeof onCompareClipboardRef.current === 'function') {
+        items.push({
+          key: 'compare-clipboard',
+          text: jbLabels.compareClipboard ?? 'Compare with Clipboard',
+          action: () => {
+            onCompareClipboardRef.current?.(menu.hasSelection ? { text: menu.text, label: `${pathRef.current}:${menu.fromLine}-${menu.toLine}` } : {})
+          },
+        })
+      }
+      if (typeof onOpenStructureRef.current === 'function') {
+        items.push({
+          key: 'file-structure',
+          text: jbLabels.structure ?? 'File Structure',
+          shortcut: 'Ctrl+F12',
+          action: () => { onOpenStructureRef.current?.() },
+        })
+      }
     }
     if (commandItems.length > 0) {
       items.push(null, ...commandItems.map(item => ({
@@ -996,8 +1139,139 @@ export function CodeEditor({
     }
   }
 
-  return React.createElement(React.Fragment, null,
+  const activeHunk = vcsPopover !== null ? vcsHunks[vcsPopover.index] ?? null : null
+  const jumpToLine = (lineNum, colNum = 1) => {
+    const view = viewRef.current
+    if (!view) return
+    const pos = revealPosition(view.state, lineNum, colNum)
+    if (pos !== null) {
+      view.dispatch({ selection: { anchor: pos }, scrollIntoView: true })
+      view.focus()
+    }
+  }
+
+  return React.createElement('div', { className: 'iwb-codemirror-stage', ref: stageRef },
     React.createElement('div', { className: 'iwb-codemirror', ref: hostRef, onContextMenu }),
+    (vcsHunks.length > 0 || searchLines.length > 0)
+      ? React.createElement('div', { className: 'iwb-overview-ruler', 'aria-hidden': 'true' },
+          vcsHunks.map(hunk => React.createElement('button', {
+            key: `vcs:${hunk.id}:${hunk.startLine}`,
+            type: 'button',
+            tabIndex: -1,
+            className: `iwb-ruler-tick iwb-ruler-${hunk.kind}`,
+            style: { top: `${Math.min(98.5, Math.max(0.5, ((hunk.startLine - 1) / Math.max(1, docLineCount)) * 100))}%` },
+            title: `L${hunk.startLine}`,
+            onClick: () => jumpToLine(hunk.startLine),
+          })),
+          searchLines.map(ln => React.createElement('button', {
+            key: `hit:${ln}`,
+            type: 'button',
+            tabIndex: -1,
+            className: 'iwb-ruler-tick iwb-ruler-search',
+            style: { top: `${Math.min(98.5, Math.max(0.5, ((ln - 1) / Math.max(1, docLineCount)) * 100))}%` },
+            title: `L${ln}`,
+            onClick: () => jumpToLine(ln),
+          })),
+        )
+      : null,
+    activeHunk !== null
+      ? React.createElement('div', {
+          className: 'iwb-vcs-popover',
+          style: { top: `${vcsPopover.top}px` },
+          role: 'dialog',
+        },
+          React.createElement('div', { className: 'iwb-vcs-popover-bar' },
+            React.createElement('span', { className: `iwb-vcs-tag iwb-vcs-tag-${activeHunk.kind}` },
+              activeHunk.kind === 'added'
+                ? (jbLabels.vcsAdded ?? 'Added')
+                : (activeHunk.kind === 'deleted' ? (jbLabels.vcsDeleted ?? 'Deleted') : (jbLabels.vcsModified ?? 'Modified')),
+            ),
+            React.createElement('span', { className: 'iwb-diff-nav-count' }, `${vcsPopover.index + 1}/${vcsHunks.length}`),
+            React.createElement('button', {
+              type: 'button',
+              className: 'iwb-iconbtn',
+              disabled: vcsHunks.length <= 1,
+              onClick: () => {
+                const nextIdx = (vcsPopover.index - 1 + vcsHunks.length) % vcsHunks.length
+                setVcsPopover({ ...vcsPopover, index: nextIdx })
+                jumpToLine(vcsHunks[nextIdx].startLine)
+              },
+            }, React.createElement(ChevronUp, { size: 11 })),
+            React.createElement('button', {
+              type: 'button',
+              className: 'iwb-iconbtn',
+              disabled: vcsHunks.length <= 1,
+              onClick: () => {
+                const nextIdx = (vcsPopover.index + 1) % vcsHunks.length
+                setVcsPopover({ ...vcsPopover, index: nextIdx })
+                jumpToLine(vcsHunks[nextIdx].startLine)
+              },
+            }, React.createElement(ChevronDown, { size: 11 })),
+            React.createElement('span', { className: 'iwb-spacer' }),
+            !readOnly
+              ? React.createElement('button', {
+                  type: 'button',
+                  className: 'iwb-textbtn iwb-small',
+                  onClick: () => {
+                    if (viewRef.current) rollbackVcsHunk(viewRef.current, activeHunk)
+                    setVcsPopover(null)
+                  },
+                }, React.createElement(IconRestore, { width: 11, height: 11 }), React.createElement('span', null, jbLabels.vcsRollback ?? 'Rollback'))
+              : null,
+            activeHunk.oldLines.length > 0
+              ? React.createElement('button', {
+                  type: 'button',
+                  className: 'iwb-textbtn iwb-small',
+                  onClick: () => {
+                    void navigator.clipboard?.writeText(activeHunk.oldLines.join('\n')).catch(() => {})
+                  },
+                }, jbLabels.vcsCopyOld ?? 'Copy Original')
+              : null,
+            React.createElement('button', {
+              type: 'button',
+              className: 'iwb-iconbtn',
+              onClick: () => setVcsPopover(null),
+            }, React.createElement(IconClose, { width: 12, height: 12 })),
+          ),
+          activeHunk.oldLines.length > 0
+            ? React.createElement('pre', { className: 'iwb-vcs-popover-code' },
+                activeHunk.oldLines.slice(0, 12).map(l => `- ${l}`).join('\n'),
+              )
+            : null,
+        )
+      : null,
+    goToOpen
+      ? React.createElement('div', { className: 'iwb-goto-bar', role: 'dialog', 'aria-label': jbLabels.goToLine ?? 'Go to Line' },
+          React.createElement('span', { className: 'iwb-find-label' }, jbLabels.goToLine ?? 'Go to Line'),
+          React.createElement('input', {
+            ref: goToInputRef,
+            type: 'text',
+            className: 'iwb-find-input',
+            value: goToValue,
+            placeholder: jbLabels.goToLinePlaceholder ?? '120:8',
+            onChange: event => setGoToValue(event.target.value),
+            onKeyDown: event => {
+              if (event.key === 'Escape') {
+                event.preventDefault()
+                setGoToOpen(false)
+                viewRef.current?.focus()
+              } else if (event.key === 'Enter') {
+                event.preventDefault()
+                const m = /^\s*(\d+)(?::(\d+))?\s*$/.exec(goToValue)
+                if (m) {
+                  jumpToLine(Number.parseInt(m[1], 10), m[2] ? Number.parseInt(m[2], 10) : 1)
+                }
+                setGoToOpen(false)
+              }
+            },
+          }),
+          React.createElement('button', {
+            type: 'button',
+            className: 'iwb-iconbtn',
+            onClick: () => { setGoToOpen(false); viewRef.current?.focus() },
+          }, React.createElement(IconClose, { width: 12, height: 12 })),
+        )
+      : null,
     menu !== null
       ? React.createElement(ContextMenu, {
           x: menu.x,

@@ -7,17 +7,16 @@
  */
 import React, { useEffect, useRef, useState } from 'react'
 import { IconClose } from './icons.jsx'
+import { ChevronDown, ChevronRight } from './ui.jsx'
 
 /**
- * @param {{store: object, editor: object, readOnly?: boolean, seed?: {text: string, nonce: number}|null, onClose?: Function}} props
- *   `seed` is the text the bar was asked to start from (the selection of the
- *   moment when Ctrl+F was pressed); its `nonce` marks the request, so the
- *   same word selected twice still re-seeds the field.
+ * @param {{store: object, editor: object, readOnly?: boolean, seed?: {text: string, nonce: number}|null, replaceTick?: number, onClose?: Function}} props
  */
-export function FindBar({ store, editor, readOnly = false, seed = null, onClose }) {
+export function FindBar({ store, editor, readOnly = false, seed = null, replaceTick = 0, onClose }) {
   const t = store.t
   const [query, setQuery] = useState(seed?.text ?? '')
   const [replacement, setReplacement] = useState('')
+  const [replaceExpanded, setReplaceExpanded] = useState(true)
   const [caseSensitive, setCaseSensitive] = useState(false)
   const [wholeWord, setWholeWord] = useState(false)
   const [regexp, setRegexp] = useState(false)
@@ -25,6 +24,7 @@ export function FindBar({ store, editor, readOnly = false, seed = null, onClose 
   const [active, setActive] = useState(-1)
   const [error, setError] = useState(null)
   const inputRef = useRef(null)
+  const replaceInputRef = useRef(null)
   const timer = useRef(null)
 
   const options = { caseSensitive, wholeWord, regexp }
@@ -60,6 +60,16 @@ export function FindBar({ store, editor, readOnly = false, seed = null, onClose 
     inputRef.current?.select()
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [seed?.nonce])
+
+  useEffect(() => {
+    if (replaceTick > 0 && !readOnly) {
+      setReplaceExpanded(true)
+      setTimeout(() => {
+        replaceInputRef.current?.focus()
+        replaceInputRef.current?.select?.()
+      }, 0)
+    }
+  }, [replaceTick, readOnly])
 
   useEffect(() => {
     if (timer.current !== null) clearTimeout(timer.current)
@@ -132,6 +142,15 @@ export function FindBar({ store, editor, readOnly = false, seed = null, onClose 
     },
   },
     React.createElement('div', { className: 'iwb-find-row' },
+      readOnly !== true
+        ? React.createElement('button', {
+            type: 'button',
+            className: 'iwb-find-btn iwb-find-expand',
+            title: t('editor.replace'),
+            'aria-expanded': replaceExpanded,
+            onClick: () => setReplaceExpanded(v => !v),
+          }, replaceExpanded ? React.createElement(ChevronDown, { size: 11 }) : React.createElement(ChevronRight, { size: 11 }))
+        : null,
       React.createElement('span', { className: 'iwb-find-label' }, t('editor.find')),
       React.createElement('input', {
         ref: inputRef,
@@ -167,10 +186,11 @@ export function FindBar({ store, editor, readOnly = false, seed = null, onClose 
         onClick: close,
       }, React.createElement(IconClose, { width: 12, height: 12 })),
     ),
-    readOnly !== true
+    readOnly !== true && replaceExpanded
       ? React.createElement('div', { className: 'iwb-find-row' },
           React.createElement('span', { className: 'iwb-find-label' }, t('editor.replace')),
           React.createElement('input', {
+            ref: replaceInputRef,
             className: 'iwb-find-input',
             value: replacement,
             placeholder: t('editor.replacePlaceholder'),

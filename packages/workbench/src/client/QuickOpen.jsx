@@ -1,13 +1,17 @@
 /**
- * Ctrl+Shift+N / Ctrl+P Quick Open & Ctrl+Shift+P / `>` Command Palette.
- * File index comes from `fs.files`; commands execute live workbench actions.
+ * JetBrains Search Everywhere (`Shift, Shift`), File Quick Open (`Ctrl+Shift+N` / `Ctrl+P`),
+ * Workspace Symbol Search (`Ctrl+Alt+Shift+N`), & Command Palette (`Ctrl+Shift+P` / `>`).
  */
 import React, { useEffect, useMemo, useRef } from 'react'
-import { FileTypeIcon, IconCommand, IconGear, IconGit, IconReplace, IconSearch, IconSparkles, IconSplit, IconTerminal } from './icons.jsx'
+import {
+  FileTypeIcon, IconCode, IconCommand, IconGear, IconGit, IconOutline,
+  IconReplace, IconSearch, IconSparkles, IconSplit, IconTerminal,
+} from './icons.jsx'
 import { Kbd } from './ui.jsx'
+import { extractFileSymbols, symbolBadgeOf } from './file-symbols.js'
 
 /**
- * Extract CamelHumps / word-boundary initials from a file stem
+ * Extract CamelHumps / word-boundary initials from a file or symbol stem
  * (`MyComponentEditor.jsx` -> `mce`, `phase2-architecture.test.mjs` -> `p2atm`).
  *
  * @param {string} fileName
@@ -33,7 +37,6 @@ export function camelHumpsInitials(fileName) {
 export function quickScore(path, query) {
   const rawPath = String(path)
   const text = rawPath.toLowerCase()
-  // Strip optional `:line[:col]` jump suffix before matching file paths.
   const cleanQuery = String(query).trim().replace(/:\d+(?::\d+)?$/, '')
   const value = cleanQuery.toLowerCase()
   if (value === '') return 1
@@ -48,7 +51,6 @@ export function quickScore(path, query) {
   if (humps !== '' && humps.includes(value)) return 75
   if (text.endsWith(`/${value}`)) return 70
   if (text.includes(value)) return 60
-  // Subsequence: prefer matches inside the basename over scattered directory hits.
   let nameCursor = 0
   let nameMatched = true
   for (const char of value) {
@@ -67,7 +69,7 @@ export function quickScore(path, query) {
 }
 
 /**
- * Build the live Command Palette entries (`>` prefix or `Ctrl+Shift+P`).
+ * Build the live Command Palette / Actions entries (`>` prefix, `Ctrl+Shift+P`, or `Actions` tab).
  */
 export function buildWorkbenchCommands(store, state) {
   const t = store.t
@@ -75,6 +77,7 @@ export function buildWorkbenchCommands(store, state) {
   const activeTab = (state.tabs ?? []).find(tab => tab.id === state.activeId)
   const density = state.settings?.ui?.density === 'compact' ? 'compact' : 'comfortable'
   const entrySide = state.settings?.layout?.entrySide === 'left' ? 'left' : 'right'
+  const keymap = state.settings?.editor?.keymap === 'vscode' ? 'vscode' : 'jetbrains'
   return [
     {
       id: 'settings.open',
@@ -83,6 +86,48 @@ export function buildWorkbenchCommands(store, state) {
       shortcut: 'Ctrl+,',
       icon: React.createElement(IconGear, { width: 14, height: 14 }),
       run: () => store.openSettingsModal?.(),
+    },
+    {
+      id: 'jb.recentFiles',
+      category: t('jb.searchEverywhere'),
+      label: t('jb.recentFilesTitle'),
+      shortcut: 'Ctrl+E',
+      icon: React.createElement(IconCode, { width: 14, height: 14 }),
+      run: () => store.openRecentFiles?.(),
+    },
+    {
+      id: 'jb.fileStructure',
+      category: t('jb.searchEverywhere'),
+      label: t('jb.structureTitle'),
+      shortcut: 'Ctrl+F12',
+      icon: React.createElement(IconOutline, { width: 14, height: 14 }),
+      disabled: activeTab?.kind !== 'file',
+      run: () => store.openFileStructure?.(),
+    },
+    {
+      id: 'jb.goToSymbol',
+      category: t('jb.searchEverywhere'),
+      label: `${t('jb.searchEverywhere')}: ${t('jb.tabSymbols')}`,
+      shortcut: 'Ctrl+Alt+Shift+N',
+      icon: React.createElement(IconCode, { width: 14, height: 14 }),
+      run: () => store.openSearchEverywhere?.('symbols'),
+    },
+    {
+      id: 'jb.compareClipboard',
+      category: t('editor.edit'),
+      label: t('jb.compareWithClipboard'),
+      shortcut: '',
+      icon: React.createElement(IconSplit, { width: 14, height: 14 }),
+      disabled: activeTab?.kind !== 'file',
+      run: () => { void store.compareWithClipboard?.() },
+    },
+    {
+      id: 'editor.toggleKeymap',
+      category: t('settings.editorGroup'),
+      label: `${t('settings.keymap')}: ${keymap === 'jetbrains' ? 'VS Code' : 'JetBrains'}`,
+      shortcut: '',
+      icon: React.createElement(IconGear, { width: 14, height: 14 }),
+      run: () => { void store.updateSettings?.({ editor: { keymap: keymap === 'jetbrains' ? 'vscode' : 'jetbrains' } }) },
     },
     {
       id: 'search.findInFiles',
@@ -285,57 +330,142 @@ export function buildWorkbenchCommands(store, state) {
   ]
 }
 
+const SCOPE_ORDER = ['all', 'files', 'symbols', 'actions']
+
 export function QuickOpen({ store, state }) {
   const t = store.t
-  const index = state.quickOpenIndex
+  const index = state.quickOpenIndex ?? 0
   const inputRef = useRef(null)
   const rawQuery = String(state.quickOpenQuery ?? '')
-  const isCommandMode = rawQuery.trimStart().startsWith('>')
-  const commandNeedle = isCommandMode ? rawQuery.trimStart().slice(1).trim() : ''
+  const hasPrefixArrow = rawQuery.trimStart().startsWith('>')
+  const explicitTab = SCOPE_ORDER.includes(state.quickOpenTab) ? state.quickOpenTab : 'files'
+  const effectiveTab = hasPrefixArrow ? 'actions' : explicitTab
+  const needle = hasPrefixArrow ? rawQuery.trimStart().slice(1).trim() : rawQuery.trim()
 
   const commands = useMemo(
-    () => (isCommandMode ? buildWorkbenchCommands(store, state).filter(cmd => cmd.disabled !== true) : []),
+    () => ((effectiveTab === 'actions' || effectiveTab === 'all')
+      ? buildWorkbenchCommands(store, state).filter(cmd => cmd.disabled !== true)
+      : []),
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [isCommandMode, state.activeId, state.tabs, state.followAgent, state.blame?.open, state.status?.isRepo, state.settings, state.nav],
+    [effectiveTab, state.activeId, state.tabs, state.followAgent, state.blame?.open, state.status?.isRepo, state.settings, state.nav],
   )
 
-  const commandResults = useMemo(() => {
-    if (!isCommandMode) return []
-    if (commandNeedle === '') return commands
-    const scored = []
+  const openTabSymbols = useMemo(() => {
+    if (effectiveTab !== 'symbols' && effectiveTab !== 'all') return []
+    const out = []
+    for (const tab of state.tabs ?? []) {
+      if (tab.kind !== 'file') continue
+      const text = typeof tab.draft === 'string'
+        ? tab.draft
+        : (typeof tab.payload?.content === 'string' ? tab.payload.content : '')
+      if (text === '') continue
+      const rel = String(tab.rel ?? tab.name ?? '').replace(/\\/g, '/')
+      for (const sym of extractFileSymbols(text, tab.path, null)) {
+        out.push({ name: sym.name, kind: sym.kind, path: rel, line: sym.line })
+      }
+    }
+    return out
+  }, [effectiveTab, state.tabs])
+
+  const mergedSymbols = useMemo(() => {
+    if (effectiveTab !== 'symbols' && effectiveTab !== 'all') return []
+    const seen = new Set()
+    const combined = []
+    for (const item of [...openTabSymbols, ...(state.workspaceSymbols ?? [])]) {
+      const key = `${item.path}:${item.line}:${item.name}`
+      if (seen.has(key)) continue
+      seen.add(key)
+      combined.push(item)
+    }
+    return combined
+  }, [effectiveTab, openTabSymbols, state.workspaceSymbols])
+
+  const unifiedItems = useMemo(() => {
+    if (effectiveTab === 'actions') {
+      if (needle === '') return commands.map(cmd => ({ type: 'action', cmd, score: 1 }))
+      const scored = []
+      for (const cmd of commands) {
+        const score = Math.max(
+          quickScore(cmd.label, needle) ?? -1,
+          quickScore(`${cmd.category}/${cmd.label}`, needle) ?? -1,
+        )
+        if (score >= 0) scored.push({ type: 'action', cmd, score })
+      }
+      scored.sort((a, b) => b.score - a.score || a.cmd.label.localeCompare(b.cmd.label))
+      return scored
+    }
+
+    if (effectiveTab === 'files') {
+      const scored = []
+      for (const path of state.fileIndex ?? []) {
+        const score = quickScore(path, rawQuery)
+        if (score === null) continue
+        scored.push({ type: 'file', path, score })
+      }
+      scored.sort((l, r) => r.score - l.score || l.path.length - r.path.length || l.path.localeCompare(r.path))
+      return scored.slice(0, 100)
+    }
+
+    if (effectiveTab === 'symbols') {
+      const scored = []
+      for (const sym of mergedSymbols) {
+        const score = needle === '' ? 1 : quickScore(sym.name, needle)
+        if (score === null) continue
+        scored.push({ type: 'symbol', sym, score })
+      }
+      scored.sort((a, b) => b.score - a.score || a.sym.name.length - b.sym.name.length || a.sym.name.localeCompare(b.sym.name))
+      return scored.slice(0, 120)
+    }
+
+    // `all` (Search Everywhere): combine Actions + Files + Symbols
+    const items = []
+    if (needle === '') {
+      // Show recent / open files first, then top actions, then workspace files
+      const recentPaths = (state.recentFiles ?? []).map(r => r.rel).filter(Boolean)
+      const seenFiles = new Set()
+      for (const rel of [...recentPaths, ...(state.fileIndex ?? []).slice(0, 25)]) {
+        if (seenFiles.has(rel)) continue
+        seenFiles.add(rel)
+        items.push({ type: 'file', path: rel, score: 90 })
+        if (items.length >= 12) break
+      }
+      for (const cmd of commands.slice(0, 10)) {
+        items.push({ type: 'action', cmd, score: 80 })
+      }
+      for (const sym of mergedSymbols.slice(0, 15)) {
+        items.push({ type: 'symbol', sym, score: 70 })
+      }
+      return items
+    }
+
     for (const cmd of commands) {
       const score = Math.max(
-        quickScore(cmd.label, commandNeedle) ?? -1,
-        quickScore(`${cmd.category}/${cmd.label}`, commandNeedle) ?? -1,
+        quickScore(cmd.label, needle) ?? -1,
+        quickScore(`${cmd.category}/${cmd.label}`, needle) ?? -1,
       )
-      if (score < 0) continue
-      scored.push({ cmd, score })
+      if (score >= 0) items.push({ type: 'action', cmd, score: score + 2 })
     }
-    scored.sort((a, b) => b.score - a.score || a.cmd.label.localeCompare(b.cmd.label))
-    return scored.map(item => item.cmd)
-  }, [isCommandMode, commands, commandNeedle])
-
-  const results = useMemo(() => {
-    if (isCommandMode) return []
-    const scored = []
-    for (const path of state.fileIndex) {
+    for (const path of state.fileIndex ?? []) {
       const score = quickScore(path, rawQuery)
-      if (score === null) continue
-      scored.push({ path, score })
+      if (score !== null) items.push({ type: 'file', path, score: score + 4 })
     }
-    scored.sort((left, right) => right.score - left.score || left.path.length - right.path.length || left.path.localeCompare(right.path))
-    return scored.slice(0, 100).map(item => item.path)
-  }, [isCommandMode, state.fileIndex, rawQuery])
+    for (const sym of mergedSymbols) {
+      const score = quickScore(sym.name, needle)
+      if (score !== null) items.push({ type: 'symbol', sym, score })
+    }
+    items.sort((a, b) => b.score - a.score)
+    return items.slice(0, 100)
+  }, [effectiveTab, commands, state.fileIndex, state.recentFiles, mergedSymbols, needle, rawQuery])
 
-  const totalItems = isCommandMode ? commandResults.length : results.length
+  const totalItems = unifiedItems.length
 
   useEffect(() => {
     if (state.quickOpen !== true) return
     inputRef.current?.focus()
-  }, [state.quickOpen])
+  }, [state.quickOpen, effectiveTab])
 
   useEffect(() => {
-    if (index >= totalItems) store.set({ quickOpenIndex: Math.max(0, totalItems - 1) })
+    if (index >= totalItems) store.set?.({ quickOpenIndex: Math.max(0, totalItems - 1) })
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [totalItems])
 
@@ -345,71 +475,136 @@ export function QuickOpen({ store, state }) {
   const openFile = (rel) => {
     if (rel === undefined) return
     const lineSuffix = /(:\d+(?::\d+)?)$/.exec(rawQuery.trim())
-    store.openQuickOpenSelection(lineSuffix !== null ? `${rel}${lineSuffix[1]}` : rel)
+    store.openQuickOpenSelection?.(lineSuffix !== null ? `${rel}${lineSuffix[1]}` : rel)
+  }
+
+  const openSymbol = (sym) => {
+    if (!sym) return
+    store.openQuickOpenSelection?.(`${sym.path}:${sym.line}`)
   }
 
   const runCommand = (cmd) => {
     if (cmd === undefined) return
-    store.closeQuickOpen()
+    store.closeQuickOpen?.()
     cmd.run?.()
   }
 
+  const activateEntry = (entry) => {
+    if (!entry) return
+    if (entry.type === 'action') runCommand(entry.cmd)
+    else if (entry.type === 'symbol') openSymbol(entry.sym)
+    else openFile(entry.path)
+  }
+
+  const switchTab = (nextTab) => {
+    if (typeof store.setQuickOpenTab === 'function') {
+      store.setQuickOpenTab(nextTab)
+    } else if (nextTab === 'actions') {
+      store.setQuickOpenQuery?.('>')
+    } else {
+      store.setQuickOpenQuery?.('')
+    }
+    inputRef.current?.focus()
+  }
+
+  const headerTitle = effectiveTab === 'actions'
+    ? t('quickOpen.commandsTitle')
+    : (effectiveTab === 'all'
+        ? t('jb.searchEverywhere')
+        : (effectiveTab === 'symbols' ? t('jb.tabSymbols') : t('quickOpen.title')))
+
+  const placeholder = effectiveTab === 'actions'
+    ? t('quickOpen.commandsPlaceholder')
+    : (effectiveTab === 'all'
+        ? t('jb.searchAllPlaceholder')
+        : (effectiveTab === 'symbols' ? t('jb.searchSymbolsPlaceholder') : t('quickOpen.placeholder')))
+
+  const emptyMessage = effectiveTab === 'actions'
+    ? t('quickOpen.commandsEmpty')
+    : (effectiveTab === 'symbols'
+        ? (state.workspaceSymbolsLoading === true ? t('common.loading') : t('jb.symbolsEmpty'))
+        : (state.fileIndexLoading === true && (state.fileIndex ?? []).length === 0 ? t('common.loading') : t('quickOpen.empty')))
+
   return React.createElement('div', {
     className: 'iwb-quick-backdrop',
-    onMouseDown: event => { if (event.target === event.currentTarget) store.closeQuickOpen() },
+    onMouseDown: event => { if (event.target === event.currentTarget) store.closeQuickOpen?.() },
   },
     React.createElement('div', {
-      className: 'iwb-quick',
+      className: 'iwb-quick iwb-search-everywhere',
       role: 'dialog',
       'aria-modal': 'true',
-      'aria-label': isCommandMode ? t('quickOpen.commandsTitle') : t('quickOpen.title'),
+      'aria-label': headerTitle,
     },
+      React.createElement('div', { className: 'iwb-se-tabs', role: 'tablist' },
+        [
+          ['all', t('jb.tabAll')],
+          ['files', t('jb.tabFiles')],
+          ['symbols', t('jb.tabSymbols')],
+          ['actions', t('jb.tabActions')],
+        ].map(([tabId, label]) => React.createElement('button', {
+          key: tabId,
+          type: 'button',
+          role: 'tab',
+          'aria-selected': effectiveTab === tabId,
+          className: `iwb-se-tab ${effectiveTab === tabId ? 'iwb-on' : ''}`,
+          onClick: () => switchTab(tabId),
+        }, label)),
+        React.createElement('span', { className: 'iwb-spacer' }),
+        React.createElement('span', { className: 'iwb-se-shortcut-hint' }, 'Shift+Shift'),
+      ),
       React.createElement('div', { className: 'iwb-quick-head' },
         React.createElement('span', { className: 'iwb-quick-lead-icon', 'aria-hidden': true },
-          isCommandMode
+          effectiveTab === 'actions'
             ? React.createElement(IconCommand, { width: 14, height: 14 })
             : React.createElement(IconSearch, { width: 14, height: 14 }),
         ),
-        React.createElement('span', { className: 'iwb-quick-title' },
-          isCommandMode ? t('quickOpen.commandsTitle') : t('quickOpen.title'),
-        ),
+        React.createElement('span', { className: 'iwb-quick-title' }, headerTitle),
         React.createElement('input', {
           ref: inputRef,
           className: 'iwb-quick-input',
           value: rawQuery,
-          placeholder: isCommandMode ? t('quickOpen.commandsPlaceholder') : t('quickOpen.placeholder'),
+          placeholder,
           spellCheck: false,
-          onChange: event => store.setQuickOpenQuery(event.target.value),
+          onChange: event => store.setQuickOpenQuery?.(event.target.value),
           onKeyDown: event => {
-            if (event.key === 'ArrowDown') { event.preventDefault(); store.moveQuickOpen(1) }
-            else if (event.key === 'ArrowUp') { event.preventDefault(); store.moveQuickOpen(-1) }
-            else if (event.key === 'Enter') {
+            if (event.key === 'Tab') {
               event.preventDefault()
-              if (isCommandMode) runCommand(commandResults[active])
-              else openFile(results[active])
+              const curIdx = SCOPE_ORDER.indexOf(effectiveTab)
+              const nextIdx = (curIdx + (event.shiftKey ? -1 : 1) + SCOPE_ORDER.length) % SCOPE_ORDER.length
+              switchTab(SCOPE_ORDER[nextIdx])
+            } else if (event.key === 'ArrowDown') {
+              event.preventDefault()
+              store.moveQuickOpen?.(1)
+            } else if (event.key === 'ArrowUp') {
+              event.preventDefault()
+              store.moveQuickOpen?.(-1)
+            } else if (event.key === 'Enter') {
+              event.preventDefault()
+              activateEntry(unifiedItems[active])
+            } else if (event.key === 'Escape') {
+              event.preventDefault()
+              store.closeQuickOpen?.()
             }
-            else if (event.key === 'Escape') { event.preventDefault(); store.closeQuickOpen() }
           },
         }),
         React.createElement('button', {
           type: 'button',
-          className: `iwb-quick-mode-pill ${isCommandMode ? 'iwb-on' : ''}`,
+          className: `iwb-quick-mode-pill ${effectiveTab === 'actions' ? 'iwb-on' : ''}`,
           title: t('quickOpen.commandsToggle'),
-          onClick: () => {
-            store.setQuickOpenQuery(isCommandMode ? '' : '>')
-            inputRef.current?.focus()
-          },
+          onClick: () => switchTab(effectiveTab === 'actions' ? 'files' : 'actions'),
         }, '>'),
       ),
       React.createElement('div', { className: 'iwb-quick-list' },
-        isCommandMode
-          ? (commandResults.length === 0
-              ? React.createElement('div', { className: 'iwb-quick-empty' }, t('quickOpen.commandsEmpty'))
-              : commandResults.map((cmd, position) => React.createElement('button', {
-                  key: cmd.id,
+        unifiedItems.length === 0
+          ? React.createElement('div', { className: 'iwb-quick-empty' }, emptyMessage)
+          : unifiedItems.map((entry, position) => {
+              if (entry.type === 'action') {
+                const { cmd } = entry
+                return React.createElement('button', {
+                  key: `act:${cmd.id}`,
                   type: 'button',
                   className: `iwb-quick-row iwb-quick-cmd-row ${position === active ? 'iwb-selected' : ''}`,
-                  onMouseEnter: () => store.set({ quickOpenIndex: position }),
+                  onMouseEnter: () => store.set?.({ quickOpenIndex: position }),
                   onClick: () => runCommand(cmd),
                 },
                   React.createElement('span', { className: 'iwb-quick-cmd-icon' }, cmd.icon),
@@ -417,29 +612,40 @@ export function QuickOpen({ store, state }) {
                   React.createElement('span', { className: 'iwb-quick-name' }, cmd.label),
                   React.createElement('span', { className: 'iwb-spacer' }),
                   cmd.shortcut !== '' ? React.createElement(Kbd, null, cmd.shortcut) : null,
-                )))
-          : (state.fileIndexLoading === true && state.fileIndex.length === 0
-              ? React.createElement('div', { className: 'iwb-quick-empty' }, t('common.loading'))
-              : (results.length === 0
-                  ? React.createElement('div', { className: 'iwb-quick-empty' }, t('quickOpen.empty'))
-                  : results.map((path, position) => {
-                      const fileName = path.slice(path.lastIndexOf('/') + 1)
-                      return React.createElement('button', {
-                        key: path,
-                        type: 'button',
-                        className: `iwb-quick-row ${position === active ? 'iwb-selected' : ''}`,
-                        onMouseEnter: () => store.set({ quickOpenIndex: position }),
-                        onClick: () => openFile(path),
-                      },
-                        React.createElement(FileTypeIcon, { path: fileName, size: 14 }),
-                        React.createElement('span', { className: 'iwb-quick-name' }, fileName),
-                        React.createElement('span', { className: 'iwb-quick-dir' }, path.includes('/') ? path.slice(0, path.lastIndexOf('/')) : ''),
-                      )
-                    }))),
+                )
+              }
+              if (entry.type === 'symbol') {
+                const { sym } = entry
+                return React.createElement('button', {
+                  key: `sym:${sym.path}:${sym.line}:${sym.name}`,
+                  type: 'button',
+                  className: `iwb-quick-row ${position === active ? 'iwb-selected' : ''}`,
+                  onMouseEnter: () => store.set?.({ quickOpenIndex: position }),
+                  onClick: () => openSymbol(sym),
+                },
+                  React.createElement('span', { className: `iwb-sym-badge iwb-sym-${sym.kind}` }, symbolBadgeOf(sym.kind)),
+                  React.createElement('span', { className: 'iwb-quick-name' }, sym.name),
+                  React.createElement('span', { className: 'iwb-quick-dir' }, `${sym.path}:${sym.line}`),
+                )
+              }
+              const { path } = entry
+              const fileName = path.slice(path.lastIndexOf('/') + 1)
+              return React.createElement('button', {
+                key: `file:${path}`,
+                type: 'button',
+                className: `iwb-quick-row ${position === active ? 'iwb-selected' : ''}`,
+                onMouseEnter: () => store.set?.({ quickOpenIndex: position }),
+                onClick: () => openFile(path),
+              },
+                React.createElement(FileTypeIcon, { path: fileName, size: 14 }),
+                React.createElement('span', { className: 'iwb-quick-name' }, fileName),
+                React.createElement('span', { className: 'iwb-quick-dir' }, path.includes('/') ? path.slice(0, path.lastIndexOf('/')) : ''),
+              )
+            }),
       ),
       React.createElement('div', { className: 'iwb-quick-foot' },
-        `${totalItems} · ${isCommandMode ? t('quickOpen.commandsHint') : t('quickOpen.hint')}`,
-        !isCommandMode && state.fileIndexError !== null ? ` · ${state.fileIndexError}` : '',
+        `${totalItems} · ${effectiveTab === 'actions' ? t('quickOpen.commandsHint') : t('quickOpen.hint')}`,
+        effectiveTab === 'files' && state.fileIndexError !== null && state.fileIndexError !== undefined ? ` · ${state.fileIndexError}` : '',
       ),
     ),
   )

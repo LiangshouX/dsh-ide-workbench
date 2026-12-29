@@ -43,6 +43,7 @@ import {
   appendIgnore, createEntry, deleteEntries, duplicateEntry, moveEntries, renameEntry,
 } from './host/fileops.js'
 import { listFiles, searchFiles } from './host/search.js'
+import { scanWorkspaceSymbols } from './host/symbols.js'
 import { replaceInFiles } from './host/replace.js'
 import { StatusCache } from './host/status-cache.js'
 import { guardEmitter } from './host/guard.js'
@@ -528,6 +529,14 @@ export function apply(ctx) {
     'fs.files': async (payload) => {
       const env = await repoEnv(payload)
       return listFiles(env)
+    },
+
+    'fs.symbols': async (payload) => {
+      const env = await repoEnv(payload)
+      return scanWorkspaceSymbols(env, {
+        query: typeof payload?.query === 'string' ? payload.query : '',
+        limit: optionalInteger(payload, 'limit', 200),
+      })
     },
 
     'fs.stat': async (payload) => {

@@ -21,6 +21,7 @@ import { TerminalPanel } from './TerminalPanel.jsx'
 import { EditorArea } from './EditorArea.jsx'
 import { SettingsForm } from './SettingsPanel.jsx'
 import { QuickOpen } from './QuickOpen.jsx'
+import { RecentFilesModal, FileStructureModal } from './JetBrainsPopups.jsx'
 import { SearchPopup } from './SearchPopup.jsx'
 import { ChevronDown, ContextMenu, ConfirmModal, ErrorBoundary, Kbd, Toast } from './ui.jsx'
 import { baseName } from './util.js'
@@ -612,6 +613,17 @@ export function Workbench({ store, visible = true, renderSlot = null }) {
     window.addEventListener('pointerup', up)
   }
 
+  useEffect(() => {
+    if (typeof window === 'undefined' || typeof window.addEventListener !== 'function') return undefined
+    const onBlur = () => {
+      if (store.autoSaveMode?.() === 'focusChange') {
+        void store.saveDirtyTabs?.()
+      }
+    }
+    window.addEventListener('blur', onBlur)
+    return () => window.removeEventListener('blur', onBlur)
+  }, [store])
+
   let left = null
   if (state.layout.left !== null && state.layout.left !== undefined) {
     left = React.createElement('div', {
@@ -682,6 +694,8 @@ export function Workbench({ store, visible = true, renderSlot = null }) {
       : null,
     React.createElement(ConfirmModal, { dialog: state.confirm, onClose: () => store.dismissConfirm() }),
     React.createElement(QuickOpen, { store, state }),
+    React.createElement(RecentFilesModal, { store, state }),
+    React.createElement(FileStructureModal, { store, state }),
     // Find in Files is a popup over the whole workbench (PRD-v5 FIND-01):
     // it is a tool, not a document, so it takes no tab and hides no code.
     React.createElement(SearchPopup, { store }),

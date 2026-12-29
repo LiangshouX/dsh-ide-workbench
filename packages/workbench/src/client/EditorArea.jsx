@@ -240,23 +240,39 @@ function FilePreview({ store, slice, tab, onEditorReady, onFindRequest, onFindIn
     },
     highlightEnabled,
     value: editable ? (tab.draft ?? saved) : text,
+    baseText: tab.headContent ?? null,
     path: tab.path,
     fontSize: slice.fontSize,
+    keymapPreset: store.keymapPreset?.() ?? 'jetbrains',
     resetToken: tab.resetToken ?? 0,
     revealLine: tab.revealLine,
     revealColumn: tab.revealColumn ?? null,
     readOnly: !editable,
     onFindRequest,
+    onReplaceRequest: () => onFindRequest?.({ replace: true }),
     onFindInFiles,
     onReady: onEditorReady,
     onChange: editable ? ((value, cursor) => store.updateDraft(tab.id, value, cursor)) : undefined,
     onSave: editable ? (() => { void store.saveTab(tab.id) }) : undefined,
     onCursor: position => store.setCursor(position),
     onSendToChat: selection => store.sendSelectionToChat({ path: tab.path, rel: tab.rel, ...selection }),
+    onCompareClipboard: opts => { void store.compareWithClipboard?.(opts) },
+    onOpenStructure: () => store.openFileStructure?.(),
     onAnnotateBlame: annotateBlame,
     annotateLabel: t('blame.annotate'),
     ...blameProps,
     chatLabels: { send: t('chat.sendToChat'), copy: t('common.copy') },
+    jbLabels: {
+      compareClipboard: t('jb.compareWithClipboard'),
+      structure: t('jb.structureTitle'),
+      goToLine: t('jb.goToLine'),
+      goToLinePlaceholder: t('jb.goToLinePlaceholder'),
+      vcsRollback: t('jb.vcsRollback'),
+      vcsCopyOld: t('jb.vcsCopyOld'),
+      vcsAdded: t('jb.vcsAdded'),
+      vcsModified: t('jb.vcsModified'),
+      vcsDeleted: t('jb.vcsDeleted'),
+    },
     contract,
     renderSlot,
   })
@@ -535,7 +551,7 @@ function TabBar({ store, slice }) {
               action: () => store.splitEditorRight?.(menu.tab.id),
             },
             null,
-            { key: 'close', text: t('common.close'), shortcut: 'Ctrl+W', action: () => store.closeTab(menu.tab.id) },
+            { key: 'close', text: t('common.close'), shortcut: (store.keymapPreset?.() ?? 'jetbrains') === 'vscode' ? 'Ctrl+W' : 'Ctrl+F4', action: () => store.closeTab(menu.tab.id) },
             { key: 'others', text: t('common.closeOthers'), disabled: slice.tabs.length <= 1, action: () => store.closeOtherTabs(menu.tab.id) },
             {
               key: 'close-right', text: t('common.closeRight'),
@@ -575,21 +591,37 @@ export function breadcrumbOverflows(breadcrumb, measure) {
  * @param {'visible'|'full'} mode 'visible' for the breadcrumb, 'full' for the measure
  * @returns {Array<React.ReactElement>} the parts
  */
-function breadcrumbParts(directories, middle, fileSegment, mode) {
+function breadcrumbParts(directories, middle, fileSegment, mode, onCrumbClick = null) {
   const full = mode === 'full'
+  const interactive = !full && typeof onCrumbClick === 'function'
   const parts = []
   if (directories.length > 0) {
-    parts.push(React.createElement('span', { key: 'head' }, directories[0]))
-    // The separator only exists when the middle segments follow it.
+    const headRel = directories[0]
+    parts.push(interactive
+      ? React.createElement('button', {
+          key: 'head',
+          type: 'button',
+          className: 'iwb-crumb-btn',
+          onClick: event => onCrumbClick(headRel, '', event),
+        }, directories[0])
+      : React.createElement('span', { key: 'head' }, directories[0]))
     if (middle.length > 0) {
       parts.push(React.createElement('span', { key: 'head-sep', className: 'iwb-sep' }, '›'))
     }
   }
   middle.forEach((segment, index) => {
-    parts.push(React.createElement('span', {
-      key: `mid-${index}`,
-      className: full ? undefined : 'iwb-crumb-mid',
-    }, segment))
+    const dirRel = directories.slice(0, index + 2).join('/')
+    parts.push(interactive
+      ? React.createElement('button', {
+          key: `mid-${index}`,
+          type: 'button',
+          className: full ? undefined : 'iwb-crumb-mid',
+          onClick: event => onCrumbClick(dirRel, '', event),
+        }, segment)
+      : React.createElement('span', {
+          key: `mid-${index}`,
+          className: full ? undefined : 'iwb-crumb-mid',
+        }, segment))
     if (index < middle.length - 1) {
       parts.push(React.createElement('span', {
         key: `mid-sep-${index}`,
@@ -603,13 +635,22 @@ function breadcrumbParts(directories, middle, fileSegment, mode) {
   if (directories.length > 0) {
     parts.push(React.createElement('span', { key: 'file-sep', className: 'iwb-sep' }, '›'))
   }
-  parts.push(React.createElement('b', { key: 'file' }, fileSegment))
+  const parentDirRel = directories.join('/')
+  parts.push(interactive
+    ? React.createElement('button', {
+        key: 'file',
+        type: 'button',
+        className: 'iwb-crumb-btn iwb-crumb-file',
+        onClick: event => onCrumbClick(parentDirRel, fileSegment, event),
+      }, React.createElement('b', null, fileSegment))
+    : React.createElement('b', { key: 'file' }, fileSegment))
   return parts
 }
 
 function EditorToolbar({ store, tab }) {
   const t = store.t
   const [diffMenu, setDiffMenu] = useState(null)
+  const [crumbMenu, setCrumbMenu] = useState(null)
   const [overflow, setOverflow] = useState(false)
   const [compact, setCompact] = useState(false)
   const breadcrumbRef = useRef(null)
@@ -751,6 +792,19 @@ function EditorToolbar({ store, tab }) {
   const dirtyBadge = dirty
     ? React.createElement('span', { className: 'iwb-toolbar-dirty', title: t('editor.dirty') }, t('editor.dirty'))
     : null
+  const openBreadcrumbMenu = (dirRel, activeFileName, event) => {
+    if (typeof store.listBreadcrumbSiblings !== 'function') return
+    const rect = event.currentTarget.getBoundingClientRect()
+    void store.listBreadcrumbSiblings(dirRel).then((entries) => {
+      setCrumbMenu({
+        x: rect.left,
+        y: rect.bottom + 4,
+        dirRel,
+        activeFileName,
+        entries,
+      })
+    })
+  }
   return React.createElement('div', {
     className: 'iwb-editor-toolbar',
     'data-overflow': overflow === true ? 'true' : undefined,
@@ -760,7 +814,7 @@ function EditorToolbar({ store, tab }) {
     ref: toolbarRef,
   },
     React.createElement('div', { className: 'iwb-breadcrumb', title: tab.path, ref: breadcrumbRef },
-      ...breadcrumbParts(directories, middle, fileSegment, 'visible'),
+      ...breadcrumbParts(directories, middle, fileSegment, 'visible', openBreadcrumbMenu),
       dirtyBadge,
       // The uncollapsed path, measured but never shown.
       React.createElement('span', { className: 'iwb-breadcrumb-measure', 'aria-hidden': 'true' },
@@ -768,6 +822,31 @@ function EditorToolbar({ store, tab }) {
         dirtyBadge,
       ),
     ),
+    crumbMenu !== null
+      ? React.createElement(ContextMenu, {
+          x: crumbMenu.x,
+          y: crumbMenu.y,
+          onClose: () => setCrumbMenu(null),
+          items: crumbMenu.entries.length === 0
+            ? [{ key: 'empty', text: t('jb.breadcrumbEmpty'), disabled: true }]
+            : crumbMenu.entries.slice(0, 60).map(entry => ({
+                key: entry.path,
+                text: entry.name,
+                checked: !entry.isDir && entry.name === crumbMenu.activeFileName,
+                icon: React.createElement(FileTypeIcon, { kind: entry.isDir ? 'folder' : undefined, path: entry.isDir ? undefined : entry.name, size: 13 }),
+                action: () => {
+                  if (entry.isDir) {
+                    const nextRel = crumbMenu.dirRel === '' ? entry.name : `${crumbMenu.dirRel}/${entry.name}`
+                    void store.listBreadcrumbSiblings(nextRel).then((sub) => {
+                      setCrumbMenu({ x: crumbMenu.x, y: crumbMenu.y, dirRel: nextRel, activeFileName: '', entries: sub })
+                    })
+                  } else {
+                    store.openFile?.(entry.path, { preview: false })
+                  }
+                },
+              })),
+        })
+      : null,
     React.createElement('div', { className: 'iwb-spacer' }),
     // Everything to the right of the path is one measured cluster: the
     // compact switch compares its natural width with the width of the bar.
@@ -806,7 +885,14 @@ function EditorToolbar({ store, tab }) {
             type: 'button', className: `iwb-iconbtn iwb-outline-toggle ${tab.outlineOpen === true ? 'iwb-on' : ''}`, title: t('editor.outline'),
             onClick: () => store.updateActiveTab({ outlineOpen: tab.outlineOpen !== true }),
           }, React.createElement(IconOutline, { width: 14, height: 14 }))
-        : null,
+        : (isText
+            ? React.createElement('button', {
+                type: 'button',
+                className: 'iwb-iconbtn',
+                title: `${t('jb.structureTitle')} · Ctrl+F12`,
+                onClick: () => store.openFileStructure?.(),
+              }, React.createElement(IconOutline, { width: 14, height: 14 }))
+            : null),
       isText
         ? React.createElement('button', {
             type: 'button',
@@ -1032,7 +1118,7 @@ export function buildConflictDialog(store, tab) {
  * @returns {(event: object) => void}
  */
 export function createEditorKeyHandler(store, options) {
-  const { textTab, previewTab, findOpenRef, previewFindRef, editorApi, setFindOpen, setPreviewFind, seedFind, seedPreviewFind } = options
+  const { textTab, previewTab, findOpenRef, previewFindRef, editorApi, setFindOpen, setPreviewFind, seedFind, seedPreviewFind, onOpenReplace } = options
   return (event) => {
     if (store.state.active !== true) return
     const target = event.target
@@ -1087,7 +1173,22 @@ export function createEditorKeyHandler(store, options) {
       setPreviewFind(true)
       return
     }
-    if ((event.key === 'F3' || (mod && key === 'g')) && textTab) {
+    if (mod && !event.altKey && !event.shiftKey && (key === 'r' || key === 'h') && textTab) {
+      event.preventDefault()
+      event.stopPropagation()
+      if (!inFindBar) seedFind?.()
+      onOpenReplace?.()
+      setFindOpen(true)
+      return
+    }
+    if (mod && !event.altKey && !event.shiftKey && key === 'g' && textTab) {
+      event.preventDefault()
+      event.stopPropagation()
+      if (typeof editorApi?.openGoToLine === 'function') editorApi.openGoToLine()
+      else setFindOpen(true)
+      return
+    }
+    if (event.key === 'F3' && textTab) {
       event.preventDefault()
       event.stopPropagation()
       setFindOpen(true)
@@ -1130,8 +1231,13 @@ export function EditorArea({ store, state: _state, contract = null, renderSlot =
   const slice = useStoreSlice(store, selectEditorSlice, shallowEqual)
   const active = slice.tabs.find(tab => tab.id === slice.activeId)
   const [findOpen, setFindOpen] = useState(false)
+  const [replaceTick, setReplaceTick] = useState(0)
   const [previewFind, setPreviewFind] = useState(false)
   const [editorApi, setEditorApi] = useState(null)
+  const bindEditorApi = useCallback((api) => {
+    setEditorApi(api)
+    store.registerActiveEditorApi?.(api)
+  }, [store])
   /**
    * The text the find bars were asked to start from.
    *
@@ -1192,6 +1298,7 @@ export function EditorArea({ store, state: _state, contract = null, renderSlot =
       setPreviewFind,
       seedFind,
       seedPreviewFind,
+      onOpenReplace: () => setReplaceTick(n => n + 1),
     })
     window.addEventListener('keydown', onKeyDown, true)
     return () => window.removeEventListener('keydown', onKeyDown, true)
@@ -1203,11 +1310,22 @@ export function EditorArea({ store, state: _state, contract = null, renderSlot =
       const target = event.target
       if (!(target instanceof Element) || target.closest('.iwb-root') === null) return
       if (target.closest('.iwb-commit, .iwb-term, .iwb-term-host, .iwb-diff, .iwb-search-popup-backdrop') !== null) return
-      if (event.key.toLowerCase() === 'w' && !event.shiftKey) {
+      const preset = typeof store.keymapPreset === 'function' ? store.keymapPreset() : 'jetbrains'
+      if (event.key === 'F4' && !event.shiftKey) {
         event.preventDefault()
         event.stopPropagation()
         const activeTab = store.state.tabs.find(item => item.id === store.state.activeId)
         if (activeTab !== undefined) store.closeTab(activeTab.id)
+        return
+      }
+      if (event.key.toLowerCase() === 'w' && !event.shiftKey) {
+        const inCodeMirror = target.closest('.cm-editor') !== null
+        if (preset === 'vscode' || !inCodeMirror) {
+          event.preventDefault()
+          event.stopPropagation()
+          const activeTab = store.state.tabs.find(item => item.id === store.state.activeId)
+          if (activeTab !== undefined) store.closeTab(activeTab.id)
+        }
         return
       }
       if (event.key.toLowerCase() !== 's') return
@@ -1263,8 +1381,12 @@ export function EditorArea({ store, state: _state, contract = null, renderSlot =
         previewSeed: previewHint,
         onPreviewFindRequest: () => { seedPreviewFind(); setPreviewFind(true) },
         onClosePreviewFind: () => setPreviewFind(false),
-        onEditorReady: setEditorApi,
-        onFindRequest: () => { seedFind(); setFindOpen(true) },
+        onEditorReady: bindEditorApi,
+        onFindRequest: (opts) => {
+          seedFind()
+          if (opts?.replace === true) setReplaceTick(n => n + 1)
+          setFindOpen(true)
+        },
         onFindInFiles: () => store.openSearchPopup(selectedText()),
         contract,
         renderSlot,
@@ -1286,6 +1408,7 @@ export function EditorArea({ store, state: _state, contract = null, renderSlot =
           editor: editorApi,
           readOnly: active.editing !== true,
           seed: findHint,
+          replaceTick,
           onClose: () => setFindOpen(false),
         })
       : null,

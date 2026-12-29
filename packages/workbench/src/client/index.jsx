@@ -914,7 +914,42 @@ export function apply(ctx) {
   ))), 'dsh-ide-workbench: settings section')
 
   ctx.effect(() => {
+    let shiftArmed = false
+    let otherKeyDuringShift = false
+    let lastShiftTapAt = 0
+
+    const onKeyUp = (event) => {
+      if (event.key !== 'Shift') return
+      if (!shiftArmed || otherKeyDuringShift || event.ctrlKey || event.altKey || event.metaKey) {
+        shiftArmed = false
+        return
+      }
+      shiftArmed = false
+      if (ctx.sidebarRight.mounted.getSnapshot() === undefined) return
+      const store = activeStore()
+      const target = event.target
+      const inWorkbench = target instanceof Element && target.closest('.iwb-root') !== null
+      if (store?.state.active !== true || !inWorkbench) return
+      const now = Date.now()
+      if (now - lastShiftTapAt <= 380) {
+        lastShiftTapAt = 0
+        event.preventDefault()
+        store.openSearchEverywhere('all')
+      } else {
+        lastShiftTapAt = now
+      }
+    }
+
     const onKeyDown = event => {
+      if (event.key === 'Shift' && !event.ctrlKey && !event.altKey && !event.metaKey) {
+        if (!event.repeat) {
+          shiftArmed = true
+          otherKeyDuringShift = false
+        }
+      } else {
+        otherKeyDuringShift = true
+        lastShiftTapAt = 0
+      }
       if (event.repeat || ctx.sidebarRight.mounted.getSnapshot() === undefined) return
       const store = activeStore()
       const shortcuts = (store ?? settingsStore).state.settings?.shortcuts
@@ -951,6 +986,27 @@ export function apply(ctx) {
           event.preventDefault()
           event.stopPropagation()
           store.openCommandPalette()
+          return
+        }
+        // Ctrl+Alt+Shift+N opens Workspace Symbol Search (`Symbols` tab in Search Everywhere).
+        if ((event.ctrlKey || event.metaKey) && event.altKey && event.shiftKey && event.key.toLowerCase() === 'n') {
+          event.preventDefault()
+          event.stopPropagation()
+          store.openSearchEverywhere('symbols')
+          return
+        }
+        // Ctrl+E opens JetBrains Recent Files & Tool Windows switcher (second press toggles Edited Only).
+        if ((event.ctrlKey || event.metaKey) && !event.altKey && !event.shiftKey && event.key.toLowerCase() === 'e') {
+          event.preventDefault()
+          event.stopPropagation()
+          store.openRecentFiles()
+          return
+        }
+        // Ctrl+F12 opens JetBrains File Structure popup for the active document.
+        if ((event.ctrlKey || event.metaKey) && !event.altKey && !event.shiftKey && event.key === 'F12') {
+          event.preventDefault()
+          event.stopPropagation()
+          store.openFileStructure()
           return
         }
         // Ctrl+, opens the Settings modal directly.
@@ -1022,7 +1078,11 @@ export function apply(ctx) {
       }
     }
     document.addEventListener('keydown', onKeyDown, true)
-    return () => document.removeEventListener('keydown', onKeyDown, true)
+    document.addEventListener('keyup', onKeyUp, true)
+    return () => {
+      document.removeEventListener('keydown', onKeyDown, true)
+      document.removeEventListener('keyup', onKeyUp, true)
+    }
   }, 'dsh-ide-workbench: shortcuts')
 
   ctx.effect(() => () => {

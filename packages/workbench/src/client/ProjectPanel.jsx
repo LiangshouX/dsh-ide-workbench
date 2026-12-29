@@ -1499,6 +1499,19 @@ export function ProjectPanel({ store, state: _state, initialScrollTop = 0 }) {
       },
       { ...openInIdeMenu(store, entry?.path, isDir), icon: React.createElement(IconExternal, { width: 13, height: 13 }) },
       { key: 'reveal', text: t('project.reveal'), icon: React.createElement(IconExternal, { width: 13, height: 13 }), disabled: entry === undefined, action: () => { void store.reveal(entry.path) } },
+      entry !== undefined && !isDir
+        ? {
+            key: 'compare-clipboard',
+            text: t('jb.compareWithClipboard'),
+            action: () => {
+              void (async () => {
+                store.openFile(entry.path, { rel: entry.rel, preview: true })
+                await store.ensureTabContent(`file:${entry.path}`)
+                await store.compareWithClipboard?.()
+              })()
+            },
+          }
+        : null,
     ]
     if (entry !== undefined && slice.status.isRepo === true) {
       items.push(null, {
