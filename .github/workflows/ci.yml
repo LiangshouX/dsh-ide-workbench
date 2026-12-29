@@ -1,0 +1,57 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    name: Verify (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - name: Build contract and client bundles
+        run: npm run build
+      - name: Check contract and client bundle freshness
+        shell: bash
+        run: |
+          git diff --exit-code -- packages/workbench/src/contract packages/codeintel/src/contract packages/workbench/dist/client.js packages/codeintel/dist/client.js
+      - name: Run unit and contract test suites
+        shell: bash
+        run: |
+          set -o pipefail
+          npm test 2>&1 | tee test-output.log
+      - name: Report failing tests
+        if: failure()
+        shell: bash
+        run: |
+          if [ -f test-output.log ]; then
+            {
+              echo "### Failing tests (${{ matrix.os }})"
+              echo '```'
+              grep -E '^not ok ' test-output.log | head -40 || echo '(no "not ok" line in output)'
+              echo '```'
+              echo
+              echo "<details><summary>Last 40 lines of test output</summary>"
+              echo
+              echo '```'
+              tail -40 test-output.log
+              echo '```'
+              echo "</details>"
+            } >> "$GITHUB_STEP_SUMMARY"
+          fi
+      - name: Verify split isolation and publishable import graph
+        run: npm run verify:split

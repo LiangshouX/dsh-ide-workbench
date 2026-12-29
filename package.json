@@ -16,6 +16,7 @@
     "test:contract": "node --test tests/*.test.mjs",
     "verify:split": "node scripts/verify-split.mjs",
     "verify": "npm run build && npm test && npm run verify:split",
+    "clean": "node -e \"import('node:fs').then(fs=>['.render-tmp','.host-icons-tmp','packages/workbench/.render-tmp','packages/workbench/.host-icons-tmp','packages/codeintel/.render-tmp'].forEach(p=>fs.rmSync(p,{recursive:true,force:true})))\"",
     "make:offline": "node scripts/make-offline.mjs"
   },
   "engines": {

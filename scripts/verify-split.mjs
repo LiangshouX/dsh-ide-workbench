@@ -170,7 +170,7 @@ for (const [label, directory] of [['core', core], ['codeintel', intel]]) {
   check(
     `the ${label} has a matching version in package.json and dsh.plugin.json`,
     manifest.version === plugin.version,
-    `${manifest.version} != ${plugin.version}`,
+    manifest.version === plugin.version ? '' : `${manifest.version} != ${plugin.version}`,
   )
 }
 

@@ -10,7 +10,7 @@
  * The copies are committed (the host half is published as source), so the
  * build runs this script first and fails when the copy is out of date.
  */
-import { readFile, writeFile, mkdir, readdir } from 'node:fs/promises'
+import { readFile, writeFile, mkdir, readdir, unlink } from 'node:fs/promises'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
@@ -21,17 +21,19 @@ const targets = [
   join(root, 'packages', 'codeintel', 'src', 'contract'),
 ]
 
-const files = (await readdir(source)).filter(name => name.endsWith('.js'))
+const sourceNames = (await readdir(source)).filter(name => name.endsWith('.js') || name.endsWith('.d.ts'))
+const sourceSet = new Set(sourceNames)
+const files = sourceNames.filter(name => name.endsWith('.js'))
 for (const target of targets) {
   await mkdir(target, { recursive: true })
-  for (const name of files) {
+  for (const existing of await readdir(target)) {
+    if (!sourceSet.has(existing)) {
+      await unlink(join(target, existing))
+    }
+  }
+  for (const name of sourceNames) {
     const content = await readFile(join(source, name), 'utf8')
     await writeFile(join(target, name), content, 'utf8')
-  }
-  // The declaration files travel with the sources: they document the contract
-  // for the readers of the plugin.
-  for (const name of (await readdir(source)).filter(n => n.endsWith('.d.ts'))) {
-    await writeFile(join(target, name), await readFile(join(source, name), 'utf8'), 'utf8')
   }
 }
 console.log(`synced ${files.length} contract file(s) into ${targets.length} package(s)`)

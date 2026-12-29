@@ -44,6 +44,7 @@ jobs:
           node-version: 22
       - run: npm install -g npm@latest   # OIDC 需要 npm >= 11.5.1
       - run: npm ci
+      - run: npm run build               # dist/client.js 必须在测试与发布前重建
       # The output of the tests goes into a file: the step below reports the
       # names of the failing tests without opening the log.
       - name: Test
@@ -72,7 +73,7 @@ jobs:
           } >> "$GITHUB_STEP_SUMMARY"
           names=$(grep -E '^not ok ' test-output.log | sed -E 's/^not ok [0-9]+ - //' | head -20 | sed -e 's/%/%25/g' -e 's/\r/%0D/g' -e 's/\n/%0A/g' | tr '\n' ',')
           echo "::error title=The tests failed::$names"
-      - run: npm run build               # dist/client.js 必须在发布前重建
+      - run: npm run verify:split
       - name: Resolve the package of the tag
         id: target
         env:
