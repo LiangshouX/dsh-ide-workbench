@@ -403,8 +403,18 @@ function decodeText(buffer, options = {}) {
   }
 }
 
-/** Heuristic binary detection (NUL in the first 8 KiB). */
+/** Heuristic binary detection (NUL in the first 8 KiB, allowing UTF-16 BOM text). */
 function looksBinary(buffer) {
+  if (
+    buffer.length >= 2
+    && ((buffer[0] === 0xFF && buffer[1] === 0xFE) || (buffer[0] === 0xFE && buffer[1] === 0xFF))
+  ) {
+    // Reject UTF-32LE BOM (FF FE 00 00) while allowing UTF-16LE / UTF-16BE text.
+    if (buffer.length >= 4 && buffer[0] === 0xFF && buffer[1] === 0xFE && buffer[2] === 0x00 && buffer[3] === 0x00) {
+      return true
+    }
+    return false
+  }
   const probe = buffer.subarray(0, 8192)
   for (let index = 0; index < probe.length; index += 1) {
     if (probe[index] === 0) return true
@@ -447,7 +457,7 @@ export async function readFileForPreview(root, path) {
     }
   }
   const mime = IMAGE_TYPES[ext]
-  if (mime !== undefined) {
+  if (mime !== undefined && ext !== '.svg') {
     if (info.size > MAX_IMAGE_BYTES) {
       return { kind: 'binary', size: info.size, mtimeMs: info.mtimeMs, path: relativePath }
     }
@@ -458,6 +468,42 @@ export async function readFileForPreview(root, path) {
       size: info.size,
       mtimeMs: info.mtimeMs,
       dataUrl: `data:${mime};base64,${bytes.toString('base64')}`,
+      path: relativePath,
+    }
+  }
+  if (ext === '.svg') {
+    // Dual-mode SVG: provide both decoded XML text (for CodeMirror source editing
+    // & search) and dataUrl (for zoom/pan graphic preview).
+    if (info.size > MAX_TEXT_BYTES) {
+      if (info.size <= MAX_IMAGE_BYTES) {
+        const bytes = await readFile(absolute)
+        return {
+          kind: 'image',
+          mime: 'image/svg+xml',
+          size: info.size,
+          mtimeMs: info.mtimeMs,
+          dataUrl: `data:image/svg+xml;base64,${bytes.toString('base64')}`,
+          path: relativePath,
+        }
+      }
+      return { kind: 'too-large', size: info.size, mtimeMs: info.mtimeMs, path: relativePath }
+    }
+    const bytes = await readFile(absolute)
+    if (looksBinary(bytes)) {
+      return { kind: 'binary', size: info.size, mtimeMs: info.mtimeMs, path: relativePath }
+    }
+    const decoded = decodeText(bytes)
+    return {
+      kind: 'text',
+      svg: true,
+      mime: 'image/svg+xml',
+      dataUrl: `data:image/svg+xml;base64,${bytes.toString('base64')}`,
+      content: decoded.content,
+      encoding: decoded.encoding,
+      readOnly: decoded.lossless === false ? true : undefined,
+      size: info.size,
+      mtimeMs: info.mtimeMs,
+      truncated: false,
       path: relativePath,
     }
   }
@@ -608,34 +654,74 @@ export function revealInExplorer(absolute) {
   }
 }
 
-/** Candidate shell executables for this platform. */
-export function shellCandidates() {
+/** Candidate shell executables for this platform (including PATH & WSL auto-discovery). */
+export function shellCandidates(options = {}) {
+  const platform = options.platform ?? process.platform
+  const env = options.env ?? process.env
+  const checkExists = options.exists ?? existsSync
   const candidates = []
   const add = (id, label, path) => {
-    if (typeof path === 'string' && path !== '' && existsSync(path) && !candidates.some(item => item.id === id)) {
+    if (typeof path === 'string' && path !== '' && checkExists(path) && !candidates.some(item => item.id === id)) {
       candidates.push({ id, label, path })
     }
   }
-  if (process.platform === 'win32') {
-    const localAppData = process.env.LOCALAPPDATA ?? ''
-    const programFiles = process.env.ProgramFiles ?? 'C:\\Program Files'
-    const programFilesX86 = process.env['ProgramFiles(x86)'] ?? 'C:\\Program Files (x86)'
+  const findOnPath = (exeNames) => {
+    const sepChar = platform === 'win32' ? ';' : ':'
+    for (const dir of String(env.PATH ?? '').split(sepChar)) {
+      if (dir === '') continue
+      for (const exe of exeNames) {
+        const full = join(dir, exe)
+        if (checkExists(full)) return full
+      }
+    }
+    return undefined
+  }
+  if (platform === 'win32') {
+    const localAppData = env.LOCALAPPDATA ?? ''
+    const programFiles = env.ProgramFiles ?? 'C:\\Program Files'
+    const programFilesX86 = env['ProgramFiles(x86)'] ?? 'C:\\Program Files (x86)'
+    const systemRoot = env.SystemRoot ?? 'C:\\Windows'
     const whereCandidates = [
-      ['pwsh', 'PowerShell 7', ['C:\\Program Files\\PowerShell\\7\\pwsh.exe', join(localAppData, 'Microsoft\\WindowsApps\\pwsh.exe')]],
-      ['powershell', 'Windows PowerShell', ['C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe']],
-      ['cmd', 'Command Prompt', ['C:\\Windows\\System32\\cmd.exe']],
+      ['pwsh', 'PowerShell 7', [
+        findOnPath(['pwsh.exe']),
+        join(programFiles, 'PowerShell\\7\\pwsh.exe'),
+        join(localAppData, 'Microsoft\\WindowsApps\\pwsh.exe'),
+      ]],
+      ['powershell', 'Windows PowerShell', [
+        join(systemRoot, 'System32\\WindowsPowerShell\\v1.0\\powershell.exe'),
+        findOnPath(['powershell.exe']),
+      ]],
+      ['cmd', 'Command Prompt', [
+        join(systemRoot, 'System32\\cmd.exe'),
+        findOnPath(['cmd.exe']),
+      ]],
       ['git-bash', 'Git Bash', [
         join(programFiles, 'Git\\bin\\bash.exe'),
         join(programFilesX86, 'Git\\bin\\bash.exe'),
         join(localAppData, 'Programs\\Git\\bin\\bash.exe'),
+        findOnPath(['bash.exe']),
+      ]],
+      ['wsl', 'WSL (Linux)', [
+        join(systemRoot, 'System32\\wsl.exe'),
+        findOnPath(['wsl.exe']),
       ]],
     ]
-    for (const [id, label, paths] of whereCandidates) add(id, label, paths.find(candidate => existsSync(candidate)))
+    for (const [id, label, paths] of whereCandidates) {
+      add(id, label, paths.find(candidate => typeof candidate === 'string' && candidate !== '' && checkExists(candidate)))
+    }
   } else {
-    add('zsh', 'zsh', '/bin/zsh')
-    add('bash', 'bash', '/bin/bash')
-    const fromEnv = process.env.SHELL
-    if (typeof fromEnv === 'string' && fromEnv !== '') add(fromEnv.split('/').pop() ?? 'shell', fromEnv, fromEnv)
+    const fromEnv = env.SHELL
+    if (typeof fromEnv === 'string' && fromEnv !== '') {
+      add(fromEnv.split('/').pop() ?? 'shell', fromEnv.split('/').pop() ?? fromEnv, fromEnv)
+    }
+    for (const [id, label, paths] of [
+      ['zsh', 'zsh', ['/bin/zsh', '/usr/bin/zsh', findOnPath(['zsh'])]],
+      ['bash', 'bash', ['/bin/bash', '/usr/bin/bash', findOnPath(['bash'])]],
+      ['fish', 'fish', ['/opt/homebrew/bin/fish', '/usr/local/bin/fish', '/usr/bin/fish', findOnPath(['fish'])]],
+      ['sh', 'sh', ['/bin/sh', '/usr/bin/sh']],
+    ]) {
+      add(id, label, paths.find(candidate => typeof candidate === 'string' && candidate !== '' && checkExists(candidate)))
+    }
   }
   return candidates
 }
@@ -646,6 +732,7 @@ export function shellArgv(id, path) {
     if (id === 'pwsh') return [path, '-NoLogo']
     if (id === 'powershell') return [path, '-NoLogo']
     if (id === 'git-bash') return [path, '--login', '-i']
+    if (id === 'wsl') return [path]
     return [path]
   }
   return [path, '-l']

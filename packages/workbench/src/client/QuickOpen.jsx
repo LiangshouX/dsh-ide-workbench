@@ -4,18 +4,57 @@
  */
 import React, { useEffect, useMemo, useRef } from 'react'
 
-/** A small, predictable fuzzy score (higher is better). */
+/**
+ * Extract CamelHumps / word-boundary initials from a file stem
+ * (`MyComponentEditor.jsx` -> `mce`, `phase2-architecture.test.mjs` -> `p2atm`).
+ *
+ * @param {string} fileName
+ * @returns {string}
+ */
+export function camelHumpsInitials(fileName) {
+  const stem = String(fileName ?? '')
+  if (stem === '') return ''
+  let initials = ''
+  for (let i = 0; i < stem.length; i += 1) {
+    const ch = stem[i]
+    if (!/[A-Za-z0-9]/.test(ch)) continue
+    const prev = i > 0 ? stem[i - 1] : ''
+    const isStart = i === 0 || !/[A-Za-z0-9]/.test(prev)
+    const isCamel = /[A-Z]/.test(ch) && /[a-z0-9]/.test(prev)
+    const isDigitBoundary = /[0-9]/.test(ch) && /[A-Za-z]/.test(prev)
+    if (isStart || isCamel || isDigitBoundary) initials += ch.toLowerCase()
+  }
+  return initials
+}
+
+/** A small, predictable fuzzy + CamelHumps score (higher is better). */
 export function quickScore(path, query) {
-  const text = String(path).toLowerCase()
-  const value = String(query).trim().toLowerCase()
+  const rawPath = String(path)
+  const text = rawPath.toLowerCase()
+  // Strip optional `:line[:col]` jump suffix before matching file paths.
+  const cleanQuery = String(query).trim().replace(/:\d+(?::\d+)?$/, '')
+  const value = cleanQuery.toLowerCase()
   if (value === '') return 1
-  const name = text.slice(text.lastIndexOf('/') + 1)
+  const slashIdx = rawPath.lastIndexOf('/')
+  const rawName = rawPath.slice(slashIdx + 1)
+  const name = text.slice(slashIdx + 1)
   if (name === value) return 100
   if (name.startsWith(value)) return 90
+  const humps = camelHumpsInitials(rawName)
+  if (humps !== '' && humps.startsWith(value)) return 86
   if (name.includes(value)) return 80
+  if (humps !== '' && humps.includes(value)) return 75
   if (text.endsWith(`/${value}`)) return 70
   if (text.includes(value)) return 60
-  // subsequence: all query characters in order
+  // Subsequence: prefer matches inside the basename over scattered directory hits.
+  let nameCursor = 0
+  let nameMatched = true
+  for (const char of value) {
+    nameCursor = name.indexOf(char, nameCursor)
+    if (nameCursor < 0) { nameMatched = false; break }
+    nameCursor += 1
+  }
+  if (nameMatched) return Math.max(42, 58 - (name.length - value.length))
   let cursor = 0
   for (const char of value) {
     cursor = text.indexOf(char, cursor)
@@ -55,7 +94,9 @@ export function QuickOpen({ store, state }) {
   const active = Math.min(index, Math.max(0, results.length - 1))
 
   const open = (rel) => {
-    if (rel !== undefined) store.openQuickOpenSelection(rel)
+    if (rel === undefined) return
+    const lineSuffix = /(:\d+(?::\d+)?)$/.exec(String(state.quickOpenQuery).trim())
+    store.openQuickOpenSelection(lineSuffix !== null ? `${rel}${lineSuffix[1]}` : rel)
   }
 
   return React.createElement('div', {

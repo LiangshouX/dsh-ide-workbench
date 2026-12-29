@@ -130,11 +130,51 @@ export function ContextMenu({ x, y, items, onClose, depth = 0, extra = null, ini
     }))
     return row
   })
+  const onMenuKeyDown = (event) => {
+    const box = ref.current
+    if (box === null) return
+    const buttons = Array.from(box.querySelectorAll('button.iwb-menu-item:not(:disabled)'))
+    if (buttons.length === 0) return
+    const current = buttons.indexOf(document.activeElement)
+    if (event.key === 'ArrowDown') {
+      event.preventDefault()
+      event.stopPropagation()
+      const next = current < 0 ? 0 : (current + 1) % buttons.length
+      buttons[next]?.focus()
+    } else if (event.key === 'ArrowUp') {
+      event.preventDefault()
+      event.stopPropagation()
+      const next = current <= 0 ? buttons.length - 1 : current - 1
+      buttons[next]?.focus()
+    } else if (event.key === 'Home') {
+      event.preventDefault()
+      event.stopPropagation()
+      buttons[0]?.focus()
+    } else if (event.key === 'End') {
+      event.preventDefault()
+      event.stopPropagation()
+      buttons[buttons.length - 1]?.focus()
+    } else if (event.key === 'ArrowRight' && current >= 0) {
+      const btn = buttons[current]
+      if (btn?.getAttribute('aria-haspopup') === 'menu') {
+        event.preventDefault()
+        event.stopPropagation()
+        btn.click()
+      }
+    } else if (event.key === 'ArrowLeft' && depth > 0) {
+      event.preventDefault()
+      event.stopPropagation()
+      onClose()
+    }
+  }
   return React.createElement('div', { ref: layer, className: 'iwb-menu-layer' },
     React.createElement('div', {
       ref,
+      role: 'menu',
+      tabIndex: -1,
       className: `iwb-menu ${depth === 0 ? 'iwb-menu-root' : 'iwb-menu-sub'}`,
       style: { left: `${position.left}px`, top: `${position.top}px`, minWidth: `${width}px` },
+      onKeyDown: onMenuKeyDown,
       onContextMenu: event => event.preventDefault(),
     }, rows, extra),
     submenus,
@@ -151,6 +191,7 @@ export function ContextMenu({ x, y, items, onClose, depth = 0, extra = null, ini
  */
 export function ConfirmModal({ dialog, onClose, scope = null }) {
   const cancelRef = useRef(null)
+  const modalRef = useRef(null)
   useEffect(() => {
     if (dialog === null) return undefined
     const onKey = (event) => {
@@ -158,6 +199,22 @@ export function ConfirmModal({ dialog, onClose, scope = null }) {
         event.preventDefault()
         event.stopPropagation()
         onClose()
+        return
+      }
+      if (event.key === 'Tab' && modalRef.current !== null) {
+        const focusable = Array.from(modalRef.current.querySelectorAll('button:not(:disabled), [href], input:not(:disabled), select:not(:disabled), textarea:not(:disabled), [tabindex]:not([tabindex="-1"])'))
+        if (focusable.length === 0) return
+        const first = focusable[0]
+        const last = focusable[focusable.length - 1]
+        if (event.shiftKey) {
+          if (document.activeElement === first || !modalRef.current.contains(document.activeElement)) {
+            event.preventDefault()
+            last.focus()
+          }
+        } else if (document.activeElement === last || !modalRef.current.contains(document.activeElement)) {
+          event.preventDefault()
+          first.focus()
+        }
       }
     }
     window.addEventListener('keydown', onKey, true)
@@ -190,7 +247,7 @@ export function ConfirmModal({ dialog, onClose, scope = null }) {
     ? 'iwb-modal-backdrop iwb-editor-scoped-backdrop'
     : 'iwb-modal-backdrop iwb-confirm-backdrop'
   return React.createElement('div', { className: backdropClass, onMouseDown: event => { if (event.target === event.currentTarget) onClose() } },
-    React.createElement('div', { className: 'iwb-modal', role: 'dialog', 'aria-modal': 'true', 'aria-label': dialog.title },
+    React.createElement('div', { ref: modalRef, className: 'iwb-modal', role: 'dialog', 'aria-modal': 'true', 'aria-label': dialog.title },
       React.createElement('h2', null, dialog.title),
       // The body can be clamped by the stylesheet (the editor-scoped variant
       // keeps it to three lines), so the full text stays reachable on hover.

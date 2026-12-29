@@ -1443,6 +1443,14 @@ export function ProjectPanel({ store, state: _state, initialScrollTop = 0 }) {
         disabled: currentPaths.length === 0,
         action: () => { void store.sendToChat(currentEntries.map(item => ({ path: item.path, isDir: item.isDir }))) },
       },
+      ...(currentEntries.length === 2 && !currentEntries[0].isDir && !currentEntries[1].isDir
+        ? [{
+            key: 'compare-files',
+            text: t('project.compareFiles'),
+            shortcut: shortcut('compare') || 'Ctrl+D',
+            action: () => { void store.compareTwoFiles?.(currentEntries[0].path, currentEntries[1].path) },
+          }]
+        : []),
       null,
       { key: 'new-file', text: t('project.newFile'), shortcut: 'Alt+Insert', icon: React.createElement(IconFile, { width: 13, height: 13 }), action: () => beginNew(parentDir, false) },
       { key: 'new-dir', text: t('project.newDir'), shortcut: 'Alt+Shift+Insert', icon: React.createElement(IconFolder, { width: 13, height: 13 }), action: () => beginNew(parentDir, true) },
@@ -1624,9 +1632,18 @@ export function ProjectPanel({ store, state: _state, initialScrollTop = 0 }) {
   }, [])
 
   const onDragOver = useCallback((event, entry) => {
-    if (dragRef.current === null) return
+    const hasExternalFiles = dragRef.current === null
+      && Array.from(event.dataTransfer?.types ?? []).includes('Files')
+    if (dragRef.current === null && !hasExternalFiles) return
     event.stopPropagation()
     const item = entry ?? undefined
+    if (hasExternalFiles) {
+      event.preventDefault()
+      if (event.dataTransfer) event.dataTransfer.dropEffect = 'copy'
+      const dest = item === undefined ? slice.root : (item.isDir ? item.path : parentOf(item.path))
+      setDropTarget(dest)
+      return
+    }
     if (item !== undefined && !item.isDir) return
     if (item !== undefined && dragRef.current.paths.includes(item.path)) return
     event.preventDefault()
@@ -1636,9 +1653,16 @@ export function ProjectPanel({ store, state: _state, initialScrollTop = 0 }) {
 
   const onDrop = useCallback((event, entry) => {
     event.stopPropagation()
-    if (dragRef.current === null) return
+    const externalFiles = dragRef.current === null ? event.dataTransfer?.files : null
+    if (dragRef.current === null && (externalFiles === null || externalFiles === undefined || externalFiles.length === 0)) return
     event.preventDefault()
     const item = entry ?? undefined
+    if (dragRef.current === null) {
+      const destination = item === undefined ? slice.root : (item.isDir ? item.path : parentOf(item.path))
+      setDropTarget(null)
+      void store.uploadDroppedFiles?.(destination, externalFiles)
+      return
+    }
     if (item !== undefined && !item.isDir) { setDropTarget(null); return }
     const destination = item?.path ?? slice.root
     const paths = dragRef.current.paths

@@ -9,7 +9,7 @@
  */
 import React, { useEffect, useMemo, useRef, useState } from 'react'
 import { ContextMenu } from './ui.jsx'
-import { FileTypeIcon, IconClose, IconPlus, IconRefresh } from './icons.jsx'
+import { FileTypeIcon, IconClose, IconPlus, IconRefresh, IconSparkles } from './icons.jsx'
 import { headerState, groupByChangelist, groupByDirectory, changelistOf, DEFAULT_CHANGELIST } from './commit-model.js'
 import { dirName } from './util.js'
 import { shallowEqual, useStoreSlice } from './hooks.js'
@@ -81,6 +81,17 @@ function FileRow({ store, selected, entry, checked, onOpen, onMenu }) {
     React.createElement(FileTypeIcon, { path: name, size: 14 }),
     React.createElement('span', { className: 'iwb-file-name', style: entry.conflict === true ? { color: 'var(--iwb-error)' } : undefined }, name),
     parent !== '' ? React.createElement('span', { className: 'iwb-file-dir' }, parent) : null,
+    entry.conflict === true
+      ? React.createElement('button', {
+          type: 'button',
+          className: 'iwb-textbtn iwb-small iwb-primary',
+          style: { height: 18, padding: '0 6px', fontSize: 10 },
+          onClick: (event) => {
+            event.stopPropagation()
+            void store.openConflictResolver?.(entry.path)
+          },
+        }, store.t('git.resolveConflict'))
+      : null,
     React.createElement('span', { className: 'iwb-file-status' }, letter),
     React.createElement(LineStats, { stats }),
   )
@@ -208,6 +219,9 @@ export function CommitPanel({ store, state }) {
     const entry = menu.entry
     const patchEntry = { path: entry.path, untracked: entry.untracked === true }
     const items = [
+      ...(entry.conflict === true
+        ? [{ key: 'resolve', text: t('git.resolveConflict'), action: () => { void store.openConflictResolver?.(entry.path) } }, null]
+        : []),
       { key: 'show', text: t('commit.showDiff'), action: () => openChange(entry) },
       { key: 'jump', text: t('commit.jumpToSource'), shortcut: slice.settings?.shortcuts?.jumpToSource ?? 'F4', action: () => store.jumpToSource(entry.path) },
       null,
@@ -313,6 +327,20 @@ export function CommitPanel({ store, state }) {
           React.createElement('option', { value: '' }, t('commit.history')),
           history.map(item => React.createElement('option', { key: item.value, value: item.value }, item.label)),
         ),
+        React.createElement('button', {
+          type: 'button',
+          className: 'iwb-iconbtn',
+          title: t('ai.generateCommitMsg'),
+          disabled: store.changedEntries.length === 0,
+          onClick: () => { void store.sendCommitChangesToChat?.('message') },
+        }, React.createElement(IconSparkles, { width: 13, height: 13 })),
+        React.createElement('button', {
+          type: 'button',
+          className: 'iwb-textbtn iwb-small',
+          title: t('ai.reviewChanges'),
+          disabled: store.changedEntries.length === 0,
+          onClick: () => { void store.sendCommitChangesToChat?.('review') },
+        }, t('ai.reviewChanges')),
         React.createElement('span', { className: 'iwb-spacer' }),
         React.createElement('button', {
           type: 'button',
@@ -326,6 +354,15 @@ export function CommitPanel({ store, state }) {
           disabled: !canCommit,
           onClick: () => { void store.commit(commit.message, commit.amend, true) },
         }, t('commit.commitAndPush')),
+        !hasUpstream && slice.isRepo === true && slice.detached !== true && typeof slice.branch === 'string' && slice.branch !== ''
+          ? React.createElement('button', {
+              type: 'button',
+              className: 'iwb-textbtn iwb-small',
+              disabled: !canPush,
+              title: t('git.publish'),
+              onClick: () => { void store.publishBranch?.(slice.branch) },
+            }, t('git.publish'))
+          : null,
         React.createElement('button', {
           type: 'button',
           className: 'iwb-textbtn iwb-small',
@@ -349,7 +386,22 @@ export function CommitPanel({ store, state }) {
           )
         : null,
       commit.error !== null && commit.error !== undefined
-        ? React.createElement('div', { className: 'iwb-error-box', style: { margin: '8px 0 0' } }, commit.error)
+        ? React.createElement('div', { className: 'iwb-error-box', style: { margin: '8px 0 0' } },
+            React.createElement('div', null, commit.error),
+            commit.lastTaskFailure !== null && commit.lastTaskFailure !== undefined
+              ? React.createElement('button', {
+                  type: 'button',
+                  className: 'iwb-textbtn iwb-small',
+                  style: { marginTop: 6 },
+                  onClick: () => {
+                    store.sendDiagnosticToChat?.({
+                      title: `${t('ai.askTaskFailure')}: ${commit.lastTaskFailure.command}`,
+                      body: commit.lastTaskFailure.output,
+                    })
+                  },
+                }, React.createElement(IconSparkles, { width: 12, height: 12 }), t('ai.askTaskFailure'))
+              : null,
+          )
         : null,
     ),
     React.createElement('div', { className: 'iwb-commit-toolbar' },

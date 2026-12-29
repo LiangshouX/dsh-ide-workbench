@@ -39,8 +39,8 @@
 
 ---
 
-## Phase 3：AI-Native 同屏共编与全工作流闭环（v1.0.0 · 规划中）
+## Phase 3：AI-Native 同屏共编与全工作流闭环（已完成）
 
-- **AI-Native 深度协同**：**Follow Agent** 实时视角跟随、编辑器内联 **AI Diff Hunk Accept / Reject**、`Ctrl+L` 选区胶囊送聊、终端报错与 Pre-commit 失败一键送 AI 诊断、Commit 面板 AI 生成提交说明与 Diff 预审。
-- **编辑器与查看器进阶**：左右双栏分屏（含 Markdown 实时同步预览）、跨文件搜索替换（Replace in Files）、`Ctrl+/` 注释与 `Ctrl+D` 多光标、`Alt+Left/Right` 跨文件导航历史栈、`.svg` 源码与图形双模切换、PDF `TextLayer` 划词复制与搜索、扩充 Shell/PS1/TOML/Dockerfile/C#/Kotlin/Vue/SCSS/JSONC 语法包。
-- **四大工具窗全闭环**：Project 树外部文件拖入上传、双文件 Compare 与 CamelHumps 模糊速查；Git 三路合并冲突解决器、部分暂存行反选与 Stash / Pull / Fetch / Publish Branch / Cherry-pick；Terminal 内置 `Ctrl+F` 搜索、`file:line:col` 报错堆栈点击直达编辑器、WSL/PATH 自动探测与分屏终端；全套 `<ModalShell>` Focus Trap 与 `ContextMenu` 键盘无障碍支持。
+- [x] **AI-Native 深度协同**：状态栏 **Follow Agent** 实时改盘视角跟随（自动避让本地 Dirty 缓冲区防误覆盖）、编辑器 `Mod+L` 选区代码带行号送聊、终端选中输出/最近报错栈一键送 AI 诊断、Pre-commit 任务失败输出一键送 AI 修复、Commit 面板一键 AI 生成 Conventional Commit 提交说明与代码变更审查。
+- [x] **编辑器、导航与跨文件替换进阶**：左右双栏并排分屏编辑器（`Split Editor Right`）、Markdown 与 `.svg` `[预览 | 分栏 | 源码]` 三态实时同步预览、`Ctrl+Shift+H` 全项目跨文件搜索替换（`fs.replace`，支持 `dryRun`、`include/exclude` 文件掩码、正则捕获组与字面量 `$` 安全转义、编码/CRLF 保持及软链防逃逸）、`Mod+D` 多光标逐词扩展、`Alt+Left/Right` 跨文件跳转导航历史栈，以及 `Dockerfile` / C# / Kotlin / Swift / Groovy / Protobuf / GraphQL / Astro / TOML / INI 等扩展语法高亮映射。
+- [x] **四大工具窗全闭环与无障碍升级**：Project 树外部系统文件拖拽 Base64 上传与双文件并排 Compare、QuickOpen CamelHumps 驼峰首字母速查与 `file:line:col` 直达；Git Fetch / Pull / Publish Branch / 分支新建与删除 / Stash（Push / Pop / Apply / Drop）/ Cherry-pick，以及可视化三方合并冲突解决器（`Ours / Result / Theirs` 逐块裁决与保存自动暂存）；Terminal `Ctrl+Shift+F` 缓冲区搜索、`file:line:col` 及 `file(line,col)` 报错栈点击直达代码行、双终端分屏与 WSL / fish / `PATH` Shell 自动发现；`ConfirmModal` Tab 焦点环锁定与 `ContextMenu` 方向键子菜单无障碍导航。

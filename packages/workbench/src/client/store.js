@@ -30,6 +30,7 @@ import {
 } from './doc-stats.js'
 import { EditorSessionPool } from './editor-session-pool.js'
 import { StoreCache as BaseStoreCache } from './store-cache.js'
+import { NavigationHistory, isSvgPath } from './nav-history.js'
 
 export const perfCounters = process.env.NODE_ENV !== 'production'
   ? { notify: 0, git: 0, gitSubprocesses: 0, fs: 0, stores: 0 }
@@ -118,6 +119,8 @@ export class WorkbenchStore {
     this.tabLoadTokens = new Map()
     /** Bounded LRU pool of CodeMirror editor states and PDF page positions across tab switches. */
     this.sessionPool = new EditorSessionPool(20)
+    /** Cross-file / jump navigation history stack (Alt+Left / Alt+Right). */
+    this.navHistory = new NavigationHistory(60)
     this.gitRequestToken = 0
     this.gitDetailToken = 0
     /** Request generation of the blame panel, so a stale answer cannot win. */
@@ -803,6 +806,7 @@ export class WorkbenchStore {
     this.searchAbort = null
     this.searchToken += 1
     this.sessionPool.clear()
+    this.navHistory.clear()
     this.tabLoadTokens.clear()
     await this.loadProjects(workspaceRoot)
     const projectRoot = this.#projectRootFor(workspaceRoot)
@@ -908,6 +912,7 @@ export class WorkbenchStore {
     this.searchAbort = null
     this.searchToken += 1
     this.sessionPool.clear()
+    this.navHistory.clear()
     this.tabLoadTokens.clear()
     this.set({
       root: projectRoot,
@@ -1292,12 +1297,16 @@ export class WorkbenchStore {
         }
         this.#invalidateChangedDirs(status)
         this.#refreshOpenFiles(status)
+        if (changed && options.initial !== true && this.state.followAgent === true) {
+          this.#followExternalChange(previous, status)
+        }
         if (this.state.layout.bottom === 'git') void this.loadLog(true, { silent: true })
       }
       if (options.initial === true) {
         void this.loadLog(true, { silent: true })
         void this.loadBranches()
         void this.loadCommitMessages()
+        void this.loadStashes()
       }
     } catch (error) {
       this.set({ statusError: error instanceof Error ? error.message : String(error) })
@@ -1613,8 +1622,12 @@ export class WorkbenchStore {
   openQuickOpenSelection(rel) {
     const value = typeof rel === 'string' && rel !== '' ? rel : this.state.fileIndex[this.state.quickOpenIndex]
     if (value === undefined) return
+    const colonMatch = /^(.+?):(\d+)(?::(\d+))?$/.exec(value)
+    const cleanRel = colonMatch !== null ? colonMatch[1] : value
+    const line = colonMatch !== null ? Number.parseInt(colonMatch[2], 10) : undefined
+    const column = colonMatch !== null && colonMatch[3] !== undefined ? Number.parseInt(colonMatch[3], 10) : undefined
     this.closeQuickOpen()
-    this.openFile(this.#absoluteOf(value), { rel: value, preview: false })
+    this.openFile(this.#absoluteOf(cleanRel), { rel: cleanRel, preview: false, line, column })
   }
 
   /**
@@ -1669,15 +1682,87 @@ export class WorkbenchStore {
     this.set({ searchPopup: { ...popup, open: true, index: 0, generation: (popup.generation ?? 0) + 1 } })
     this.patch('search', {
       textMatch: false,
-      // The seed of the popup: the query the run has to start with (the
-      // selection of the editor, when there is one). The popup reads it back
-      // and starts the run itself - running it here as well would scan the
-      // workspace twice for every Ctrl+Shift+R.
       query: typeof query === 'string' ? query : '',
       caseSensitive: false,
       wholeWord: false,
       regexp: false,
+      include: '',
+      exclude: '',
+      replaceMode: false,
+      replacing: false,
     })
+  }
+
+  /** Open Find & Replace in Files directly in Replace mode (`Ctrl+Shift+H`). */
+  openReplacePopup(query = '') {
+    this.openSearchPopup(query)
+    this.patch('search', { replaceMode: true })
+  }
+
+  /** Toggle Replace row inside the Find in Files popup. */
+  setSearchReplaceMode(replaceMode) {
+    this.patch('search', { replaceMode: replaceMode === true })
+  }
+
+  /**
+   * Execute project-wide (or single-file) Replace in Files through `fs.replace`
+   * and refresh open clean buffers + git status.
+   */
+  async replaceInProject(options = {}) {
+    const query = typeof options.query === 'string' ? options.query : this.state.search.query
+    if (query === '') return null
+    const replacement = typeof options.replacement === 'string' ? options.replacement : ''
+    const parseMasks = (raw) => (typeof raw === 'string'
+      ? raw.split(',').map(s => s.trim()).filter(Boolean)
+      : (Array.isArray(raw) ? raw : []))
+    const include = parseMasks(options.include ?? this.state.search.include)
+    const exclude = parseMasks(options.exclude ?? this.state.search.exclude)
+    const paths = Array.isArray(options.paths) ? options.paths : undefined
+    this.patch('search', { replacing: true, error: null })
+    try {
+      const result = await call('fs.replace', {
+        root: this.state.root,
+        query,
+        replacement,
+        caseSensitive: options.caseSensitive ?? this.state.search.caseSensitive,
+        wholeWord: options.wholeWord ?? this.state.search.wholeWord,
+        regexp: options.regexp ?? this.state.search.regexp,
+        include,
+        exclude,
+        paths,
+        dryRun: options.dryRun === true,
+      })
+      this.patch('search', { replacing: false })
+      if (options.dryRun !== true && (result?.filesChanged ?? 0) > 0) {
+        this.toast(
+          'success',
+          formatTemplate(this.t('search.replaceDone'), {
+            count: result.replacements ?? 0,
+            files: result.filesChanged ?? 0,
+          }),
+        )
+        const updatedSet = new Set((result.updatedFiles ?? []).map(item => this.#absoluteOf(item.path)))
+        for (const tab of this.state.tabs) {
+          if (tab.kind === 'file' && tab.dirty !== true && updatedSet.has(tab.path)) {
+            void this.ensureTabContent(tab.id, { force: true })
+          }
+        }
+        await this.refreshStatus({ initial: false, force: true })
+        await this.runSearch(query, {
+          caseSensitive: options.caseSensitive ?? this.state.search.caseSensitive,
+          wholeWord: options.wholeWord ?? this.state.search.wholeWord,
+          regexp: options.regexp ?? this.state.search.regexp,
+          include: options.include ?? this.state.search.include,
+          exclude: options.exclude ?? this.state.search.exclude,
+        })
+      }
+      return result
+    } catch (error) {
+      const msg = errorMessage(error)
+      this.patch('search', { replacing: false, error: msg })
+      this.toast('error', this.t('common.error'), msg)
+      return null
+    }
   }
 
   /** Close the Find in Files popup. */
@@ -1706,15 +1791,15 @@ export class WorkbenchStore {
 
   async runSearch(query, options = {}) {
     const value = typeof query === 'string' ? query : this.state.search.query
+    const includeRaw = typeof options.include === 'string' ? options.include : (this.state.search.include ?? '')
+    const excludeRaw = typeof options.exclude === 'string' ? options.exclude : (this.state.search.exclude ?? '')
+    const splitGlobs = text => String(text ?? '').split(',').map(item => item.trim()).filter(Boolean)
     const flags = {
       caseSensitive: options.caseSensitive ?? this.state.search.caseSensitive,
       wholeWord: options.wholeWord ?? this.state.search.wholeWord,
       regexp: options.regexp ?? this.state.search.regexp,
     }
     const token = ++this.searchToken
-    // The previous scan is aborted: its answer is dropped anyway, and a scan
-    // that keeps reading the whole workspace while the user is still typing is
-    // what makes the search feel stuck.
     if (this.searchAbort !== null) {
       this.searchAbort.abort()
       this.searchAbort = null
@@ -1722,7 +1807,12 @@ export class WorkbenchStore {
     const controller = new AbortController()
     this.searchAbort = controller
     this.patch('search', {
-      query: value, ...flags, loading: value !== '', error: null,
+      query: value,
+      ...flags,
+      include: includeRaw,
+      exclude: excludeRaw,
+      loading: value !== '',
+      error: null,
       results: value === '' ? [] : this.state.search.results,
       token,
     })
@@ -1731,7 +1821,13 @@ export class WorkbenchStore {
       return
     }
     try {
-      const result = await call('fs.search', { root: this.state.root, query: value, ...flags }, controller.signal)
+      const result = await call('fs.search', {
+        root: this.state.root,
+        query: value,
+        ...flags,
+        include: splitGlobs(includeRaw),
+        exclude: splitGlobs(excludeRaw),
+      }, controller.signal)
       if (token !== this.searchToken) return
       this.patch('search', {
         loading: false,
@@ -1980,6 +2076,54 @@ export class WorkbenchStore {
       return false
     }
     return true
+  }
+
+  /**
+   * Upload external files dropped from the operating system onto a Project
+   * folder (`fs.create` with `encoding: 'base64'`).
+   */
+  async uploadDroppedFiles(targetDir, fileList) {
+    const files = Array.from(fileList ?? []).filter(item => item !== null && typeof item?.arrayBuffer === 'function' && typeof item?.name === 'string' && item.name.trim() !== '')
+    if (files.length === 0 || this.state.root === '') return 0
+    const parent = typeof targetDir === 'string' && targetDir !== '' ? targetDir : this.state.root
+    let uploaded = 0
+    let lastPath = ''
+    for (const file of files) {
+      try {
+        const bytes = new Uint8Array(await file.arrayBuffer())
+        let binary = ''
+        const step = 0x8000
+        for (let i = 0; i < bytes.length; i += step) {
+          binary += String.fromCharCode(...bytes.subarray(i, i + step))
+        }
+        const base64 = typeof btoa === 'function'
+          ? btoa(binary)
+          : Buffer.from(bytes).toString('base64')
+        const result = await call('fs.create', {
+          root: this.state.root,
+          parent,
+          name: file.name.trim(),
+          isDir: false,
+          content: base64,
+          encoding: 'base64',
+        })
+        uploaded += 1
+        lastPath = result.path
+      } catch (error) {
+        this.toast('error', this.t('common.error'), `${file.name}: ${errorMessage(error)}`)
+      }
+    }
+    if (uploaded > 0) {
+      await this.loadDir(parent, { force: true })
+      this.set({ fileIndexRoot: '' })
+      await this.refreshStatus()
+      if (lastPath !== '') {
+        const absolute = this.#absoluteOf(lastPath)
+        this.setSelection([absolute], absolute)
+      }
+      this.toast('success', formatTemplate(this.t('project.uploaded'), { count: uploaded }))
+    }
+    return uploaded
   }
 
   async renameEntry(path, name) {
@@ -2355,11 +2499,104 @@ export class WorkbenchStore {
   defaultEditing(size, path = '') {
     const mode = this.editorOpenMode()
     if (mode === 'readonly') return false
+    if (path !== '' && isSvgPath(path)) return mode === 'editable'
     if (path !== '' && isMarkdownPath(path) && this.state.settings?.editor?.markdownPreview !== false) {
       return mode === 'editable'
     }
     if (mode === 'editable') return true
     return !Number.isFinite(size) || size <= this.editableMaxBytes()
+  }
+
+  #recordNav(path, line, column, coalesceNearby = true) {
+    if (typeof path !== 'string' || path === '') return
+    this.navHistory.record({ path, line, column }, { coalesceNearby })
+    this.#syncNavState()
+  }
+
+  #syncNavState(extra = {}) {
+    const prev = this.state.nav ?? { canBack: false, canForward: false, splitTabId: null }
+    const next = {
+      ...prev,
+      canBack: this.navHistory.canBack,
+      canForward: this.navHistory.canForward,
+      ...extra,
+    }
+    if (next.canBack !== prev.canBack || next.canForward !== prev.canForward || next.splitTabId !== prev.splitTabId) {
+      this.set({ nav: next })
+    }
+  }
+
+  /** Navigate backward in the cross-file / jump history stack (`Alt+Left`). */
+  navigateBack() {
+    const target = this.navHistory.back()
+    this.#syncNavState()
+    if (target === null) return false
+    this.navHistory.navigating = true
+    try {
+      this.openFile(target.path, { preview: false, line: target.line, column: target.column })
+    } finally {
+      this.navHistory.navigating = false
+    }
+    return true
+  }
+
+  /** Navigate forward in the cross-file / jump history stack (`Alt+Right`). */
+  navigateForward() {
+    const target = this.navHistory.forward()
+    this.#syncNavState()
+    if (target === null) return false
+    this.navHistory.navigating = true
+    try {
+      this.openFile(target.path, { preview: false, line: target.line, column: target.column })
+    } finally {
+      this.navHistory.navigating = false
+    }
+    return true
+  }
+
+  /** Open or switch the right-hand side-by-side split editor pane. */
+  splitEditorRight(tabId = this.state.activeId) {
+    if (typeof tabId !== 'string' || tabId === '') return
+    const tab = this.state.tabs.find(item => item.id === tabId)
+    if (tab === undefined) return
+    if (tab.kind === 'file' && tab.preview === true) {
+      void this.pinTab(tab.id, { silent: true })
+    }
+    const currentSplit = this.state.nav?.splitTabId ?? null
+    const nextSplit = currentSplit === tabId ? null : tabId
+    this.#syncNavState({ splitTabId: nextSplit })
+  }
+
+  closeSplitEditor() {
+    this.#syncNavState({ splitTabId: null })
+  }
+
+  /** Toggle AI-Native Follow Agent mode (auto-reveals files as the Agent edits them). */
+  toggleFollowAgent(force) {
+    const next = typeof force === 'boolean' ? force : this.state.followAgent !== true
+    this.set({ followAgent: next })
+    this.toast('info', next ? this.t('ai.followOn') : this.t('ai.followOff'))
+  }
+
+  #followExternalChange(previousStatus, nextStatus) {
+    const active = this.activeTab
+    if (active?.dirty === true) return
+    const prevMap = new Map((previousStatus?.entries ?? []).map(e => [e.path, e]))
+    const candidates = (nextStatus?.entries ?? []).filter((entry) => {
+      if (entry.ignored === true) return false
+      const xy = String(entry.xy ?? '')
+      if (xy.includes('D')) return false
+      const before = prevMap.get(entry.path)
+      if (before === undefined) return true
+      return before.xy !== entry.xy
+        || before.unstagedLines?.additions !== entry.unstagedLines?.additions
+        || before.unstagedLines?.deletions !== entry.unstagedLines?.deletions
+    })
+    if (candidates.length === 0) return
+    const picked = candidates[0]
+    const absolute = joinPath(this.gitRoot, picked.path)
+    if (!this.#insideRoot(absolute)) return
+    this.openFile(absolute, { preview: true })
   }
 
   /**
@@ -2388,11 +2625,14 @@ export class WorkbenchStore {
       }
       if (this.#shouldAutoSelectOpened()) this.setSelectedPath(path)
       if (options.preview !== true) void this.pinTab(existing.id, { silent: true })
+      this.#recordNav(path, options.line, options.column, !Number.isInteger(options.line))
       void this.ensureTabContent(existing.id)
       this.persist()
       return
     }
     const preview = options.preview === true
+    const defaultPreviewView = isSvgPath(path)
+      || (isMarkdownPath(path) && this.state.settings?.editor?.markdownPreview !== false)
     const tab = {
       id: `file:${path}`,
       kind: 'file',
@@ -2403,14 +2643,12 @@ export class WorkbenchStore {
       pinned: !preview,
       loading: false,
       content: null,
-      // The counts of the status bar (lines, words); they are computed when
-      // the buffer is read or written, never in a render path (A1).
       stats: null,
       error: null,
       scrollTop: 0,
       editing: this.defaultEditing(undefined, path),
       editingUserSet: false,
-      view: isMarkdownPath(path) && this.state.settings?.editor?.markdownPreview !== false ? 'preview' : 'code',
+      view: defaultPreviewView ? 'preview' : 'code',
       draft: null,
       dirty: false,
       saving: false,
@@ -2440,6 +2678,7 @@ export class WorkbenchStore {
       tabs = [...tabs, tab]
     }
     this.set({ tabs, activeId: tab.id })
+    this.#recordNav(path, options.line, options.column, !Number.isInteger(options.line))
     this.#syncBlameToTab(tab.id)
     if (this.#shouldAutoSelectOpened()) this.setSelectedPath(path)
     void this.ensureTabContent(tab.id)
@@ -2542,7 +2781,10 @@ export class WorkbenchStore {
     if (!this.state.tabs.some(tab => tab.id === id)) return
     this.set({ activeId: id })
     const tab = this.state.tabs.find(item => item.id === id)
-    if (tab?.kind === 'file' && this.#shouldAutoSelectOpened()) this.setSelectedPath(tab.path)
+    if (tab?.kind === 'file') {
+      this.#recordNav(tab.path, tab.revealLine ?? 1, tab.revealColumn ?? 1, true)
+      if (this.#shouldAutoSelectOpened()) this.setSelectedPath(tab.path)
+    }
     // The panel annotates one document; another document closes it.
     this.#syncBlameToTab(id)
     // A restored tab is read from disk when it is focused for the first time
@@ -2598,6 +2840,9 @@ export class WorkbenchStore {
       const next = tabs[Math.min(index, tabs.length - 1)]
       activeId = next?.id ?? null
     }
+    if (this.state.nav?.splitTabId === id) {
+      this.#syncNavState({ splitTabId: null })
+    }
     this.set({ tabs, activeId })
     this.#syncBlameToTab(activeId)
     this.persist()
@@ -2626,27 +2871,30 @@ export class WorkbenchStore {
       return
     }
     if (editing === true) {
+      const keepSplit = tab.view === 'split' && (isMarkdownPath(tab.path) || isSvgPath(tab.path))
       this.#updateTab(id, {
         editing: true,
         editingUserSet: true,
-        view: 'code',
+        view: keepSplit ? 'split' : 'code',
         conflict: null,
         draft: tab.draft ?? tab.payload.content ?? '',
       })
     } else {
+      const hasPreview = isMarkdownPath(tab.path) || isSvgPath(tab.path)
       this.#updateTab(id, {
         editing: false,
         editingUserSet: true,
-        view: isMarkdownPath(tab.path) ? 'preview' : 'code',
+        view: tab.view === 'split' && hasPreview ? 'split' : (hasPreview ? 'preview' : 'code'),
       })
     }
   }
 
-  /** Switch the read-only renderer between rendered Markdown and source. */
+  /** Switch the file renderer between 'preview', 'split' and 'code'. */
   setTabView(id, view) {
     const tab = this.state.tabs.find(item => item.id === id)
     if (tab === undefined || tab.kind !== 'file') return
-    this.#updateTab(id, { view: view === 'preview' ? 'preview' : 'code' })
+    const nextView = view === 'preview' || view === 'split' ? view : 'code'
+    this.#updateTab(id, { view: nextView })
   }
 
   /**
@@ -3237,7 +3485,11 @@ export class WorkbenchStore {
         const outcome = await call('run.command', { root: this.state.root, task: key, command })
         if (outcome.code !== 0) {
           const text = `${this.t(labelKey)} · exit ${outcome.code}\n${outcome.output ?? ''}`.trim()
-          this.patch('commit', { committing: false, error: text })
+          this.patch('commit', {
+            committing: false,
+            error: text,
+            lastTaskFailure: { task: key, label: this.t(labelKey), command, code: outcome.code, output: outcome.output ?? '' },
+          })
           this.toast('error', this.t('commit.taskFailed'), this.t(labelKey))
           return
         }
@@ -3268,6 +3520,7 @@ export class WorkbenchStore {
         message: '',
         amend: false,
         error: null,
+        lastTaskFailure: null,
         checked: new Set(),
         unchecked: new Set(),
         buckets: {},
@@ -3857,6 +4110,309 @@ export class WorkbenchStore {
     const current = this.state.cursor
     if (current !== null && cursor !== null && current.line === cursor.line && current.col === cursor.col) return
     this.set({ cursor })
+    const active = this.activeTab
+    if (active?.kind === 'file' && Number.isInteger(cursor?.line)) {
+      this.#recordNav(active.path, cursor.line, cursor.col ?? 1, true)
+    }
+  }
+
+  // ── Phase 3 Git, Compare, Terminal Split & AI Diagnostics ─────────────
+
+  /** Send an error block (terminal / pre-commit task / diff review) to the DSH chat input. */
+  sendDiagnosticToChat({ title, body, path = '' }) {
+    const sessionId = this.ctx.sidebarRight?.mounted?.getSnapshot?.()
+    if (typeof sessionId !== 'string' || sessionId === '') {
+      this.toast('error', this.t('chat.unavailable'))
+      return false
+    }
+    const header = path !== '' ? `${title} (${formatFileMention(this.relOf(path) || path)})` : title
+    const snippet = String(body ?? '').trim().slice(-6000)
+    const block = `${header}\n\n\`\`\`text\n${snippet}\n\`\`\`\n`
+    const ok = insertChatText(sessionId, block)
+    if (ok) this.toast('success', this.t('chat.sent'))
+    else this.toast('error', this.t('chat.unavailable'))
+    return ok
+  }
+
+  /** Send staged / checked diff summary of Commit panel to Chat for AI commit message or review. */
+  async sendCommitChangesToChat(mode = 'message') {
+    const entries = this.changedEntries
+    if (entries.length === 0) return false
+    const checked = this.checkedCommitPaths
+    const targets = (checked.length > 0 ? checked : entries.map(e => e.path)).slice(0, 12)
+    const chunks = []
+    for (const rel of targets) {
+      try {
+        const entry = entries.find(e => e.path === rel)
+        const res = await call('git.diff', {
+          root: this.gitRoot,
+          path: rel,
+          staged: entry?.staged === true && entry?.unstaged !== true,
+          untracked: entry?.untracked === true,
+        })
+        const body = res?.untracked === true ? (res.content ?? '').slice(0, 1200) : (res?.diff ?? '').slice(0, 1800)
+        if (body !== '') chunks.push(`### ${rel}\n${body}`)
+      } catch {
+        chunks.push(`### ${rel}`)
+      }
+    }
+    const prompt = mode === 'review'
+      ? this.t('ai.reviewPrompt')
+      : this.t('ai.commitMsgPrompt')
+    return this.sendDiagnosticToChat({
+      title: prompt,
+      body: chunks.join('\n\n'),
+    })
+  }
+
+  /** Compare any two files selected in the Project tree side-by-side in DiffView. */
+  async compareTwoFiles(leftPath, rightPath) {
+    if (typeof leftPath !== 'string' || typeof rightPath !== 'string' || leftPath === '' || rightPath === '') return
+    const leftRel = this.relOf(leftPath) || baseName(leftPath)
+    const rightRel = this.relOf(rightPath) || baseName(rightPath)
+    try {
+      const [leftDoc, rightDoc] = await Promise.all([
+        call('fs.read', { root: this.state.root, path: leftPath }),
+        call('fs.read', { root: this.state.root, path: rightPath }),
+      ])
+      if (leftDoc?.kind !== 'text' || rightDoc?.kind !== 'text') {
+        this.toast('error', this.t('common.binary'))
+        return
+      }
+      const leftLines = normalizeNewlines(leftDoc.content ?? '').split('\n')
+      const rightLines = normalizeNewlines(rightDoc.content ?? '').split('\n')
+      const hunkHeader = `@@ -1,${leftLines.length} +1,${rightLines.length} @@`
+      const diffLines = [
+        `diff --git a/${leftRel} b/${rightRel}`,
+        `--- a/${leftRel}`,
+        `+++ b/${rightRel}`,
+        hunkHeader,
+        ...leftLines.map(line => `-${line}`),
+        ...rightLines.map(line => `+${line}`),
+      ]
+      const id = `diff:files:${leftPath}::${rightPath}`
+      const tab = {
+        id,
+        kind: 'diff',
+        readOnly: true,
+        path: `${leftRel} vs ${rightRel}`,
+        rel: `${baseName(leftPath)} vs ${baseName(rightPath)}`,
+        name: `${baseName(leftPath)} vs ${baseName(rightPath)}`,
+        preview: false,
+        pinned: true,
+        loading: false,
+        error: null,
+        scrollTop: 0,
+        mode: this.state.commit.mode,
+        payload: { untracked: false, diff: diffLines.join('\n') },
+      }
+      const others = this.state.tabs.filter(item => item.id !== id)
+      this.set({ tabs: [...others, tab], activeId: id })
+    } catch (error) {
+      this.toast('error', this.t('common.error'), errorMessage(error))
+    }
+  }
+
+  async fetchRemote() {
+    if (this.state.git.fetching) return
+    this.patch('git', { fetching: true })
+    try {
+      await call('git.fetch', { root: this.gitRoot })
+      this.toast('success', this.t('git.fetched'))
+      await this.refreshStatus({ initial: false, force: true })
+      void this.loadBranches()
+      void this.loadLog(true, { silent: true })
+    } catch (error) {
+      this.toast('error', this.t('commit.failed'), errorMessage(error))
+    } finally {
+      this.patch('git', { fetching: false })
+    }
+  }
+
+  async pull(options = {}) {
+    if (this.state.git.pulling) return
+    this.patch('git', { pulling: true })
+    try {
+      await call('git.pull', { root: this.gitRoot, rebase: options.rebase === true })
+      this.toast('success', this.t('git.pulled'))
+      await this.refreshStatus({ initial: false, force: true })
+      void this.loadLog(true, { silent: true })
+    } catch (error) {
+      this.toast('error', this.t('commit.failed'), errorMessage(error))
+    } finally {
+      this.patch('git', { pulling: false })
+    }
+  }
+
+  async publishBranch(branchName = '') {
+    this.patch('commit', { pushing: true })
+    try {
+      const res = await call('git.publish', { root: this.gitRoot, branch: branchName })
+      this.toast('success', this.t('git.published'), res?.branch ?? branchName)
+      await this.refreshStatus({ initial: false, force: true })
+    } catch (error) {
+      this.toast('error', this.t('commit.pushFailed'), errorMessage(error))
+    } finally {
+      this.patch('commit', { pushing: false })
+    }
+  }
+
+  async createBranch(name, options = {}) {
+    const clean = String(name ?? '').trim()
+    if (clean === '') return false
+    try {
+      await call('git.branch-create', {
+        root: this.gitRoot,
+        name: clean,
+        startPoint: options.startPoint ?? '',
+        checkout: options.checkout !== false,
+      })
+      this.toast('success', this.t('git.branchCreated'), clean)
+      await this.refreshStatus({ initial: true })
+      void this.loadBranches()
+      void this.loadLog(true)
+      return true
+    } catch (error) {
+      this.toast('error', this.t('commit.failed'), errorMessage(error))
+      return false
+    }
+  }
+
+  async deleteBranch(name, options = {}) {
+    const clean = String(name ?? '').trim()
+    if (clean === '') return false
+    try {
+      await call('git.branch-delete', { root: this.gitRoot, name: clean, force: options.force === true })
+      this.toast('success', this.t('git.branchDeleted'), clean)
+      void this.loadBranches()
+      void this.loadLog(true, { silent: true })
+      return true
+    } catch (error) {
+      this.toast('error', this.t('commit.failed'), errorMessage(error))
+      return false
+    }
+  }
+
+  async loadStashes() {
+    if (this.state.status?.isRepo !== true && this.gitRoot === '') return []
+    try {
+      const res = await call('git.stash-list', { root: this.gitRoot })
+      const stashes = Array.isArray(res?.stashes) ? res.stashes : []
+      this.patch('git', { stashes })
+      return stashes
+    } catch {
+      return []
+    }
+  }
+
+  async stashPush(message = '') {
+    this.patch('git', { stashing: true })
+    try {
+      await call('git.stash-push', { root: this.gitRoot, message, includeUntracked: true })
+      this.toast('success', this.t('git.stashed'))
+      await this.refreshStatus({ initial: false, force: true })
+      await this.loadStashes()
+    } catch (error) {
+      this.toast('error', this.t('commit.failed'), errorMessage(error))
+    } finally {
+      this.patch('git', { stashing: false })
+    }
+  }
+
+  async stashApply(index = 0, pop = false) {
+    try {
+      await call('git.stash-apply', { root: this.gitRoot, index, pop })
+      this.toast('success', pop ? this.t('git.stashPopped') : this.t('git.stashApplied'))
+      await this.refreshStatus({ initial: false, force: true })
+      await this.loadStashes()
+    } catch (error) {
+      this.toast('error', this.t('commit.failed'), errorMessage(error))
+    }
+  }
+
+  async stashDrop(index = 0) {
+    try {
+      await call('git.stash-drop', { root: this.gitRoot, index })
+      this.toast('success', this.t('git.stashDropped'))
+      await this.loadStashes()
+    } catch (error) {
+      this.toast('error', this.t('commit.failed'), errorMessage(error))
+    }
+  }
+
+  async cherryPick(hash) {
+    try {
+      await call('git.cherry-pick', { root: this.gitRoot, hash })
+      this.toast('success', this.t('git.cherryPicked'), String(hash).slice(0, 7))
+      await this.refreshStatus({ initial: false, force: true })
+      void this.loadLog(true)
+    } catch (error) {
+      this.toast('error', this.t('commit.failed'), errorMessage(error))
+      await this.refreshStatus({ initial: false, force: true })
+    }
+  }
+
+  /** Open the 3-way conflict resolver tab for an unmerged path. */
+  async openConflictResolver(relPath) {
+    if (typeof relPath !== 'string' || relPath === '') return
+    const id = `conflict:${relPath}`
+    const existing = this.state.tabs.find(t => t.id === id)
+    if (existing !== undefined) {
+      this.set({ activeId: id })
+    } else {
+      const tab = {
+        id,
+        kind: 'conflict',
+        path: joinPath(this.gitRoot, relPath),
+        rel: relPath,
+        name: baseName(relPath),
+        preview: false,
+        pinned: true,
+        loading: true,
+        error: null,
+        payload: null,
+      }
+      this.set({ tabs: [...this.state.tabs, tab], activeId: id })
+    }
+    try {
+      const sides = await call('git.merge-sides', { root: this.gitRoot, path: relPath })
+      this.#updateTab(id, { loading: false, error: null, payload: sides })
+    } catch (error) {
+      this.#updateTab(id, { loading: false, error: errorMessage(error) })
+    }
+  }
+
+  /** Save resolved conflict content and stage the file to mark conflict resolved. */
+  async resolveConflictFile(relPath, resolvedContent, encoding = 'utf-8') {
+    const absPath = joinPath(this.gitRoot, relPath)
+    try {
+      await call('fs.write', { root: this.gitRoot, path: absPath, content: resolvedContent, encoding })
+      await call('git.stage', { root: this.gitRoot, paths: [relPath] })
+      this.toast('success', this.t('git.conflictResolved'), baseName(relPath))
+      this.closeTab(`conflict:${relPath}`, { force: true })
+      await this.refreshStatus({ initial: false, force: true })
+    } catch (error) {
+      this.toast('error', this.t('commit.failed'), errorMessage(error))
+    }
+  }
+
+  /** Toggle a side-by-side split terminal inside the Terminal tool window. */
+  toggleTerminalSplit(secondKey = null) {
+    const sessions = this.state.terminal.sessions ?? []
+    const activeKey = this.state.terminal.activeKey
+    const currentSplit = this.state.terminal.splitKey ?? null
+    if (currentSplit !== null && secondKey === null) {
+      this.patch('terminal', { splitKey: null })
+      return
+    }
+    let target = secondKey
+    if (target === null) {
+      const other = sessions.find(s => s.key !== activeKey)
+      target = other !== undefined ? other.key : this.addTerminal()
+    }
+    if (target !== activeKey) {
+      this.patch('terminal', { activeKey: activeKey ?? sessions[0]?.key ?? null, splitKey: target })
+    }
   }
 
   /** Toggle the captured IDE pane's presentation, preserving the browser window. */

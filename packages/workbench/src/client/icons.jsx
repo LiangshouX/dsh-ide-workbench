@@ -489,3 +489,57 @@ export function StripeIcon(props = {}) {
     default: return React.createElement(IconProject, common)
   }
 }
+
+export function IconArrowLeft(props = {}) {
+  return svg([
+    path('M10 3.6L5.6 8l4.4 4.4', { key: 'a' }),
+    path('M6 8h7.2', { key: 'b' }),
+  ], props)
+}
+
+export function IconArrowRight(props = {}) {
+  return svg([
+    path('M6 3.6L10.4 8 6 12.4', { key: 'a' }),
+    path('M2.8 8H10', { key: 'b' }),
+  ], props)
+}
+
+export function IconSplit(props = {}) {
+  return svg([
+    React.createElement('rect', { key: 'r', x: 2.2, y: 2.6, width: 11.6, height: 10.8, rx: 1.4, fill: 'none', stroke: 'currentColor', strokeWidth: 1.3 }),
+    path('M8 2.8v10.4', { key: 'm' }),
+  ], props)
+}
+
+export function IconReplace(props = {}) {
+  return svg([
+    path('M3 5.2h7.6', { key: 'a' }),
+    path('M8.4 3l2.4 2.2-2.4 2.2', { key: 'b' }),
+    path('M13 10.8H5.4', { key: 'c' }),
+    path('M7.6 8.6L5.2 10.8 7.6 13', { key: 'd' }),
+  ], props)
+}
+
+export function IconSparkles(props = {}) {
+  return svg([
+    path('M8 2.2l1.2 3.4 3.4 1.2-3.4 1.2L8 11.4 6.8 8 3.4 6.8 6.8 5.6z', { key: 'main' }),
+    path('M12.6 10.8l.5 1.4 1.4.5-1.4.5-.5 1.4-.5-1.4-1.4-.5 1.4-.5z', { key: 'sub' }),
+  ], props)
+}
+
+export function IconGitPull(props = {}) {
+  return svg([
+    path('M5 3v7.6', { key: 'a' }),
+    path('M2.8 8.4L5 10.8l2.2-2.4', { key: 'b' }),
+    React.createElement('circle', { key: 'c', cx: 11.2, cy: 4.4, r: 1.5, fill: 'none', stroke: 'currentColor', strokeWidth: 1.3 }),
+    path('M11.2 6v6.4', { key: 'd' }),
+  ], props)
+}
+
+export function IconStash(props = {}) {
+  return svg([
+    React.createElement('rect', { key: 'top', x: 2.2, y: 2.8, width: 11.6, height: 3, rx: 0.9, fill: 'none', stroke: 'currentColor', strokeWidth: 1.3 }),
+    path('M3.2 5.8v6.4c0 .6.5 1.1 1.1 1.1h7.4c.6 0 1.1-.5 1.1-1.1V5.8', { key: 'box' }),
+    path('M6.4 9h3.2', { key: 'slot' }),
+  ], props)
+}

@@ -43,7 +43,7 @@ import {
   drawSelection, dropCursor, rectangularSelection, crosshairCursor, highlightSpecialChars,
 } from '@codemirror/view'
 import { defaultKeymap, history, historyField, historyKeymap, indentWithTab, insertNewline } from '@codemirror/commands'
-import { SearchQuery, setSearchQuery, search } from '@codemirror/search'
+import { SearchQuery, setSearchQuery, search, selectNextOccurrence } from '@codemirror/search'
 import {
   bracketMatching, codeFolding, foldEffect, foldGutter, foldKeymap, foldAll, foldedRanges, unfoldAll,
   indentOnInput, syntaxHighlighting, HighlightStyle, language,
@@ -127,24 +127,27 @@ const LANGUAGE_PACKAGES = {
  * @returns {string} the key of the language, or `''`
  */
 export function languageKeyForPath(path) {
-  const lower = String(path ?? '').toLowerCase()
+  const raw = String(path ?? '')
+  const lower = raw.toLowerCase()
+  const base = lower.split(/[\\/]/).pop() ?? lower
+  if (base === 'dockerfile' || base.startsWith('dockerfile.')) return 'yaml'
   const dot = lower.lastIndexOf('.')
   const ext = dot < 0 ? '' : lower.slice(dot)
   switch (ext) {
-    case '.js': case '.mjs': case '.cjs': return 'javascript'
+    case '.js': case '.mjs': case '.cjs': case '.graphql': case '.gql': return 'javascript'
     case '.jsx': return 'javascript-jsx'
     case '.ts': case '.mts': case '.cts': return 'javascript-ts'
     case '.tsx': return 'javascript-tsx'
     case '.json': case '.jsonc': case '.json5': return 'json'
     case '.md': case '.markdown': case '.mdx': return 'markdown'
     case '.py': case '.pyw': case '.pyi': return 'python'
-    case '.java': return 'java'
+    case '.java': case '.cs': case '.kt': case '.kts': case '.gradle': case '.groovy': return 'java'
     case '.css': case '.scss': case '.less': return 'css'
-    case '.html': case '.htm': case '.vue': case '.svelte': return 'html'
+    case '.html': case '.htm': case '.vue': case '.svelte': case '.astro': return 'html'
     case '.sql': return 'sql'
-    case '.yml': case '.yaml': return 'yaml'
+    case '.yml': case '.yaml': case '.toml': case '.ini': case '.cfg': case '.conf': return 'yaml'
     case '.xml': case '.svg': case '.xsl': case '.xsd': return 'xml'
-    case '.c': case '.h': case '.cpp': case '.cc': case '.cxx': case '.hpp': case '.hh': return 'cpp'
+    case '.c': case '.h': case '.cpp': case '.cc': case '.cxx': case '.hpp': case '.hh': case '.swift': case '.proto': return 'cpp'
     case '.go': return 'go'
     case '.rs': return 'rust'
     default: return ''
@@ -291,19 +294,28 @@ function selectionOf(view, match) {
  * @param {{onSaveRef: object, onFindRef: object, onFindInFilesRef: object, readOnly: boolean}} refs
  * @returns {Array<{key: string, run: Function}>} the keymap entries
  */
-export function editorKeymap({ onSaveRef, onFindRef, onFindInFilesRef, readOnly }) {
+export function editorKeymap({ onSaveRef, onFindRef, onFindInFilesRef, onSendToChatRef = NOOP_REF, readOnly }) {
   return [
     { key: 'Mod-s', run: () => { if (readOnly !== true) onSaveRef.current(); return true } },
     { key: 'Mod-f', run: () => { onFindRef.current?.(); return true } },
     { key: 'Mod-Alt-f', run: () => { onFindInFilesRef.current?.(); return true } },
-    // Fold everything / unfold everything (R3). `foldAll` and `unfoldAll` of
-    // `@codemirror/language` fold the top-level ranges and unfold them again
-    // - the same granularity as the "Collapse All" of IntelliJ.
-    //
-    // The macOS spelling is the same gesture with the command key: the
-    // documented IntelliJ combo (`Ctrl+Shift+-`) is the one of Windows and
-    // Linux, and `Cmd+Shift+-` is the one of a Mac. CodeMirror picks the
-    // `mac` name on a Mac and the `key` everywhere else.
+    // Multi-cursor next occurrence selection (VS Code / Cursor standard Ctrl+D / Cmd+D)
+    { key: 'Mod-d', run: view => selectNextOccurrence(view) },
+    // AI-Native Send Selection to Chat (Cursor standard Ctrl+L / Cmd+L)
+    {
+      key: 'Mod-l',
+      run: (view) => {
+        const range = view.state.selection.main
+        const from = range.empty ? view.state.doc.lineAt(range.head).from : range.from
+        const to = range.empty ? view.state.doc.lineAt(range.head).to : range.to
+        const text = view.state.sliceDoc(from, to)
+        if (text.trim() === '') return false
+        const fromLine = view.state.doc.lineAt(from).number
+        const toLine = view.state.doc.lineAt(Math.max(from, to)).number
+        onSendToChatRef.current?.({ text, fromLine, toLine })
+        return true
+      },
+    },
     { key: 'Ctrl-Shift--', mac: 'Cmd-Shift--', run: view => foldAll(view) },
     { key: 'Ctrl-Shift-=', mac: 'Cmd-Shift-=', run: view => unfoldAll(view) },
   ]
@@ -446,6 +458,7 @@ export function editorExtensions(options = {}) {
     onSaveRef = NOOP_REF,
     onFindRef = NOOP_REF,
     onFindInFilesRef = NOOP_REF,
+    onSendToChatRef = NOOP_REF,
     onChangeRef = NOOP_REF,
     onCursorRef = NOOP_REF,
   } = options
@@ -499,7 +512,7 @@ export function editorExtensions(options = {}) {
     // list of the seam into an extension (see the reconfigure effect above).
     keymapCompartment.of(keymap.of(seam?.keymap ?? [])),
     keymap.of([
-      ...editorKeymap({ onSaveRef, onFindRef, onFindInFilesRef, readOnly }),
+      ...editorKeymap({ onSaveRef, onFindRef, onFindInFilesRef, onSendToChatRef, readOnly }),
       ...editorKeymapRest(),
     ]),
     // The grammar of the document (PERF-03). It is fetched on demand, so
@@ -694,6 +707,7 @@ export function CodeEditor({
       onSaveRef,
       onFindRef,
       onFindInFilesRef,
+      onSendToChatRef,
       onChangeRef,
       onCursorRef,
     })

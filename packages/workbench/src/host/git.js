@@ -686,6 +686,157 @@ export async function push(env) {
   return { stdout: result.stdout, stderr: result.stderr }
 }
 
+/** Fetch remote updates and prune deleted remote-tracking branches. */
+export async function fetchRemote(env) {
+  const result = await runGit(env, ['fetch', '--prune'], { timeoutMs: REMOTE_TIMEOUT_MS })
+  return { stdout: result.stdout, stderr: result.stderr }
+}
+
+/** Pull remote updates into the current branch (`--rebase` optional). */
+export async function pull(env, options = {}) {
+  const args = options?.rebase === true ? ['pull', '--rebase'] : ['pull']
+  const result = await runGit(env, args, { timeoutMs: REMOTE_TIMEOUT_MS })
+  return { stdout: result.stdout, stderr: result.stderr }
+}
+
+/** Publish a local branch to `origin` and set its upstream tracking reference. */
+export async function publishBranch(env, branchName, remote = 'origin') {
+  const safeRemote = assertSafeGitRef(remote, 'remote')
+  let safeBranch = typeof branchName === 'string' && branchName.trim() !== ''
+    ? assertSafeGitRef(branchName, 'branch')
+    : ''
+  if (safeBranch === '') {
+    const current = await runGit(env, ['branch', '--show-current'])
+    safeBranch = assertSafeGitRef(current.stdout.trim(), 'branch')
+  }
+  const result = await runGit(env, ['push', '--set-upstream', safeRemote, safeBranch], {
+    timeoutMs: REMOTE_TIMEOUT_MS,
+  })
+  return { stdout: result.stdout, stderr: result.stderr, branch: safeBranch, remote: safeRemote }
+}
+
+/** Create a new local branch (and optionally check it out). */
+export async function createBranch(env, name, options = {}) {
+  const safeName = assertSafeGitRef(name, 'branch')
+  const startPoint = typeof options?.startPoint === 'string' && options.startPoint.trim() !== ''
+    ? assertSafeGitRef(options.startPoint, 'startPoint')
+    : ''
+  const checkoutNew = options?.checkout !== false
+  const args = checkoutNew
+    ? ['checkout', '-b', safeName, ...(startPoint !== '' ? [startPoint] : [])]
+    : ['branch', safeName, ...(startPoint !== '' ? [startPoint] : [])]
+  const result = await runGit(env, args, { allowFailure: true })
+  if (result.code !== 0) {
+    throw new ApiError('git-branch-failed', (result.stderr || result.stdout).trim() || 'branch creation failed')
+  }
+  return { branch: safeName, checkedOut: checkoutNew }
+}
+
+/** Delete a local branch (`-d` safe delete by default, `-D` when `force === true`). */
+export async function deleteBranch(env, name, options = {}) {
+  const safeName = assertSafeGitRef(name, 'branch')
+  const flag = options?.force === true ? '-D' : '-d'
+  const result = await runGit(env, ['branch', flag, '--', safeName], { allowFailure: true })
+  if (result.code !== 0) {
+    throw new ApiError('git-branch-failed', (result.stderr || result.stdout).trim() || 'branch delete failed')
+  }
+  return { deleted: safeName }
+}
+
+/** List stashes in structured order (`stash@{0}`, `stash@{1}`, ...). */
+export async function stashList(env) {
+  const format = `%gd${LOG_FIELD}%h${LOG_FIELD}%ai${LOG_FIELD}%s${LOG_RECORD}`
+  const { stdout } = await runGit(env, ['stash', 'list', `--pretty=format:${format}`], { allowFailure: true })
+  const items = []
+  for (const record of stdout.split(LOG_RECORD)) {
+    const clean = record.replace(/^\n+/, '').trim()
+    if (clean === '') continue
+    const [ref = '', shortHash = '', date = '', ...rest] = clean.split(LOG_FIELD)
+    const match = /^stash@\{(\d+)\}$/.exec(ref.trim())
+    const index = match !== null ? Number(match[1]) : items.length
+    items.push({
+      ref: ref.trim() || `stash@{${index}}`,
+      index,
+      shortHash: shortHash.trim(),
+      date: date.trim(),
+      message: rest.join(LOG_FIELD).trim(),
+    })
+  }
+  return items
+}
+
+/** Save working tree & index changes onto the stash stack. */
+export async function stashPush(env, options = {}) {
+  const args = ['stash', 'push']
+  if (options?.includeUntracked !== false) args.push('--include-untracked')
+  const message = typeof options?.message === 'string' ? options.message.trim() : ''
+  if (message !== '') args.push('--message', message)
+  const result = await runGit(env, args, { allowFailure: true })
+  if (result.code !== 0) {
+    throw new ApiError('git-stash-failed', (result.stderr || result.stdout).trim() || 'stash push failed')
+  }
+  return { stdout: result.stdout.trim(), stderr: result.stderr.trim() }
+}
+
+function formatStashRef(index) {
+  if (typeof index === 'string') {
+    const m = /^stash@\{(\d+)\}$/.exec(index.trim())
+    if (m !== null) return `stash@{${Number(m[1])}}`
+  }
+  const idx = Number(index ?? 0)
+  if (!Number.isInteger(idx) || idx < 0 || idx > 500) {
+    throw new ApiError('bad-request', 'invalid stash index')
+  }
+  return `stash@{${idx}}`
+}
+
+/** Apply or pop a stash entry by integer index (`stash@{index}`). */
+export async function stashApply(env, index = 0, options = {}) {
+  const ref = formatStashRef(index)
+  const subcommand = options?.pop === true ? 'pop' : 'apply'
+  const result = await runGit(env, ['stash', subcommand, ref], { allowFailure: true })
+  if (result.code !== 0) {
+    throw new ApiError('git-stash-failed', (result.stderr || result.stdout).trim() || `stash ${subcommand} failed`)
+  }
+  return { ref, pop: options?.pop === true, stdout: result.stdout.trim() }
+}
+
+/** Drop one stash entry by integer index (`stash@{index}`). */
+export async function stashDrop(env, index = 0) {
+  const ref = formatStashRef(index)
+  const result = await runGit(env, ['stash', 'drop', ref], { allowFailure: true })
+  if (result.code !== 0) {
+    throw new ApiError('git-stash-failed', (result.stderr || result.stdout).trim() || 'stash drop failed')
+  }
+  return { dropped: ref }
+}
+
+/** Cherry-pick one commit hash onto the current branch. */
+export async function cherryPick(env, hash) {
+  if (!/^[0-9a-f]{7,40}$/i.test(hash ?? '')) throw new ApiError('bad-request', 'invalid commit hash')
+  const result = await runGit(env, ['cherry-pick', hash], { allowFailure: true })
+  if (result.code !== 0) {
+    throw new ApiError('git-cherry-pick-failed', (result.stderr || result.stdout).trim() || 'cherry-pick failed')
+  }
+  return { stdout: result.stdout.trim(), stderr: result.stderr.trim() }
+}
+
+/**
+ * Read the three index stages (`:1:` base, `:2:` ours, `:3:` theirs) of an
+ * unmerged conflict path for the 3-way Merge Conflict Resolver.
+ */
+export async function mergeSides(env, repoPath) {
+  if (typeof repoPath !== 'string' || repoPath.trim() === '' || repoPath.includes('\0')) {
+    throw new ApiError('bad-request', 'invalid conflict path')
+  }
+  const readStage = async (stageNum) => {
+    const res = await runGit(env, ['show', `:${stageNum}:${repoPath}`], { allowFailure: true })
+    return res.code === 0 ? res.stdout : null
+  }
+  const [base, ours, theirs] = await Promise.all([readStage(1), readStage(2), readStage(3)])
+  return { base, ours, theirs }
+}
+
 const LOG_FIELD = '\x1f'
 const LOG_RECORD = '\x1e'
 

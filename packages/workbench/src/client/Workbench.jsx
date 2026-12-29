@@ -11,7 +11,9 @@
  */
 import React, { useEffect, useMemo, useRef, useState } from 'react'
 import { useWorkbench } from './hooks.js'
-import { FileTypeIcon, IconClose, IconGit, IconGear, IconPin, IconRefresh, IconTerminal, StripeIcon } from './icons.jsx'
+import {
+  FileTypeIcon, IconClose, IconGit, IconGear, IconPin, IconRefresh, IconSparkles, IconTerminal, StripeIcon,
+} from './icons.jsx'
 import { ProjectPanel } from './ProjectPanel.jsx'
 import { CommitPanel } from './CommitPanel.jsx'
 import { GitPanel, RepoPopover } from './GitPanel.jsx'
@@ -144,6 +146,10 @@ function TopBar({ store, state, onOpenSettings }) {
           items: [
             { label: interpolate(t('git.aheadTitle'), { upstream: upstream === '' ? t('common.branch') : upstream, count: ahead }) },
             { key: 'push', text: t('git.aheadPush'), disabled: ahead === 0, action: () => { void store.push() } },
+            ...(behind > 0
+              ? [{ key: 'pull', text: t('git.pull'), action: () => { void store.pull?.() } }]
+              : []),
+            { key: 'fetch', text: t('git.fetch'), action: () => { void store.fetchRemote?.() } },
             { key: 'history', text: t('git.aheadHistory'), action: () => store.showTool('git') },
             ...(behind > 0
               ? [{ key: 'behind', text: interpolate(t('git.behindTitle'), { count: behind }), disabled: true }]
@@ -333,6 +339,16 @@ function StatusBar({ store, state, contract = null, renderSlot = null }) {
     summary.changes > 0
       ? React.createElement('span', { className: 'iwb-status-item', style: { cursor: 'pointer' }, onClick: () => store.showTool('commit') }, `${summary.changes} ${t('status.changes')}`)
       : null,
+    React.createElement('button', {
+      type: 'button',
+      className: `iwb-status-follow ${state.followAgent === true ? 'iwb-on' : ''}`,
+      title: t('ai.followAgent'),
+      'aria-pressed': state.followAgent === true,
+      onClick: () => store.toggleFollowAgent?.(),
+    },
+      React.createElement(IconSparkles, { width: 11, height: 11 }),
+      React.createElement('span', null, state.followAgent === true ? t('ai.followOn') : t('ai.followOff')),
+    ),
     React.createElement('div', { className: 'iwb-spacer' }),
     // The status items of the plugins sit on the right of the bar. They are
     // ordinary slot occupants: the core hands them the contract and does not

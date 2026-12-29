@@ -12,7 +12,9 @@ import { groupByDirectory } from './commit-model.js'
 import { compactLabel, compactLabelFitted, compactTree, isCompactable, isMergedNode } from './compact-path.js'
 import { shallowEqual, useStoreSlice } from './hooks.js'
 import { ChevronDown, ChevronRight, ContextMenu } from './ui.jsx'
-import { IconBranch, IconCheck, IconClose, IconCopy, IconRefresh } from './icons.jsx'
+import {
+  IconBranch, IconCheck, IconClose, IconCopy, IconGitPull, IconPlus, IconRefresh, IconStash,
+} from './icons.jsx'
 import { formatGitDate } from './util.js'
 import { gitLayout, DRAWER_MIN, filterGitLog, hasActiveFilters } from './git-layout.js'
 
@@ -246,6 +248,11 @@ export function commitMenuItems(commit, tools) {
     null,
     {
       key: 'checkout', text: t('git.checkout'), action: () => store.requestCheckout(commit.hash),
+    },
+    {
+      key: 'cherry-pick', text: t('git.cherryPick'), action: () => {
+        store.askConfirm(t('git.cherryPick'), `${commit.shortHash} ${commit.subject ?? ''}`.trim(), t('git.cherryPick'), () => { void store.cherryPick?.(commit.hash) })
+      },
     },
     {
       key: 'revert', text: t('git.revert'), action: () => {
@@ -686,18 +693,34 @@ function ChangedFileTree({ store, hash, files, width }) {
  * @returns {Array<React.ReactElement>}
  */
 export function branchRows(names, options) {
-  return names.map((name, position) => React.createElement('button', {
-    key: name,
-    type: 'button',
-    className: `iwb-branch-row ${position === options.index ? 'iwb-selected' : ''}`,
-    title: name,
-    onMouseEnter: () => options.onHover?.(position),
-    onClick: () => options.onChoose(name),
-  },
-    React.createElement('span', { className: 'iwb-branch-check' },
-      name === options.current ? React.createElement(IconCheck, { width: 12, height: 12 }) : ''),
-    React.createElement('span', { className: 'iwb-branch-name' }, name),
-  ))
+  return names.map((name, position) => {
+    const canDelete = options.onDelete !== undefined && name !== options.current && !name.includes('/')
+    return React.createElement(canDelete ? 'div' : 'button', {
+      key: name,
+      type: canDelete ? undefined : 'button',
+      role: canDelete ? 'button' : undefined,
+      tabIndex: canDelete ? 0 : undefined,
+      className: `iwb-branch-row ${position === options.index ? 'iwb-selected' : ''}`,
+      title: name,
+      onMouseEnter: () => options.onHover?.(position),
+      onClick: () => options.onChoose(name),
+    },
+      React.createElement('span', { className: 'iwb-branch-check' },
+        name === options.current ? React.createElement(IconCheck, { width: 12, height: 12 }) : ''),
+      React.createElement('span', { className: 'iwb-branch-name' }, name),
+      canDelete
+        ? React.createElement('button', {
+            type: 'button',
+            className: 'iwb-iconbtn iwb-branch-del',
+            title: options.deleteTitle ?? 'Delete branch',
+            onClick: (event) => {
+              event.stopPropagation()
+              options.onDelete(name)
+            },
+          }, React.createElement(IconClose, { width: 10, height: 10 }))
+        : null,
+    )
+  })
 }
 
 function BranchPopover({ store, branches, currentBranch, x, y, onClose }) {
@@ -712,6 +735,22 @@ function BranchPopover({ store, branches, currentBranch, x, y, onClose }) {
   useEffect(() => { inputRef.current?.focus() }, [])
   useEffect(() => { setIndex(0) }, [query])
   const choose = (name) => { onClose(); store.requestCheckout(name) }
+  const trimmed = query.trim()
+  const canCreate = trimmed !== '' && !branches.includes(trimmed) && !/\s/.test(trimmed)
+  const createNew = () => {
+    if (!canCreate) return
+    onClose()
+    void store.createBranch?.(trimmed, { checkout: true })
+  }
+  const deleteBranch = (name) => {
+    onClose()
+    store.askConfirm(
+      t('git.deleteBranch'),
+      name,
+      t('git.deleteBranch'),
+      () => { void store.deleteBranch?.(name, { force: false }) },
+    )
+  }
   return React.createElement('div', {
     className: 'iwb-branch-popover',
     style: { left: `${x}px`, top: `${y}px` },
@@ -727,14 +766,98 @@ function BranchPopover({ store, branches, currentBranch, x, y, onClose }) {
       onKeyDown: event => {
         if (event.key === 'ArrowDown') { event.preventDefault(); setIndex(value => Math.min(names.length - 1, value + 1)) }
         else if (event.key === 'ArrowUp') { event.preventDefault(); setIndex(value => Math.max(0, value - 1)) }
-        else if (event.key === 'Enter') { event.preventDefault(); if (names[index] !== undefined) choose(names[index]) }
-        else if (event.key === 'Escape') { event.preventDefault(); onClose() }
+        else if (event.key === 'Enter') {
+          event.preventDefault()
+          if (names[index] !== undefined) choose(names[index])
+          else if (canCreate) createNew()
+        } else if (event.key === 'Escape') { event.preventDefault(); onClose() }
       },
     }),
+    canCreate
+      ? React.createElement('button', {
+          type: 'button',
+          className: 'iwb-branch-row iwb-branch-create',
+          onClick: createNew,
+        },
+          React.createElement('span', { className: 'iwb-branch-check' }, React.createElement(IconPlus, { width: 11, height: 11 })),
+          React.createElement('span', { className: 'iwb-branch-name' }, `${t('git.newBranch')}: ${trimmed}`),
+        )
+      : null,
     React.createElement('div', { className: 'iwb-branch-list' },
-      names.length === 0
+      names.length === 0 && !canCreate
         ? React.createElement('div', { className: 'iwb-quick-empty' }, t('quickOpen.empty'))
-        : branchRows(names, { current: currentBranch, index, onHover: setIndex, onChoose: choose }),
+        : branchRows(names, {
+            current: currentBranch,
+            index,
+            onHover: setIndex,
+            onChoose: choose,
+            onDelete: deleteBranch,
+            deleteTitle: t('git.deleteBranch'),
+          }),
+    ),
+  )
+}
+
+function StashPopover({ store, stashes, stashing, x, y, onClose }) {
+  const t = store.t
+  const [message, setMessage] = useState('')
+  const list = Array.isArray(stashes) ? stashes : []
+  return React.createElement('div', {
+    className: 'iwb-branch-popover iwb-stash-popover',
+    style: { left: `${Math.max(6, x)}px`, top: `${y}px`, width: 300 },
+    onMouseDown: event => event.stopPropagation(),
+  },
+    React.createElement('div', { style: { display: 'flex', gap: 6, marginBottom: 6 } },
+      React.createElement('input', {
+        autoFocus: true,
+        className: 'iwb-input',
+        style: { flex: 1 },
+        placeholder: t('git.stashChanges'),
+        value: message,
+        onChange: event => setMessage(event.target.value),
+        onKeyDown: event => {
+          if (event.key === 'Enter') {
+            event.preventDefault()
+            void store.stashPush?.(message.trim(), true)
+            setMessage('')
+          } else if (event.key === 'Escape') {
+            event.preventDefault()
+            onClose()
+          }
+        },
+      }),
+      React.createElement('button', {
+        type: 'button',
+        className: 'iwb-textbtn iwb-primary iwb-small',
+        disabled: stashing === true,
+        onClick: () => {
+          void store.stashPush?.(message.trim(), true)
+          setMessage('')
+        },
+      }, t('git.stash')),
+    ),
+    React.createElement('div', { className: 'iwb-branch-list' },
+      list.length === 0
+        ? React.createElement('div', { className: 'iwb-quick-empty' }, t('git.noStashes'))
+        : list.map(entry => React.createElement('div', {
+            key: entry.ref,
+            className: 'iwb-stash-row',
+            title: `${entry.ref}: ${entry.message ?? entry.subject ?? ''}`,
+          },
+            React.createElement('span', { className: 'iwb-stash-label' }, `${entry.ref}: ${entry.message ?? entry.subject ?? ''}`),
+            React.createElement('button', {
+              type: 'button', className: 'iwb-textbtn iwb-small',
+              onClick: () => { onClose(); void store.stashApply?.(entry.index ?? 0, true) },
+            }, t('git.stashPop')),
+            React.createElement('button', {
+              type: 'button', className: 'iwb-textbtn iwb-small',
+              onClick: () => { onClose(); void store.stashApply?.(entry.index ?? 0, false) },
+            }, t('git.stashApply')),
+            React.createElement('button', {
+              type: 'button', className: 'iwb-iconbtn', title: t('git.stashDrop'),
+              onClick: () => { void store.stashDrop?.(entry.index ?? 0) },
+            }, React.createElement(IconClose, { width: 10, height: 10 })),
+          )),
     ),
   )
 }
@@ -905,6 +1028,7 @@ export function GitPanel({ store, state }) {
   const [mainWidth, setMainWidth] = useState(0)
   const [branchMenu, setBranchMenu] = useState(null)
   const [repoMenu, setRepoMenu] = useState(null)
+  const [stashMenu, setStashMenu] = useState(null)
   const scrollRef = useRef(null)
   const mainRef = useRef(null)
   const queryTimer = useRef(null)
@@ -931,6 +1055,7 @@ export function GitPanel({ store, state }) {
   useEffect(() => {
     void store.loadLog(true)
     void store.loadBranches()
+    void store.loadStashes?.()
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
 
@@ -1017,15 +1142,16 @@ export function GitPanel({ store, state }) {
   }, [menu, t])
 
   useEffect(() => {
-    if (branchMenu === null && repoMenu === null) return undefined
+    if (branchMenu === null && repoMenu === null && stashMenu === null) return undefined
     const onDown = (event) => {
-      if (event.target instanceof Element && event.target.closest('.iwb-branch-popover, .iwb-branch-switch, .iwb-repo-switch') !== null) return
+      if (event.target instanceof Element && event.target.closest('.iwb-branch-popover, .iwb-branch-switch, .iwb-repo-switch, .iwb-stash-trigger') !== null) return
       setBranchMenu(null)
       setRepoMenu(null)
+      setStashMenu(null)
     }
     window.addEventListener('mousedown', onDown, true)
     return () => window.removeEventListener('mousedown', onDown, true)
-  }, [branchMenu, repoMenu])
+  }, [branchMenu, repoMenu, stashMenu])
 
   const startDrawerResize = (event) => {
     event.preventDefault()
@@ -1170,9 +1296,42 @@ export function GitPanel({ store, state }) {
             onClick: () => openDetail(git.selectedHash),
           }, t('git.openDetails'))
         : null,
+      slice.isRepo === true
+        ? React.createElement(React.Fragment, null,
+            React.createElement('button', {
+              type: 'button',
+              className: 'iwb-textbtn iwb-small',
+              disabled: git.fetching === true,
+              title: t('git.fetch'),
+              onClick: () => { void store.fetchRemote?.() },
+            }, t('git.fetch')),
+            React.createElement('button', {
+              type: 'button',
+              className: 'iwb-textbtn iwb-small',
+              disabled: git.pulling === true,
+              title: t('git.pull'),
+              onClick: () => { void store.pull?.() },
+            }, React.createElement(IconGitPull, { width: 12, height: 12 }), t('git.pull')),
+            React.createElement('button', {
+              type: 'button',
+              className: 'iwb-textbtn iwb-small iwb-stash-trigger',
+              title: t('git.stash'),
+              onClick: event => {
+                void store.loadStashes?.()
+                const rect = event.currentTarget.getBoundingClientRect()
+                const w = typeof window !== 'undefined' ? window.innerWidth : 1200
+                setStashMenu({ x: Math.min(rect.left, w - 310), y: rect.bottom + 4 })
+              },
+            },
+              React.createElement(IconStash, { width: 12, height: 12 }),
+              t('git.stash'),
+              Array.isArray(git.stashes) && git.stashes.length > 0 ? ` (${git.stashes.length})` : '',
+            ),
+          )
+        : null,
       React.createElement('button', {
         type: 'button', className: 'iwb-iconbtn', title: t('common.refresh'),
-        onClick: () => { void store.loadLog(true); void store.loadBranches(); void store.refreshStatus({ initial: true }) },
+        onClick: () => { void store.loadLog(true); void store.loadBranches(); void store.loadStashes?.(); void store.refreshStatus({ initial: true }) },
       }, React.createElement(IconRefresh, { width: 14, height: 14 })),
     ),
     React.createElement('div', { className: `iwb-git-main ${tableNarrow ? 'iwb-git-narrow' : ''}`, ref: mainRef },
@@ -1281,6 +1440,16 @@ export function GitPanel({ store, state }) {
       ? React.createElement(BranchPopover, {
           store, branches: git.branches, currentBranch: slice.branch,
           x: branchMenu.x, y: branchMenu.y, onClose: () => setBranchMenu(null),
+        })
+      : null,
+    stashMenu !== null
+      ? React.createElement(StashPopover, {
+          store,
+          stashes: git.stashes,
+          stashing: git.stashing,
+          x: stashMenu.x,
+          y: stashMenu.y,
+          onClose: () => setStashMenu(null),
         })
       : null,
     // The repository is chosen in the header of the DOCK. The popover is still

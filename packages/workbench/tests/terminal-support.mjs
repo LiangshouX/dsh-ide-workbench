@@ -47,6 +47,7 @@ export async function loadTerminalModule() {
             readHostThemeService, subscribeHostThemeService,
             watchHostTheme, applyTerminalTheme, createImeGuard, terminalSlice,
             truncatedNotice, createTruncationNotice,
+            stripAnsi, parseStackTraceLinks, resolveTerminalFileLink, findBufferMatches,
           } from './src/client/TerminalPanel.jsx'
         `,
         resolveDir: root,

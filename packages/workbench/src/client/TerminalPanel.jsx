@@ -11,8 +11,12 @@
 import React, { useEffect, useRef, useState } from 'react'
 import { Terminal } from '@xterm/xterm'
 import { FitAddon } from '@xterm/addon-fit'
-import { wsUrl, call } from './api.js'
-import { FileTypeIcon, IconClose, IconPlus, IconTerminal } from './icons.jsx'
+import { wsUrl } from './api.js'
+import {
+  FileTypeIcon, IconClose, IconPlus,
+  IconSearch, IconSparkles, IconSplit, IconTerminal,
+} from './icons.jsx'
+import { ChevronDown, ChevronRight } from './ui.jsx'
 import { dirName } from './util.js'
 import { shallowEqual, useStoreSlice } from './hooks.js'
 
@@ -72,6 +76,122 @@ export function createTruncationNotice() {
  */
 export function terminalSlice(state) {
   return { terminal: state.terminal }
+}
+
+// eslint-disable-next-line no-control-regex
+const ANSI_ESCAPE_RE = /\x1b(?:\[[0-9;?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\)|[@-Z\\-_])/g
+
+/**
+ * Strip ANSI CSI/OSC control sequences from terminal text.
+ * @param {string} text
+ * @returns {string}
+ */
+export function stripAnsi(text) {
+  return String(text ?? '').replace(ANSI_ESCAPE_RE, '')
+}
+
+const STACK_LINK_RE = /(?<![A-Za-z0-9+.-]:\/\/)(?:((?<![A-Za-z0-9_])[A-Za-z]:[\\/](?![\\/])[^\s:()"'`]+|(?<![A-Za-z0-9+.-]:)\/(?!\/)[^\s:()"'`]+|\.{0,2}[\\/]?[A-Za-z0-9_.-]+(?:[\\/][A-Za-z0-9_.-]+)*\.[A-Za-z0-9]{1,10})(?::(\d+)(?::(\d+))?|\((\d+)(?:,\s*(\d+))?\)))/g
+
+/**
+ * Extract clickable `file:line[:col]` and `file(line,col)` links from one
+ * terminal output line.
+ *
+ * @param {string} lineText
+ * @returns {Array<{ text: string, start: number, end: number, path: string, line: number, column: number }>}
+ */
+export function parseStackTraceLinks(lineText) {
+  const source = String(lineText ?? '')
+  if (source === '') return []
+  const hits = []
+  STACK_LINK_RE.lastIndex = 0
+  let match
+  while ((match = STACK_LINK_RE.exec(source)) !== null) {
+    const rawPath = match[1]
+    const start = match.index
+    // Skip URL host:port spans like `http://localhost:3000` or `127.0.0.1:8080`.
+    const prefix = source.slice(Math.max(0, start - 16), start)
+    if (rawPath.includes('://') || /[A-Za-z][A-Za-z0-9+.-]*:\/{0,2}$/.test(prefix) || /^\d+\.\d+\.\d+\.\d+$/.test(rawPath)) continue
+    const line = Number.parseInt(match[2] ?? match[4] ?? '1', 10)
+    const column = Number.parseInt(match[3] ?? match[5] ?? '1', 10)
+    if (!Number.isFinite(line) || line < 1) continue
+    hits.push({
+      text: match[0],
+      start,
+      end: start + match[0].length,
+      path: rawPath,
+      line,
+      column: Number.isFinite(column) && column >= 1 ? column : 1,
+    })
+  }
+  return hits
+}
+
+/**
+ * Resolve a parsed stack-trace path against `cwd` / `workspaceRoot`.
+ * Returns `null` when the resolved path escapes `workspaceRoot`.
+ *
+ * @param {string} rawPath
+ * @param {string} cwd
+ * @param {string} workspaceRoot
+ * @returns {string | null}
+ */
+export function resolveTerminalFileLink(rawPath, cwd, workspaceRoot) {
+  const root = String(workspaceRoot ?? '').trim()
+  const raw = String(rawPath ?? '').trim()
+  if (root === '' || raw === '') return null
+  const sep = root.includes('\\') ? '\\' : '/'
+  const norm = value => value.replace(/[\\/]+/g, '/')
+  const isWinAbs = /^[A-Za-z]:[\\/]/.test(raw)
+  const isPosixAbs = raw.startsWith('/') && !/^[A-Za-z]:/.test(root)
+  const base = norm(String(cwd || root))
+  const combined = (isWinAbs || isPosixAbs)
+    ? norm(raw)
+    : `${base.replace(/\/+$/, '')}/${norm(raw)}`
+  const parts = combined.split('/')
+  const stack = []
+  for (const part of parts) {
+    if (part === '' || part === '.') {
+      if (stack.length === 0 && combined.startsWith('/')) stack.push('')
+      continue
+    }
+    if (part === '..') {
+      if (stack.length > 1 || (stack.length === 1 && stack[0] !== '' && !/^[A-Za-z]:$/.test(stack[0]))) {
+        stack.pop()
+      }
+      continue
+    }
+    stack.push(part)
+  }
+  const resolvedNorm = stack.join('/') || '/'
+  const rootNorm = norm(root).replace(/\/+$/, '')
+  const caseFold = /^[A-Za-z]:/.test(rootNorm)
+  const cmpResolved = caseFold ? resolvedNorm.toLowerCase() : resolvedNorm
+  const cmpRoot = caseFold ? rootNorm.toLowerCase() : rootNorm
+  if (cmpResolved !== cmpRoot && !cmpResolved.startsWith(`${cmpRoot}/`)) return null
+  return sep === '\\' ? resolvedNorm.replace(/\//g, '\\') : resolvedNorm
+}
+
+/**
+ * Find case-insensitive substring occurrences across an array of buffer lines.
+ * @param {string[]} lines
+ * @param {string} query
+ * @returns {Array<{ row: number, col: number, length: number }>}
+ */
+export function findBufferMatches(lines, query) {
+  const needle = String(query ?? '').toLowerCase()
+  if (needle === '' || !Array.isArray(lines)) return []
+  const matches = []
+  for (let row = 0; row < lines.length; row += 1) {
+    const hay = String(lines[row] ?? '').toLowerCase()
+    let from = 0
+    while (from <= hay.length - needle.length) {
+      const col = hay.indexOf(needle, from)
+      if (col === -1) break
+      matches.push({ row, col, length: needle.length })
+      from = col + Math.max(1, needle.length)
+    }
+  }
+  return matches
 }
 
 /* ── the theme of the terminal (Issue #3 / R9) ─────────────────────────────────
@@ -528,14 +648,86 @@ export function createImeGuard(terminal, send, deps = {}) {
  */
 const MIN_FIT_WIDTH = 120
 
-function TerminalView({ store, session, active, visible }) {
+function readTerminalBufferLines(terminal) {
+  const active = terminal?.buffer?.active
+  if (active !== undefined && active !== null && typeof active.getLine === 'function' && Number.isFinite(active.length)) {
+    const lines = []
+    for (let row = 0; row < active.length; row += 1) {
+      const line = active.getLine(row)
+      lines.push(typeof line?.translateToString === 'function' ? line.translateToString(true) : '')
+    }
+    return lines
+  }
+  return null
+}
+
+function TerminalView({ store, session, active, visible, controllersRef }) {
   const t = store.t
   const hostRef = useRef(null)
   const termRef = useRef(null)
   const fitRef = useRef(null)
   const socketRef = useRef(null)
   const scheduleRef = useRef(null)
+  const findInputRef = useRef(null)
+  const recentLinesRef = useRef([''])
   const [error, setError] = useState(null)
+  const [findOpen, setFindOpen] = useState(false)
+  const [findQuery, setFindQuery] = useState('')
+  const [findIndex, setFindIndex] = useState(0)
+  const [findCount, setFindCount] = useState(0)
+
+  const recordOutputChunk = (chunk) => {
+    const clean = stripAnsi(chunk).replace(/\r\n/g, '\n').replace(/\r/g, '\n')
+    if (clean === '') return
+    const parts = clean.split('\n')
+    const ring = recentLinesRef.current
+    ring[ring.length - 1] += parts[0]
+    for (let i = 1; i < parts.length; i += 1) ring.push(parts[i])
+    if (ring.length > 240) ring.splice(0, ring.length - 240)
+  }
+
+  const runBufferFind = (query, step = 0, baseIndex = findIndex) => {
+    const terminal = termRef.current
+    const lines = readTerminalBufferLines(terminal) ?? recentLinesRef.current
+    const matches = findBufferMatches(lines, query)
+    setFindCount(matches.length)
+    if (matches.length === 0) {
+      setFindIndex(0)
+      terminal?.clearSelection?.()
+      return
+    }
+    const nextIdx = ((baseIndex + step) % matches.length + matches.length) % matches.length
+    setFindIndex(nextIdx)
+    const hit = matches[nextIdx]
+    try {
+      terminal?.select?.(hit.col, hit.row, hit.length)
+      terminal?.scrollToLine?.(Math.max(0, hit.row - Math.floor((terminal?.rows || 20) / 2)))
+    } catch { /* fallback stub */ }
+  }
+
+  useEffect(() => {
+    if (controllersRef === undefined || controllersRef === null) return undefined
+    controllersRef.current.set(session.key, {
+      toggleFind: () => {
+        setFindOpen((prev) => {
+          const next = !prev
+          if (next) window.setTimeout(() => findInputRef.current?.focus(), 0)
+          else termRef.current?.focus?.()
+          return next
+        })
+      },
+      diagnosticText: () => {
+        const terminal = termRef.current
+        const selected = typeof terminal?.getSelection === 'function' ? terminal.getSelection().trim() : ''
+        if (selected !== '') return selected
+        const lines = (readTerminalBufferLines(terminal) ?? recentLinesRef.current)
+          .map(line => line.trimEnd())
+          .filter(line => line !== '')
+        return lines.slice(-40).join('\n')
+      },
+    })
+    return () => { controllersRef.current.delete(session.key) }
+  }, [controllersRef, session.key])
 
   useEffect(() => {
     if (hostRef.current === null) return undefined
@@ -660,7 +852,9 @@ function TerminalView({ store, session, active, visible }) {
           })
           setError(null)
         } else if (frame.type === 'data') {
-          terminal.write(typeof frame.data === 'string' ? frame.data : '')
+          const chunk = typeof frame.data === 'string' ? frame.data : ''
+          recordOutputChunk(chunk)
+          terminal.write(chunk)
         } else if (frame.type === 'truncated') {
           // The host stopped forwarding the output of this session: the user
           // has to know why the terminal went quiet. The notice is printed
@@ -691,6 +885,35 @@ function TerminalView({ store, session, active, visible }) {
       })
     }
     connect()
+
+    const linkDisposable = typeof terminal.registerLinkProvider === 'function'
+      ? terminal.registerLinkProvider({
+          provideLinks(bufferLineNumber, callback) {
+            const line = terminal.buffer?.active?.getLine?.(bufferLineNumber - 1)
+            const text = typeof line?.translateToString === 'function' ? line.translateToString(true) : ''
+            const parsed = parseStackTraceLinks(text)
+            if (parsed.length === 0) { callback(undefined); return }
+            const liveSession = store.state.terminal.sessions.find(item => item.key === session.key)
+            const cwd = liveSession?.cwd || session.cwd || store.state.root
+            const links = []
+            for (const item of parsed) {
+              const target = resolveTerminalFileLink(item.path, cwd, store.state.root)
+              if (target === null) continue
+              links.push({
+                text: item.text,
+                range: {
+                  start: { x: item.start + 1, y: bufferLineNumber },
+                  end: { x: item.end, y: bufferLineNumber },
+                },
+                activate() {
+                  void store.openFile(target, { preview: false, line: item.line, column: item.column })
+                },
+              })
+            }
+            callback(links.length > 0 ? links : undefined)
+          },
+        })
+      : null
 
     const dataDisposable = terminal.onData(data => send({ type: 'input', data }))
     const selectionDisposable = terminal.onSelectionChange(() => {
@@ -737,9 +960,15 @@ function TerminalView({ store, session, active, visible }) {
         terminal.clearSelection?.()
         return
       }
+      if (event.ctrlKey && event.shiftKey && event.key.toLowerCase() === 'f') {
+        event.preventDefault()
+        setFindOpen(true)
+        window.setTimeout(() => findInputRef.current?.focus(), 0)
+        return
+      }
       if (event.ctrlKey && event.key.toLowerCase() === 'f') {
         // The browser's find UI is not available inside a canvas terminal;
-        // Ctrl+F stays with the shell.
+        // Ctrl+F stays with the shell, while Ctrl+Shift+F opens terminal find.
       }
     }
     hostRef.current.addEventListener('keydown', onKeyDown, true)
@@ -751,6 +980,7 @@ function TerminalView({ store, session, active, visible }) {
       clearInterval(watchdog)
       if (fitTimer !== null) { clearTimeout(fitTimer); fitTimer = null }
       resizeObserver.disconnect()
+      linkDisposable?.dispose?.()
       dataDisposable.dispose()
       selectionDisposable.dispose()
       stopThemeWatch()
@@ -786,6 +1016,48 @@ function TerminalView({ store, session, active, visible }) {
   }
 
   return React.createElement('div', { className: `iwb-term-pane ${active ? '' : 'iwb-hidden'}` },
+    findOpen
+      ? React.createElement('div', { className: 'iwb-term-find' },
+          React.createElement('input', {
+            ref: findInputRef,
+            className: 'iwb-input',
+            placeholder: t('terminal.find'),
+            value: findQuery,
+            onChange: (event) => {
+              const next = event.target.value
+              setFindQuery(next)
+              runBufferFind(next, 0, 0)
+            },
+            onKeyDown: (event) => {
+              if (event.key === 'Enter') {
+                event.preventDefault()
+                runBufferFind(findQuery, event.shiftKey ? -1 : 1, findIndex)
+              } else if (event.key === 'Escape') {
+                event.preventDefault()
+                setFindOpen(false)
+                termRef.current?.focus?.()
+              }
+            },
+          }),
+          React.createElement('span', { className: 'iwb-term-find-count' },
+            findQuery === '' ? '' : `${findCount === 0 ? 0 : findIndex + 1}/${findCount}`,
+          ),
+          React.createElement('button', {
+            type: 'button', className: 'iwb-iconbtn', title: t('common.prev'),
+            disabled: findCount === 0,
+            onClick: () => runBufferFind(findQuery, -1, findIndex),
+          }, React.createElement('span', { style: { display: 'inline-flex', transform: 'rotate(-90deg)' } }, React.createElement(ChevronRight, { size: 12 }))),
+          React.createElement('button', {
+            type: 'button', className: 'iwb-iconbtn', title: t('common.next'),
+            disabled: findCount === 0,
+            onClick: () => runBufferFind(findQuery, 1, findIndex),
+          }, React.createElement(ChevronDown, { size: 12 })),
+          React.createElement('button', {
+            type: 'button', className: 'iwb-iconbtn', title: t('common.close'),
+            onClick: () => { setFindOpen(false); termRef.current?.focus?.() },
+          }, React.createElement(IconClose, { width: 12, height: 12 })),
+        )
+      : null,
     React.createElement('div', { className: 'iwb-term-host', ref: hostRef }),
   )
 }
@@ -797,6 +1069,11 @@ export function TerminalPanel({ store, state, visible = true }) {
   const slice = useStoreSlice(store, terminalSlice, shallowEqual)
   const sessions = slice.terminal.sessions
   const activeKey = slice.terminal.activeKey ?? sessions[0]?.key ?? null
+  const rawSplitKey = slice.terminal.splitKey ?? null
+  const splitKey = rawSplitKey !== null && rawSplitKey !== activeKey && sessions.some(item => item.key === rawSplitKey)
+    ? rawSplitKey
+    : null
+  const controllersRef = useRef(new Map())
   const [renaming, setRenaming] = useState(null)
   const [renameValue, setRenameValue] = useState('')
 
@@ -811,7 +1088,7 @@ export function TerminalPanel({ store, state, visible = true }) {
     React.createElement('div', { className: 'iwb-term-tabs' },
       sessions.map(session => React.createElement('div', {
         key: session.key,
-        className: `iwb-term-tab ${session.key === activeKey ? 'iwb-on' : ''}`,
+        className: `iwb-term-tab ${session.key === activeKey ? 'iwb-on' : ''} ${session.key === splitKey ? 'iwb-split-on' : ''}`,
         onClick: () => store.activateTerminal(session.key),
         onDoubleClick: () => { setRenaming(session.key); setRenameValue(session.title) },
         title: `${session.title} — ${session.cwd}`,
@@ -850,12 +1127,40 @@ export function TerminalPanel({ store, state, visible = true }) {
           else store.addTerminal()
         },
       }, React.createElement(FileTypeIcon, { kind: 'folder', size: 13 })),
+      sessions.length > 0
+        ? React.createElement(React.Fragment, null,
+            React.createElement('button', {
+              type: 'button',
+              className: `iwb-iconbtn ${splitKey !== null ? 'iwb-on' : ''}`,
+              title: t('terminal.split'),
+              onClick: () => store.toggleTerminalSplit?.(),
+            }, React.createElement(IconSplit, { width: 13, height: 13 })),
+            React.createElement('button', {
+              type: 'button',
+              className: 'iwb-iconbtn',
+              title: t('terminal.find'),
+              onClick: () => {
+                if (activeKey !== null) controllersRef.current.get(activeKey)?.toggleFind()
+              },
+            }, React.createElement(IconSearch, { width: 13, height: 13 })),
+            React.createElement('button', {
+              type: 'button',
+              className: 'iwb-iconbtn',
+              title: t('ai.askTerminal'),
+              onClick: () => {
+                if (activeKey === null) return
+                const body = controllersRef.current.get(activeKey)?.diagnosticText() ?? ''
+                if (body !== '') store.sendDiagnosticToChat?.({ title: t('ai.terminalPrompt'), body })
+              },
+            }, React.createElement(IconSparkles, { width: 13, height: 13 })),
+          )
+        : null,
       React.createElement('span', { style: { flex: 1 } }),
       React.createElement('span', { style: { color: 'var(--iwb-muted)', fontSize: 11, marginRight: 6 } },
         activeKey !== null ? (sessions.find(session => session.key === activeKey)?.cwd ?? '') : '',
       ),
     ),
-    React.createElement('div', { className: 'iwb-term-panes' },
+    React.createElement('div', { className: `iwb-term-panes ${splitKey !== null ? 'iwb-term-split' : ''}` },
       sessions.length === 0
         ? React.createElement('div', { className: 'iwb-empty' },
             React.createElement(IconTerminal, { width: 22, height: 22 }),
@@ -863,7 +1168,12 @@ export function TerminalPanel({ store, state, visible = true }) {
             React.createElement('button', { type: 'button', className: 'iwb-textbtn iwb-primary', onClick: () => store.addTerminal() }, t('terminal.new')),
           )
         : sessions.map(session => React.createElement(TerminalView, {
-            key: session.key, store, session, active: session.key === activeKey, visible,
+            key: session.key,
+            store,
+            session,
+            active: session.key === activeKey || session.key === splitKey,
+            visible,
+            controllersRef,
           })),
     ),
   )

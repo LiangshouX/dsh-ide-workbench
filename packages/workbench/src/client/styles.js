@@ -2135,7 +2135,140 @@ export const CSS = `/*__DSH_FONT_CSS__*/
 .iwb-term-tab .iwb-term-dot,
 .iwb-project-repo-badge,
 .iwb-project-current-badge,
+.iwb-status-follow,
 .iwb-branch-chip { corner-shape: round; }
+
+/* ── Phase 3: Editor nav, Split views, Replace popup, Conflict resolver, Terminal & AI ── */
+.iwb-nav-cluster {
+  display: inline-flex; align-items: center; gap: 2px; flex: 0 0 auto;
+  padding: 0 4px; border-right: 1px solid var(--iwb-border);
+}
+.iwb-editor-split {
+  flex: 1 1 auto; min-height: 0; min-width: 0; display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+}
+.iwb-editor-split-pane {
+  min-width: 0; min-height: 0; display: flex; flex-direction: column; position: relative;
+}
+.iwb-editor-split-right { border-left: 1px solid var(--iwb-border-strong); }
+.iwb-editor-split-head {
+  display: flex; align-items: center; gap: 6px; height: 28px; padding: 0 8px;
+  border-bottom: 1px solid var(--iwb-border); background: var(--iwb-panel);
+  font-size: 11.5px; color: var(--iwb-fg); flex: 0 0 auto;
+}
+.iwb-editor-split-title {
+  font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.iwb-editor-split-hint {
+  color: var(--iwb-muted); font-size: 10.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.iwb-doc-split {
+  flex: 1 1 auto; min-height: 0; min-width: 0; display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+}
+.iwb-doc-split-code, .iwb-doc-split-preview {
+  min-width: 0; min-height: 0; display: flex; flex-direction: column; overflow: hidden;
+}
+.iwb-doc-split-preview { border-left: 1px solid var(--iwb-border); }
+
+.iwb-search-replace-row, .iwb-search-filter-row {
+  display: flex; align-items: center; gap: 6px; padding: 6px 10px;
+  border-bottom: 1px solid var(--iwb-border); background: var(--iwb-panel);
+}
+.iwb-search-replace-row .iwb-quick-input,
+.iwb-search-filter-row .iwb-quick-input {
+  height: 26px; font-size: 12px; padding: 0 8px;
+  border: 1px solid var(--iwb-border); border-radius: 5px; background: var(--iwb-panel-2);
+}
+.iwb-search-replace-row .iwb-quick-input:focus,
+.iwb-search-filter-row .iwb-quick-input:focus { border-color: var(--iwb-accent); }
+
+.iwb-conflict-view {
+  flex: 1 1 auto; min-height: 0; display: flex; flex-direction: column; background: var(--iwb-bg);
+}
+.iwb-conflict-toolbar {
+  display: flex; align-items: center; gap: 8px; padding: 6px 10px; flex-wrap: wrap;
+  border-bottom: 1px solid var(--iwb-border); background: var(--iwb-panel);
+}
+.iwb-conflict-badge {
+  font-size: 11px; padding: 2px 7px; border-radius: 4px;
+  color: var(--iwb-warn); background: color-mix(in srgb, var(--iwb-warn) 14%, transparent);
+}
+.iwb-conflict-badge.iwb-resolved {
+  color: var(--iwb-success); background: color-mix(in srgb, var(--iwb-success) 14%, transparent);
+}
+.iwb-conflict-hunks {
+  display: flex; flex-wrap: wrap; gap: 6px; padding: 6px 10px;
+  border-bottom: 1px solid var(--iwb-border); background: var(--iwb-surface-sunken);
+}
+.iwb-conflict-hunk-bar {
+  display: inline-flex; align-items: center; gap: 4px; padding: 2px 6px;
+  border: 1px solid var(--iwb-border); border-radius: 5px; background: var(--iwb-panel);
+}
+.iwb-conflict-hunk-title { font-family: var(--iwb-mono); font-size: 11px; color: var(--iwb-muted); margin-right: 2px; }
+.iwb-conflict-grid {
+  flex: 1 1 auto; min-height: 0; display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1.25fr) minmax(0, 1fr);
+}
+.iwb-conflict-col {
+  min-width: 0; min-height: 0; display: flex; flex-direction: column;
+}
+.iwb-conflict-col + .iwb-conflict-col { border-left: 1px solid var(--iwb-border); }
+.iwb-conflict-pre, .iwb-conflict-textarea {
+  flex: 1 1 auto; min-height: 0; width: 100%; margin: 0; padding: 10px;
+  overflow: auto; font-family: var(--iwb-mono); font-size: 12px; line-height: 1.55;
+  color: var(--iwb-fg); background: var(--iwb-bg); border: 0; resize: none; outline: none;
+  white-space: pre; user-select: text;
+}
+.iwb-conflict-result .iwb-conflict-textarea { background: var(--iwb-surface-raised); }
+
+.iwb-branch-row-wrap { display: flex; align-items: center; gap: 2px; border-radius: 4px; }
+.iwb-branch-row-wrap.iwb-selected { background: var(--iwb-surface-selected); }
+.iwb-branch-row-wrap .iwb-branch-row { flex: 1 1 auto; min-width: 0; }
+.iwb-branch-del { width: 20px; height: 20px; flex: 0 0 20px; opacity: .65; }
+.iwb-branch-del:hover { opacity: 1; color: var(--iwb-error); }
+.iwb-branch-create { color: var(--iwb-accent); font-weight: 600; margin-top: 4px; }
+.iwb-stash-row {
+  display: flex; align-items: center; gap: 4px; padding: 3px 4px; border-radius: 4px;
+}
+.iwb-stash-row:hover { background: var(--iwb-surface-hover); }
+.iwb-stash-label {
+  flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  font-size: 11.5px; font-family: var(--iwb-mono);
+}
+
+.iwb-term-find {
+  display: flex; align-items: center; gap: 5px; padding: 4px 8px;
+  border-bottom: 1px solid var(--iwb-border); background: var(--iwb-panel); flex: 0 0 auto;
+}
+.iwb-term-find .iwb-input { flex: 1 1 auto; max-width: 240px; height: 22px; font-size: 11.5px; }
+.iwb-term-find-count {
+  min-width: 38px; text-align: center; font-size: 11px; color: var(--iwb-muted);
+  font-variant-numeric: tabular-nums;
+}
+.iwb-term-panes.iwb-term-split {
+  display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+}
+.iwb-term-panes.iwb-term-split .iwb-term-pane:not(.iwb-hidden) {
+  position: relative; inset: auto; min-width: 0; min-height: 0;
+}
+.iwb-term-panes.iwb-term-split .iwb-term-pane:not(.iwb-hidden) + .iwb-term-pane:not(.iwb-hidden) {
+  border-left: 1px solid var(--iwb-border-strong);
+}
+.iwb-term-tab.iwb-split-on {
+  border-bottom: 2px solid color-mix(in srgb, var(--iwb-accent) 65%, transparent);
+}
+
+.iwb-status-follow {
+  display: inline-flex; align-items: center; gap: 4px; height: 18px; padding: 0 7px;
+  border-radius: 999px; border: 1px solid var(--iwb-border);
+  color: var(--iwb-muted); background: transparent; font-size: 10.5px; cursor: pointer;
+}
+.iwb-status-follow:hover { color: var(--iwb-fg); border-color: var(--iwb-border-strong); }
+.iwb-status-follow.iwb-on {
+  color: var(--iwb-accent); border-color: var(--iwb-accent);
+  background: color-mix(in srgb, var(--iwb-accent) 14%, transparent);
+}
 
 /* ── the section inside the harness settings ────────────────────────────────
    The settings render twice: the workbench modal keeps its filter, its

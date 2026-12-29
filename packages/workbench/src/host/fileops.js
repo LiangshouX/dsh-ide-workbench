@@ -141,6 +141,12 @@ export async function createEntry(root, input) {
   }
   if (isDir) {
     await mkdir(dest)
+  } else if (input.encoding === 'base64') {
+    const raw = Buffer.from(typeof input.content === 'string' ? input.content : '', 'base64')
+    if (raw.byteLength > 25 * 1024 * 1024) {
+      throw new ApiError('too-large', 'uploaded file exceeds 25 MiB limit', 413)
+    }
+    await writeFile(dest, raw, { flag: 'wx' })
   } else {
     const content = typeof input.content === 'string' ? input.content : ''
     // `wx` keeps a race from silently overwriting a file created meanwhile.

@@ -14,15 +14,17 @@ import { MarkdownView } from './MarkdownView.jsx'
 import { PdfViewer } from './PdfViewer.jsx'
 import { isPdfPath } from './pdf-view.js'
 import { DiffView } from './DiffView.jsx'
+import { ConflictResolver } from './ConflictResolver.jsx'
 import { FindBar } from './FindBar.jsx'
 import { ChevronDown, ConfirmModal, ContextMenu, ErrorBoundary, Kbd, safeRenderSlot } from './ui.jsx'
 import {
-  FileTypeIcon, IconChrome, IconClose, IconCode, IconEdit, IconEye, IconGlobe, IconLock,
-  IconMore, IconOutline, IconPin, IconRestore, IconSave, StripeIcon, WorkbenchMark,
+  FileTypeIcon, IconArrowLeft, IconArrowRight, IconChrome, IconClose, IconCode, IconEdit, IconEye, IconGlobe, IconLock,
+  IconMore, IconOutline, IconPin, IconRestore, IconSave, IconSplit, StripeIcon, WorkbenchMark,
 } from './icons.jsx'
 import { baseName, findSeed, selectedText, shortEncoding } from './util.js'
 import { openInIdeMenu } from './ide-menu.js'
 import { isMarkdownPath } from './store.js'
+import { isSvgPath, svgPreviewSrc } from './nav-history.js'
 import { shallowEqual, useStoreSlice } from './hooks.js'
 import { defaultSidebarKind, openInDefaultSidebar } from './file-link.js'
 import { fileAddressFor } from './file-address.js'
@@ -191,39 +193,20 @@ function FilePreview({ store, slice, tab, onEditorReady, onFindRequest, onFindIn
   const highlightEnabled = store.state?.settings?.editor?.highlight !== false
   const editSessionKey = `${tab.id}:edit`
   const readonlySessionKey = `${tab.id}:readonly`
-  if (tab.editing === true && payload.truncated !== true) {
-    return React.createElement(CodeEditor, {
-      key: `${tab.id}:${tab.resetToken ?? 0}`,
-      sessionKey: editSessionKey,
-      getSession: key => store.getEditorSession?.(key, { resetToken: tab.resetToken ?? 0, readOnly: false, path: tab.path }) ?? null,
-      saveSession: (key, snapshot) => {
-        store.saveEditorSession?.(key, { ...snapshot, resetToken: tab.resetToken ?? 0, readOnly: false, path: tab.path })
-        if (Number.isFinite(snapshot?.scrollTop)) onScrollTop(snapshot.scrollTop)
-      },
-      highlightEnabled,
-      value: tab.draft ?? saved,
-      path: tab.path,
-      fontSize: slice.fontSize,
-      resetToken: tab.resetToken ?? 0,
-      revealLine: tab.revealLine,
-      revealColumn: tab.revealColumn ?? null,
-      readOnly: false,
-      onFindRequest,
-      onFindInFiles,
-      onReady: onEditorReady,
-      onChange: (value, cursor) => store.updateDraft(tab.id, value, cursor),
-      onSave: () => { void store.saveTab(tab.id) },
-      onCursor: position => store.setCursor(position),
-      onSendToChat: selection => store.sendSelectionToChat({ path: tab.path, rel: tab.rel, ...selection }),
-      onAnnotateBlame: annotateBlame,
-      annotateLabel: t('blame.annotate'),
-      ...blameProps,
-      chatLabels: { send: t('chat.sendToChat'), copy: t('common.copy') },
-      contract,
-      renderSlot,
-    })
-  }
-  if (isMarkdownPath(tab.path) && (tab.view ?? 'preview') === 'preview') {
+  const svgFile = payload.svg === true || isSvgPath(tab.path)
+  const markdownFile = isMarkdownPath(tab.path)
+  const effectiveView = tab.view ?? ((markdownFile || svgFile) ? 'preview' : 'code')
+
+  const renderPreviewSurface = () => {
+    if (svgFile) {
+      return React.createElement(ImageViewer, {
+        key: `${tab.id}:svg:${payload.mtimeMs ?? 0}`,
+        src: svgPreviewSrc(payload, text, tab.dirty === true),
+        alt: tab.name,
+        caption: `${tab.rel} · ${payload.size} B`,
+        t,
+      })
+    }
     return React.createElement(MarkdownView, {
       key: tab.id,
       text,
@@ -246,27 +229,28 @@ function FilePreview({ store, slice, tab, onEditorReady, onFindRequest, onFindIn
       },
     })
   }
-  // Read-only files use the same CodeMirror surface: native selection,
-  // Ctrl+A/Ctrl+C, FindBar and horizontal scrolling all come for free.
-  return React.createElement(CodeEditor, {
-    key: `${tab.id}:readonly:${tab.resetToken ?? 0}`,
-    sessionKey: readonlySessionKey,
-    getSession: key => store.getEditorSession?.(key, { resetToken: tab.resetToken ?? 0, readOnly: true, path: tab.path }) ?? null,
+
+  const renderCodeSurface = (editable) => React.createElement(CodeEditor, {
+    key: editable ? `${tab.id}:${tab.resetToken ?? 0}` : `${tab.id}:readonly:${tab.resetToken ?? 0}`,
+    sessionKey: editable ? editSessionKey : readonlySessionKey,
+    getSession: key => store.getEditorSession?.(key, { resetToken: tab.resetToken ?? 0, readOnly: !editable, path: tab.path }) ?? null,
     saveSession: (key, snapshot) => {
-      store.saveEditorSession?.(key, { ...snapshot, resetToken: tab.resetToken ?? 0, readOnly: true, path: tab.path })
+      store.saveEditorSession?.(key, { ...snapshot, resetToken: tab.resetToken ?? 0, readOnly: !editable, path: tab.path })
       if (Number.isFinite(snapshot?.scrollTop)) onScrollTop(snapshot.scrollTop)
     },
     highlightEnabled,
-    value: text,
+    value: editable ? (tab.draft ?? saved) : text,
     path: tab.path,
     fontSize: slice.fontSize,
     resetToken: tab.resetToken ?? 0,
     revealLine: tab.revealLine,
     revealColumn: tab.revealColumn ?? null,
-    readOnly: true,
+    readOnly: !editable,
     onFindRequest,
     onFindInFiles,
     onReady: onEditorReady,
+    onChange: editable ? ((value, cursor) => store.updateDraft(tab.id, value, cursor)) : undefined,
+    onSave: editable ? (() => { void store.saveTab(tab.id) }) : undefined,
     onCursor: position => store.setCursor(position),
     onSendToChat: selection => store.sendSelectionToChat({ path: tab.path, rel: tab.rel, ...selection }),
     onAnnotateBlame: annotateBlame,
@@ -276,6 +260,107 @@ function FilePreview({ store, slice, tab, onEditorReady, onFindRequest, onFindIn
     contract,
     renderSlot,
   })
+
+  if ((markdownFile || svgFile) && effectiveView === 'split' && payload.truncated !== true) {
+    return React.createElement('div', { className: 'iwb-doc-split' },
+      React.createElement('div', { className: 'iwb-doc-split-pane' }, renderCodeSurface(tab.editing === true)),
+      React.createElement('div', { className: 'iwb-doc-split-pane' }, renderPreviewSurface()),
+    )
+  }
+  if (tab.editing === true && payload.truncated !== true) {
+    return renderCodeSurface(true)
+  }
+  if ((markdownFile || svgFile) && effectiveView === 'preview') {
+    return renderPreviewSurface()
+  }
+  return renderCodeSurface(false)
+}
+
+function selectNavSlice(state) {
+  const nav = state.nav ?? { canBack: false, canForward: false, splitTabId: null }
+  return {
+    canBack: nav.canBack === true,
+    canForward: nav.canForward === true,
+    splitTabId: nav.splitTabId ?? null,
+  }
+}
+
+function EditorNavButtons({ store, activeTabId }) {
+  const t = store.t
+  const nav = useStoreSlice(store, selectNavSlice, shallowEqual)
+  return React.createElement('div', { className: 'iwb-nav-cluster' },
+    React.createElement('button', {
+      type: 'button',
+      className: 'iwb-iconbtn',
+      disabled: !nav.canBack,
+      title: `${t('editor.navBack')} · Alt+Left`,
+      onClick: () => store.navigateBack?.(),
+    }, React.createElement(IconArrowLeft, { width: 13, height: 13 })),
+    React.createElement('button', {
+      type: 'button',
+      className: 'iwb-iconbtn',
+      disabled: !nav.canForward,
+      title: `${t('editor.navForward')} · Alt+Right`,
+      onClick: () => store.navigateForward?.(),
+    }, React.createElement(IconArrowRight, { width: 13, height: 13 })),
+    activeTabId !== null && activeTabId !== undefined
+      ? React.createElement('button', {
+          type: 'button',
+          className: `iwb-iconbtn ${nav.splitTabId !== null ? 'iwb-on' : ''}`,
+          title: t('editor.splitRight'),
+          onClick: () => store.splitEditorRight?.(activeTabId),
+        }, React.createElement(IconSplit, { width: 13, height: 13 }))
+      : null,
+  )
+}
+
+function SplitEditorContainer({ store, slice, primaryContent, activeTab, contract, renderSlot }) {
+  const t = store.t
+  const nav = useStoreSlice(store, selectNavSlice, shallowEqual)
+  const secondary = nav.splitTabId !== null
+    ? slice.tabs.find(tab => tab.id === nav.splitTabId)
+    : undefined
+  if (secondary === undefined) {
+    return primaryContent
+  }
+  const secondaryBody = secondary.kind === 'file'
+    ? React.createElement(FilePreview, {
+        store,
+        slice,
+        tab: secondary,
+        previewFind: false,
+        previewSeed: null,
+        onPreviewFindRequest: () => {},
+        onClosePreviewFind: () => {},
+        onEditorReady: () => {},
+        onFindRequest: () => {},
+        onFindInFiles: () => store.openSearchPopup(selectedText()),
+        contract,
+        renderSlot,
+      })
+    : (secondary.kind === 'conflict'
+        ? React.createElement(ConflictResolver, { store, tab: secondary })
+        : React.createElement(DiffView, { store, tab: secondary }))
+  return React.createElement('div', { className: 'iwb-editor-split' },
+    React.createElement('div', { className: 'iwb-editor-split-col' }, primaryContent),
+    React.createElement('div', { className: 'iwb-editor-split-col iwb-editor-split-right' },
+      React.createElement('div', { className: 'iwb-split-head' },
+        React.createElement(FileTypeIcon, { path: secondary.name, size: 13 }),
+        React.createElement('span', { className: 'iwb-split-title', title: secondary.path }, secondary.rel ?? secondary.name),
+        activeTab?.id === secondary.id
+          ? React.createElement('span', { className: 'iwb-split-mirror' }, t('editor.splitMirror'))
+          : null,
+        React.createElement('div', { className: 'iwb-spacer' }),
+        React.createElement('button', {
+          type: 'button',
+          className: 'iwb-iconbtn',
+          title: t('editor.closeSplit'),
+          onClick: () => store.closeSplitEditor?.(),
+        }, React.createElement(IconClose, { width: 12, height: 12 })),
+      ),
+      React.createElement(ErrorBoundary, { resetKey: `split:${secondary.id}` }, secondaryBody),
+    ),
+  )
 }
 
 function TabBar({ store, slice }) {
@@ -283,6 +368,7 @@ function TabBar({ store, slice }) {
   const [menu, setMenu] = useState(null)
   const activeIndex = slice.tabs.findIndex(tab => tab.id === slice.activeId)
   return React.createElement('div', { className: 'iwb-tabbar' },
+    React.createElement(EditorNavButtons, { store, activeTabId: slice.activeId }),
     slice.tabs.map(tab => React.createElement('div', {
       key: tab.id,
       className: `iwb-tab ${tab.id === slice.activeId ? 'iwb-active' : ''} ${tab.preview ? 'iwb-preview' : ''} ${tab.dirty ? 'iwb-dirty' : ''}`,
@@ -335,6 +421,10 @@ function TabBar({ store, slice }) {
             {
               key: 'pin', text: t('common.pinTab'), disabled: menu.tab.kind !== 'file' || menu.tab.preview !== true,
               action: () => store.pinTab(menu.tab.id),
+            },
+            {
+              key: 'split', text: t('editor.splitRight'),
+              action: () => store.splitEditorRight?.(menu.tab.id),
             },
             { key: 'close', text: t('common.close'), action: () => store.closeTab(menu.tab.id) },
             { key: 'others', text: t('common.closeOthers'), action: () => store.closeOtherTabs(menu.tab.id) },
@@ -515,7 +605,8 @@ function EditorToolbar({ store, tab }) {
         : null,
     )
   }
-  if (tab.kind === 'commit') {
+  if (tab.kind === 'commit' || tab.kind === 'conflict') {
+    if (tab.kind === 'conflict') return null
     return React.createElement('div', { className: 'iwb-editor-toolbar' },
       React.createElement('div', { className: 'iwb-breadcrumb' },
         React.createElement('b', null, t('git.details')),
@@ -535,8 +626,10 @@ function EditorToolbar({ store, tab }) {
   const payload = tab.payload
   const isText = payload?.kind === 'text' && payload?.truncated !== true
   const markdown = isMarkdownPath(tab.path)
+  const svg = payload?.svg === true || isSvgPath(tab.path)
+  const dualView = markdown || svg
   const editing = tab.editing === true
-  const view = tab.view ?? (markdown ? 'preview' : 'code')
+  const view = tab.view ?? (dualView ? 'preview' : 'code')
   const dirty = tab.dirty === true
   const saving = tab.saving === true
   const dirtyBadge = dirty
@@ -564,16 +657,24 @@ function EditorToolbar({ store, tab }) {
     // compact switch compares its natural width with the width of the bar.
     React.createElement('div', { className: 'iwb-toolbar-actions', ref: actionsRef },
       payload?.truncated === true ? React.createElement('span', { style: { color: 'var(--iwb-warn)' } }, t('editor.truncated')) : null,
-      isText && markdown && !editing
+      isText && dualView && (!editing || view === 'split')
         ? React.createElement('div', { className: 'iwb-seg' },
             React.createElement('button', {
               type: 'button', className: view === 'preview' ? 'iwb-on' : '', title: t('editor.preview'),
-              onClick: () => store.setTabView(tab.id, 'preview'),
+              onClick: () => {
+                if (editing) store.setTabEditing(tab.id, false)
+                store.setTabView(tab.id, 'preview')
+              },
             },
               React.createElement(IconEye, { width: 12, height: 12 }),
-              // The label is the first thing the compact mode drops: the
-              // tooltip above is what a narrow toolbar shows on hover.
               React.createElement('span', { className: 'iwb-toolbar-label' }, t('editor.preview')),
+            ),
+            React.createElement('button', {
+              type: 'button', className: view === 'split' ? 'iwb-on' : '', title: t('editor.splitView'),
+              onClick: () => store.setTabView(tab.id, 'split'),
+            },
+              React.createElement(IconSplit, { width: 12, height: 12 }),
+              React.createElement('span', { className: 'iwb-toolbar-label' }, t('editor.splitView')),
             ),
             React.createElement('button', {
               type: 'button', className: view === 'code' ? 'iwb-on' : '', title: t('editor.source'),
@@ -826,6 +927,26 @@ export function createEditorKeyHandler(store, options) {
     const inFindBar = target instanceof Element && target.closest('.iwb-findbar') !== null
     const mod = event.ctrlKey || event.metaKey
     const key = typeof event.key === 'string' ? event.key.toLowerCase() : ''
+    if (!mod && event.altKey && !event.shiftKey && event.key === 'ArrowLeft') {
+      if (store.navigateBack?.() === true) {
+        event.preventDefault()
+        event.stopPropagation()
+      }
+      return
+    }
+    if (!mod && event.altKey && !event.shiftKey && event.key === 'ArrowRight') {
+      if (store.navigateForward?.() === true) {
+        event.preventDefault()
+        event.stopPropagation()
+      }
+      return
+    }
+    if (mod && event.shiftKey && !event.altKey && key === 'h') {
+      event.preventDefault()
+      event.stopPropagation()
+      store.openReplacePopup?.(selectedText())
+      return
+    }
     if (mod && ((event.shiftKey && !event.altKey && key === 'r') || (event.altKey && !event.shiftKey && key === 'f'))) {
       event.preventDefault()
       event.stopPropagation()
@@ -1036,7 +1157,10 @@ export function EditorArea({ store, state: _state, contract = null, renderSlot =
         ? React.createElement('div', { className: 'iwb-editor-empty' }, store.t('common.loading'))
         : (active.error !== null && active.error !== undefined
             ? React.createElement('div', { className: 'iwb-editor-empty' }, React.createElement('div', { className: 'iwb-error-box' }, active.error))
-            : React.createElement(DiffView, { store, tab: active })))
+            : (active.kind === 'conflict'
+                ? React.createElement(ConflictResolver, { store, tab: active })
+                : React.createElement(DiffView, { store, tab: active }))))
+  const guardedContent = React.createElement(ErrorBoundary, { resetKey: active?.id ?? 'none' }, content)
   return React.createElement('div', { className: 'iwb-editor' },
     React.createElement(TabBar, { store, slice }),
     React.createElement(EditorToolbar, { store, tab: active }),
@@ -1049,11 +1173,14 @@ export function EditorArea({ store, state: _state, contract = null, renderSlot =
           onClose: () => setFindOpen(false),
         })
       : null,
-    // The annotation is an inline gutter of the editor itself (left of the
-    // line numbers, see `blame-gutter.js`), not a dock: the editor receives
-    // the blame slice only for the document it belongs to, so a stale answer
-    // can never annotate another file's lines.
-    React.createElement(ErrorBoundary, { resetKey: active?.id ?? 'none' }, content),
+    React.createElement(SplitEditorContainer, {
+      store,
+      slice,
+      primaryContent: guardedContent,
+      activeTab: active,
+      contract,
+      renderSlot,
+    }),
     // The contract bridge of the editor (PRD-v6 §3.3): the occupant sits on
     // the same level as the editor itself and receives the contract as its
     // prop. The core does not know who occupies it.

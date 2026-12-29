@@ -19,7 +19,16 @@ import { readFile, stat, unlink } from 'node:fs/promises'
 import { dirname, extname, relative, resolve, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { WebSocketServer, WebSocket } from 'ws'
-import { runGit, repoRootOf, status as gitStatus, diff as gitDiff, diffRev as gitDiffRev, diffRefs as gitDiffRefs, stage as gitStage, unstage as gitUnstage, discard as gitDiscard, applyPatch as gitApplyPatch, commit as gitCommit, push as gitPush, log as gitLog, branches as gitBranches, checkout as gitCheckout, revert as gitRevert, commitDetail, commitFileDiff, showFile, recentMessages, blame as gitBlame } from './host/git.js'
+import {
+  runGit, repoRootOf, status as gitStatus, diff as gitDiff, diffRev as gitDiffRev, diffRefs as gitDiffRefs,
+  stage as gitStage, unstage as gitUnstage, discard as gitDiscard, applyPatch as gitApplyPatch,
+  commit as gitCommit, push as gitPush, fetchRemote as gitFetch, pull as gitPull, publishBranch as gitPublishBranch,
+  createBranch as gitCreateBranch, deleteBranch as gitDeleteBranch,
+  stashList as gitStashList, stashPush as gitStashPush, stashApply as gitStashApply, stashDrop as gitStashDrop,
+  cherryPick as gitCherryPick, mergeSides as gitMergeSides,
+  log as gitLog, branches as gitBranches, checkout as gitCheckout, revert as gitRevert,
+  commitDetail, commitFileDiff, showFile, recentMessages, blame as gitBlame,
+} from './host/git.js'
 import {
   SettingsStore, deepMerge, readProjectSettingsOverlay, setProfileBase, settingsFile, terminalOutputLimit,
 } from './host/settings-store.js'
@@ -34,6 +43,7 @@ import {
   appendIgnore, createEntry, deleteEntries, duplicateEntry, moveEntries, renameEntry,
 } from './host/fileops.js'
 import { listFiles, searchFiles } from './host/search.js'
+import { replaceInFiles } from './host/replace.js'
 import { StatusCache } from './host/status-cache.js'
 import { guardEmitter } from './host/guard.js'
 import {
@@ -548,6 +558,29 @@ export function apply(ctx) {
       })
     },
 
+    'fs.replace': async (payload, request) => {
+      const env = await repoEnv(payload)
+      const query = requireString(payload, 'query')
+      const replacement = requireString(payload, 'replacement', { allowEmpty: true })
+      const dryRun = optionalBoolean(payload, 'dryRun', false)
+      const replaced = await replaceInFiles(env, {
+        query,
+        replacement,
+        caseSensitive: optionalBoolean(payload, 'caseSensitive', false),
+        wholeWord: optionalBoolean(payload, 'wholeWord', false),
+        regexp: optionalBoolean(payload, 'regexp', false),
+        include: stringArray(payload, 'include'),
+        exclude: stringArray(payload, 'exclude'),
+        paths: stringArray(payload, 'paths'),
+        dryRun,
+        signal: request?.signal,
+      })
+      if (!dryRun && replaced.filesChanged > 0) {
+        invalidateStatusRoots(env.root, env.workspaceRoot, payload.root)
+      }
+      return replaced
+    },
+
     'fs.write': async (payload) => {
       const root = await authorizedRoot(payload.root)
       const path = requireString(payload, 'path')
@@ -823,6 +856,99 @@ export function apply(ctx) {
       const pushed = await gitPush(env)
       invalidateStatusRoots(env.root, env.workspaceRoot, payload.root)
       return pushed
+    },
+
+    'git.fetch': async (payload) => {
+      const env = await repoEnv(payload)
+      const fetched = await gitFetch(env)
+      invalidateStatusRoots(env.root, env.workspaceRoot, payload.root)
+      return fetched
+    },
+
+    'git.pull': async (payload) => {
+      const env = await repoEnv(payload)
+      const pulled = await gitPull(env, { rebase: optionalBoolean(payload, 'rebase', false) })
+      invalidateStatusRoots(env.root, env.workspaceRoot, payload.root)
+      return pulled
+    },
+
+    'git.publish': async (payload) => {
+      const env = await repoEnv(payload)
+      const branch = typeof payload.branch === 'string' ? payload.branch : ''
+      const remote = typeof payload.remote === 'string' && payload.remote.trim() !== '' ? payload.remote : 'origin'
+      const published = await gitPublishBranch(env, branch, remote)
+      invalidateStatusRoots(env.root, env.workspaceRoot, payload.root)
+      return published
+    },
+
+    'git.branch-create': async (payload) => {
+      const env = await repoEnv(payload)
+      const created = await gitCreateBranch(env, requireString(payload, 'name'), {
+        startPoint: typeof payload.startPoint === 'string' ? payload.startPoint : '',
+        checkout: optionalBoolean(payload, 'checkout', true),
+      })
+      invalidateStatusRoots(env.root, env.workspaceRoot, payload.root)
+      return created
+    },
+
+    'git.branch-delete': async (payload) => {
+      const env = await repoEnv(payload)
+      const deleted = await gitDeleteBranch(env, requireString(payload, 'name'), {
+        force: optionalBoolean(payload, 'force', false),
+      })
+      invalidateStatusRoots(env.root, env.workspaceRoot, payload.root)
+      return deleted
+    },
+
+    'git.stash-list': async (payload) => {
+      const env = await repoEnv(payload)
+      return { stashes: await gitStashList(env) }
+    },
+
+    'git.stash-push': async (payload) => {
+      const env = await repoEnv(payload)
+      const stashed = await gitStashPush(env, {
+        message: typeof payload.message === 'string' ? payload.message : '',
+        includeUntracked: optionalBoolean(payload, 'includeUntracked', true),
+      })
+      invalidateStatusRoots(env.root, env.workspaceRoot, payload.root)
+      return stashed
+    },
+
+    'git.stash-apply': async (payload) => {
+      const env = await repoEnv(payload)
+      const applied = await gitStashApply(env, optionalInteger(payload, 'index', 0), {
+        pop: optionalBoolean(payload, 'pop', false),
+      })
+      invalidateStatusRoots(env.root, env.workspaceRoot, payload.root)
+      return applied
+    },
+
+    'git.stash-drop': async (payload) => {
+      const env = await repoEnv(payload)
+      const dropped = await gitStashDrop(env, optionalInteger(payload, 'index', 0))
+      invalidateStatusRoots(env.root, env.workspaceRoot, payload.root)
+      return dropped
+    },
+
+    'git.cherry-pick': async (payload) => {
+      const env = await repoEnv(payload)
+      const picked = await gitCherryPick(env, requireString(payload, 'hash'))
+      invalidateStatusRoots(env.root, env.workspaceRoot, payload.root)
+      return picked
+    },
+
+    'git.merge-sides': async (payload) => {
+      const env = await repoEnv(payload)
+      const repoPath = toRepoPath(env, requireString(payload, 'path'))
+      const sides = await gitMergeSides(env, repoPath)
+      const current = await readFileForPreview(env.root, repoPath).catch(() => null)
+      return {
+        ...sides,
+        worktree: current?.kind === 'text' ? current.content : null,
+        encoding: current?.encoding ?? 'utf-8',
+        mtimeMs: current?.mtimeMs,
+      }
     },
 
     'git.log': async (payload) => {
