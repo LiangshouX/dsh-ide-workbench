@@ -83,13 +83,14 @@ export function registerLspWebSocket(ctx, { manager, fence } = {}) {
         return
       }
       const root = resolvePath(requested)
+      const poolLanguage = url.searchParams.get('poolLanguage') || null
       const send = (text) => {
         if (ws.readyState === WebSocket.OPEN) ws.send(text)
       }
       const control = (event) => {
         if (ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify(event))
       }
-      const detach = manager.attachSink(root, { send, control })
+      const detach = manager.attachSink(root, { send, control }, poolLanguage)
       sockets.add(ws)
 
       // The relay attaches to an existing session; it never starts one on its
@@ -97,9 +98,9 @@ export function registerLspWebSocket(ctx, { manager, fence } = {}) {
       // started (and whether the index is built at all).
       let snapshot = { state: 'idle' }
       try {
-        snapshot = manager.stateOf?.(root) ?? snapshot
+        snapshot = manager.stateOf?.(root, poolLanguage) ?? snapshot
       } catch { /* the root has no session yet */ }
-      control({ type: 'ready', root, state: snapshot.state ?? 'idle' })
+      control({ type: 'ready', root, poolLanguage, state: snapshot.state ?? 'idle' })
 
       ws.on('message', (raw) => {
         const text = typeof raw === 'string' ? raw : raw.toString('utf8')
@@ -108,7 +109,7 @@ export function registerLspWebSocket(ctx, { manager, fence } = {}) {
         // not JSON is dropped instead of forwarded.
         if (!looksLikeJson(text)) return
         try {
-          manager.relayToServer(root, text)
+          manager.relayToServer(root, text, poolLanguage)
         } catch {
           /* the root is gone: the client reconnects */
         }

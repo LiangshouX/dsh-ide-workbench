@@ -234,6 +234,7 @@ export function apply(ctx) {
       // ── semantic analysis (PRD-v5 §3.1) ─────────────────────────────────
       'lsp.status': async (payload) => manager.status({
         root: rootOf(payload) || undefined,
+        poolLanguage: typeof payload?.poolLanguage === 'string' ? payload.poolLanguage : undefined,
       }),
 
       'lsp.index': async (payload) => manager.index({ root: requiredRootOf(payload) }),
@@ -241,6 +242,7 @@ export function apply(ctx) {
       'lsp.start': async (payload) => manager.start({
         root: requiredRootOf(payload),
         languageId: typeof payload?.languageId === 'string' ? payload.languageId : undefined,
+        poolLanguage: typeof payload?.poolLanguage === 'string' ? payload.poolLanguage : undefined,
         // The user answered the memory question and asked for the server
         // anyway: the host skips the TIGHT band of its memory pre-check then
         // (PRD §2.3). The hard floor is never skipped - a machine that cannot
@@ -291,8 +293,15 @@ export function apply(ctx) {
         languageId: typeof payload?.languageId === 'string' ? payload.languageId : undefined,
       }),
 
+      'lsp.resolveFileScope': async (payload) => manager.resolveFileScope({
+        root: requiredRootOf(payload),
+        filePath: typeof payload?.filePath === 'string' ? payload.filePath : '',
+        languageId: typeof payload?.languageId === 'string' ? payload.languageId : undefined,
+      }),
+
       'lsp.shutdown': async (payload) => manager.shutdown({
         root: rootOf(payload) || undefined,
+        poolLanguage: typeof payload?.poolLanguage === 'string' ? payload.poolLanguage : undefined,
       }),
 
       /**

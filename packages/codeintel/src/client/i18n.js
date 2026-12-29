@@ -227,6 +227,16 @@ export const en = {
   "codeintel.versionMismatch": "The IDE workbench plugin is too old. Please update it to use the code intelligence.",
   "codeintel.standalone": "Standalone mode",
   "codeintel.standaloneHint": "Run the code intelligence without the IDE workbench plugin, using the working directory of the session as the project root.",
+  "codeintel.quickFix": "Show Context Actions / Quick Fix",
+  "codeintel.noQuickFixes": "No quick fixes or code actions available here",
+  "codeintel.renameSymbol": "Rename Symbol",
+  "codeintel.renamePlaceholder": "New identifier name",
+  "codeintel.renameApply": "Refactor",
+  "codeintel.renamedToast": "Renamed to {name} across {files} file(s)",
+  "codeintel.formatDocument": "Reformat Code",
+  "codeintel.problemsTitle": "Problems",
+  "codeintel.problemsFilter": "Filter diagnostics by message, file, or rule…",
+  "codeintel.problemsEmpty": "No errors or warnings reported by language server",
 }
 
 /** The Chinese texts. */
@@ -443,4 +453,14 @@ export const zh = {
   "codeintel.versionMismatch": "IDE 工作台插件版本过旧，请升级后再使用代码智能。",
   "codeintel.standalone": "独立运行",
   "codeintel.standaloneHint": "不依赖 IDE 工作台插件运行代码智能，以会话的工作目录作为项目根。",
+  "codeintel.quickFix": "上下文操作 / 快速修复 (Quick Fix)",
+  "codeintel.noQuickFixes": "当前位置暂无可用的快速修复操作",
+  "codeintel.renameSymbol": "语义重命名符号 (Rename)",
+  "codeintel.renamePlaceholder": "输入新标识符名称",
+  "codeintel.renameApply": "执行重构",
+  "codeintel.renamedToast": "已在 {files} 个文件中重命名为 {name}",
+  "codeintel.formatDocument": "格式化代码 (Reformat Code)",
+  "codeintel.problemsTitle": "问题诊断 (Problems)",
+  "codeintel.problemsFilter": "按报错信息、文件名或规则号筛选…",
+  "codeintel.problemsEmpty": "语言服务器未报告任何错误或警告",
 }

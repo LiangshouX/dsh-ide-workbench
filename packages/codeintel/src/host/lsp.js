@@ -1530,11 +1530,12 @@ function referencedConfigsOf(configPath) {
  * @returns {boolean}
  */
 function isWorkspaceRoot(directory, configPath) {
+  if (existsSync(join(directory, 'pnpm-workspace.yaml'))) return true
   const manifest = join(directory, 'package.json')
   if (existsSync(manifest)) {
     try {
       const parsed = JSON.parse(readFileSync(manifest, 'utf8'))
-      if (isPlainObject(parsed?.workspaces)) return true
+      if (Array.isArray(parsed?.workspaces) || isPlainObject(parsed?.workspaces)) return true
     } catch { /* no readable manifest */ }
   }
   const config = configOf(directory)
@@ -1548,6 +1549,93 @@ function isWorkspaceRoot(directory, configPath) {
     if (rootKey(reference).startsWith(prefix)) return true
   }
   return false
+}
+
+const LANGUAGE_PROJECT_MARKERS = Object.freeze({
+  typescript: ['tsconfig.json', 'jsconfig.json', 'package.json'],
+  javascript: ['jsconfig.json', 'tsconfig.json', 'package.json'],
+  python: ['pyrightconfig.json', 'pyproject.toml', 'setup.py', 'requirements.txt'],
+  java: ['pom.xml', 'build.gradle', 'build.gradle.kts', 'settings.gradle', 'settings.gradle.kts'],
+  yaml: ['.yamllint', 'package.json', 'docker-compose.yml', 'docker-compose.yaml'],
+  cpp: ['compile_commands.json', 'CMakeLists.txt', 'Makefile'],
+})
+
+/**
+ * Resolve the owning sub-project `scopeRoot` and canonical server `languageId`
+ * for an arbitrary `filePath` inside `workspaceRoot`.
+ *
+ * Walks upward from `dirname(filePath)` to `workspaceRoot`. For TypeScript /
+ * JavaScript files inside a monorepo (`package.json` `workspaces` array/object
+ * or `pnpm-workspace.yaml` or `tsconfig.json` `references`), unifies to the
+ * monorepo workspace root when a root TS/workspace config exists so cross-package
+ * imports resolve cleanly; for independent sibling projects (e.g. a Python
+ * service next to a React frontend), returns each sub-project's exact root!
+ *
+ * @param {string} workspaceRoot
+ * @param {string} filePath
+ * @param {string | null} [languageId]
+ */
+export function resolveFileScopeOf(workspaceRoot, filePath, languageId = null) {
+  const wsAbs = resolvePath(String(workspaceRoot))
+  const wsKey = rootKey(wsAbs)
+  const canonicalLang = registryLanguageOf(languageId)
+  if (typeof filePath !== 'string' || filePath.trim() === '') {
+    const fallbackScope = scopeRootOf(wsAbs, 'auto', canonicalLang)
+    return {
+      scopeRoot: fallbackScope,
+      languageId: canonicalLang,
+      poolKey: `${rootKey(fallbackScope)}::${canonicalLang ?? 'auto'}`,
+    }
+  }
+  const fileAbs = resolvePath(wsAbs, filePath)
+  const fileKey = rootKey(fileAbs)
+  if (fileKey !== wsKey && !fileKey.startsWith(`${wsKey}/`)) {
+    const fallbackScope = scopeRootOf(wsAbs, 'auto', canonicalLang)
+    return {
+      scopeRoot: fallbackScope,
+      languageId: canonicalLang,
+      poolKey: `${rootKey(fallbackScope)}::${canonicalLang ?? 'auto'}`,
+    }
+  }
+
+  const markers = (canonicalLang !== null && LANGUAGE_PROJECT_MARKERS[canonicalLang])
+    ? LANGUAGE_PROJECT_MARKERS[canonicalLang]
+    : ['tsconfig.json', 'pyproject.toml', 'pom.xml', 'build.gradle', 'Cargo.toml', 'go.mod', 'package.json']
+
+  let cursor = dirname(fileAbs)
+  let nearestProject = null
+  for (let guard = 0; guard < 16; guard += 1) {
+    const cKey = rootKey(cursor)
+    if (cKey !== wsKey && !cKey.startsWith(`${wsKey}/`)) break
+    if (markers.some(marker => existsSync(join(cursor, marker)))) {
+      nearestProject = cursor
+      break
+    }
+    if (cKey === wsKey) break
+    const parent = dirname(cursor)
+    if (parent === cursor) break
+    cursor = parent
+  }
+
+  let resolvedScope = nearestProject ?? scopeRootOf(wsAbs, 'auto', canonicalLang)
+  // For TS/JS packages inside a monorepo workspace that lives within workspaceRoot,
+  // check if an ancestor inside workspaceRoot is a unified monorepo workspace with tsconfig.
+  if (canonicalLang === 'typescript' || canonicalLang === 'javascript') {
+    const cfg = configOf(resolvedScope)
+    const mono = workspaceRootOf(resolvedScope, cfg)
+    if (mono !== null) {
+      const monoKey = rootKey(mono)
+      if ((monoKey === wsKey || monoKey.startsWith(`${wsKey}/`)) && configOf(mono) !== null) {
+        resolvedScope = mono
+      }
+    }
+  }
+
+  return {
+    scopeRoot: resolvedScope,
+    languageId: canonicalLang,
+    poolKey: `${rootKey(resolvedScope)}::${canonicalLang ?? 'auto'}`,
+  }
 }
 
 /**
@@ -1996,10 +2084,10 @@ export class LspManager {
    * @param {string} [root] the absolute project root
    * @returns {Promise<object>} the status snapshot
    */
-  async status({ root } = {}) {
+  async status({ root, poolLanguage } = {}) {
     const settings = await this.#settings()
     const lsp = lspSection(settings)
-    const entry = this.#resolveEntry(root)
+    const entry = this.#resolveEntry(root, poolLanguage)
     const session = entry?.session ?? null
     const enabled = lsp.enabled !== false
     return {
@@ -2134,10 +2222,24 @@ export class LspManager {
    * @param {{ root: string, languageId?: string, force?: boolean }} payload
    * @returns {Promise<{ state: string, detail: string | null, resources: object | null }>}
    */
-  async start({ root, languageId, force } = {}) {
+  async start({ root, languageId, force, poolLanguage } = {}) {
     const target = this.#requireRoot(root)
-    const entry = this.#entry(target)
-    const wanted = typeof languageId === 'string' && languageId !== '' ? languageId : null
+    const pooledLang = typeof poolLanguage === 'string' && poolLanguage !== ''
+      ? registryLanguageOf(poolLanguage)
+      : null
+    const entry = this.#entry(target, pooledLang)
+    const wanted = pooledLang ?? (typeof languageId === 'string' && languageId !== '' ? languageId : null)
+    if (pooledLang !== null && (entry.session === null || !this.#isRunning(entry.session))) {
+      const settings = await this.#settings()
+      const lsp = lspSection(settings)
+      const cap = Number(lsp.maxConcurrent) > 0 ? Math.min(3, Number(lsp.maxConcurrent)) : 3
+      if (this.#runningSessionCount(entry.session) >= cap) {
+        const victim = this.#lruVictim()
+        if (victim !== null && victim.entry !== null && victim.entry !== undefined && victim.entry !== entry) {
+          await this.#exitIdle(victim.entry, victim, 'released least-recently-used pooled language server').catch(() => {})
+        }
+      }
+    }
     const session = await this.#ensureSession(entry, wanted, force === true)
     return { state: session.state, detail: session.detail ?? null, resources: session.resources ?? null }
   }
@@ -2350,6 +2452,15 @@ export class LspManager {
   }
 
   /**
+   * Resolve per-file sub-project `scopeRoot` and server `languageId` for a
+   * multi-project / polyglot workspace.
+   */
+  async resolveFileScope({ root, filePath, languageId } = {}) {
+    const target = this.#requireRoot(root)
+    return resolveFileScopeOf(target, typeof filePath === 'string' ? filePath : '', languageId ?? null)
+  }
+
+  /**
    * The memory situation of the machine.
    *
    * The estimate is the one of the language the root would be started with,
@@ -2409,13 +2520,23 @@ export class LspManager {
    * @param {{ root?: string }} [payload]
    * @returns {Promise<{ ok: true }>}
    */
-  async shutdown({ root } = {}) {
+  async shutdown({ root, poolLanguage } = {}) {
     if (root === undefined || root === null || root === '') {
       for (const entry of [...ROOTS.values()]) await this.#shutdownEntry(entry)
       return { ok: true }
     }
-    const entry = this.#peek(this.#requireRoot(root))
-    if (entry !== null) await this.#shutdownEntry(entry)
+    const target = this.#requireRoot(root)
+    if (typeof poolLanguage === 'string' && poolLanguage !== '') {
+      const entry = this.#peek(target, poolLanguage)
+      if (entry !== null) await this.#shutdownEntry(entry)
+      return { ok: true }
+    }
+    const baseKey = rootKey(target)
+    for (const [key, entry] of [...ROOTS.entries()]) {
+      if (key === baseKey || key.startsWith(`${baseKey}::`)) {
+        await this.#shutdownEntry(entry)
+      }
+    }
     return { ok: true }
   }
 
@@ -2506,8 +2627,8 @@ export class LspManager {
    * @param {string} root the absolute project root
    * @returns {object}
    */
-  stateOf(root) {
-    const entry = this.#peek(this.#requireRoot(root))
+  stateOf(root, poolLanguage = null) {
+    const entry = this.#peek(this.#requireRoot(root), poolLanguage)
     return entry === null
       ? { root: resolvePath(String(root)), state: 'idle', languageId: null, command: null, source: null, detail: null, startedAt: null, cancellable: false, progress: 'idle', memoryLimitMB: null, scopeRoot: null, stderrLines: [], timeouts: 0, processId: 0, buildingProgram: false, idleArmed: false, running: false, programKey: null }
       : snapshotOf(entry)
@@ -2579,8 +2700,8 @@ export class LspManager {
    * @param {{ send: (text: string) => void, control?: (event: object) => void }} sink
    * @returns {() => void} the detach function
    */
-  attachSink(root, sink) {
-    const entry = this.#entry(this.#requireRoot(root))
+  attachSink(root, sink, poolLanguage = null) {
+    const entry = this.#entry(this.#requireRoot(root), poolLanguage)
     entry.sinks.add(sink)
     return () => { entry.sinks.delete(sink) }
   }
@@ -2633,11 +2754,11 @@ export class LspManager {
    * @param {string} text one bare JSON-RPC payload
    * @returns {boolean} false when no language server is running
    */
-  relayToServer(root, text) {
+  relayToServer(root, text, poolLanguage = null) {
     // `#entry()` instead of `#peek()`: the entry is created when it is
     // missing, so a payload that arrives before the relay attached the sink
     // is held instead of dropped.
-    const entry = this.#entry(this.#requireRoot(root))
+    const entry = this.#entry(this.#requireRoot(root), poolLanguage)
     const session = entry.session ?? null
     // The process has to be there: the worker alone is not enough (B1).
     if (session === null || session.worker === null || session.handle === null) {
@@ -2902,18 +3023,28 @@ export class LspManager {
     return isPlainObject(document) ? document : {}
   }
 
+  #slotKey(root, poolLanguage = null) {
+    const base = rootKey(root)
+    const canonical = typeof poolLanguage === 'string' && poolLanguage !== ''
+      ? registryLanguageOf(poolLanguage)
+      : null
+    return canonical !== null ? `${base}::${canonical}` : base
+  }
+
   /**
    * The entry of one root, created when it is seen for the first time.
    * @param {string} root the absolute project root
+   * @param {string | null} [poolLanguage] optional pooled language slot
    * @returns {object}
    */
-  #entry(root) {
-    const key = rootKey(root)
+  #entry(root, poolLanguage = null) {
+    const key = this.#slotKey(root, poolLanguage)
     let entry = ROOTS.get(key)
     if (entry === undefined) {
       entry = {
         root: resolvePath(root),
         key,
+        poolLanguage: typeof poolLanguage === 'string' && poolLanguage !== '' ? registryLanguageOf(poolLanguage) : null,
         session: null,
         sinks: new Set(),
         documents: new Map(),
@@ -2984,17 +3115,31 @@ export class LspManager {
    * @param {string} root the absolute project root
    * @returns {object | null}
    */
-  #peek(root) {
-    return ROOTS.get(rootKey(root)) ?? null
+  #peek(root, poolLanguage = null) {
+    return ROOTS.get(this.#slotKey(root, poolLanguage)) ?? null
   }
 
   /**
    * The entry of one root, or the most recently used one.
    * @param {string | null | undefined} root
+   * @param {string | null} [poolLanguage]
    * @returns {object | null}
    */
-  #resolveEntry(root) {
-    if (typeof root === 'string' && root !== '') return this.#peek(this.#requireRoot(root))
+  #resolveEntry(root, poolLanguage = null) {
+    if (typeof root === 'string' && root !== '') {
+      const target = this.#requireRoot(root)
+      if (typeof poolLanguage === 'string' && poolLanguage !== '') {
+        return this.#peek(target, poolLanguage)
+      }
+      const direct = this.#peek(target)
+      if (direct !== null) return direct
+      const prefix = `${rootKey(target)}::`
+      if (this.#lastEntry !== null && this.#lastEntry.key.startsWith(prefix)) return this.#lastEntry
+      for (const [k, v] of ROOTS.entries()) {
+        if (k.startsWith(prefix)) return v
+      }
+      return null
+    }
     return this.#lastEntry
   }
 

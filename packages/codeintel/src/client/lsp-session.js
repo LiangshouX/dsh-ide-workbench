@@ -43,12 +43,13 @@
 import { loadLspLibrary, lspLibrary } from './lsp-lib.js'
 import { ctrlHoverExtensions } from './ctrl-hover.js'
 import { faithfulServerCompletionExtensions } from './lsp-completion.js'
+import { createDiagnosticsClientExtension } from './diagnostics-actions.js'
 import { call, wsUrl } from './api.js'
 import { sanitizeHTML } from './lsp-sanitize.js'
 import { createLspTransport } from './lsp-transport.js'
 import { fileUriOf, languageIdForPath } from './lsp-uri.js'
 import { WorkbenchWorkspace } from './lsp-workspace.js'
-import { normalizeScopePath } from './workspace-scope.js'
+import { isPathWithin, normalizeScopePath } from './workspace-scope.js'
 import { BUILD_REQUEST_TIMEOUT_MS } from '../host/settings-defaults.js'
 /**
  * The requests whose failures say something about the semantic features.
@@ -220,6 +221,13 @@ let sessionEnabled = true
 let sessionVersion = 0
 /** The editors of the workbench, by document URI. */
 const editorViews = new Map()
+/**
+ * Bounded LRU pool of secondary `(scopeRoot, poolLanguage)` LSPClient sessions
+ * for multi-project & polyglot DSH workspaces (max 3 concurrent warm clients).
+ * @type {Map<string, { key: string, scopeRoot: string, poolLanguage: string, client: any, transport: any, workspace: any, touchedAt: number }>}
+ */
+const pooledClients = new Map()
+const MAX_CLIENT_POOL = 3
 /** The listeners that want to know when the session changed. */
 const sessionListeners = new Set()
 /** The unsubscribe function of the store subscription. */
@@ -1059,9 +1067,10 @@ export function waitForEditorView(uri, timeoutMs = 5000) {
  * @param {string} root the project root
  * @returns {string} the URL
  */
-function lspSocketUrl(root) {
+function lspSocketUrl(root, poolLanguage = '') {
   const url = wsUrl(LSP_WS_PATH)
   if (typeof root === 'string' && root !== '') url.searchParams.set('root', root)
+  if (typeof poolLanguage === 'string' && poolLanguage !== '') url.searchParams.set('poolLanguage', poolLanguage)
   return url.href
 }
 
@@ -1510,9 +1519,10 @@ function startLsp(options = {}) {
       currentWorkspace = new WorkbenchWorkspace(client, store, { viewRegistry })
       return currentWorkspace
     },
-    // The editor extensions are added by `lspExtensions()` instead, so that
-    // the workbench can keep them out of the editors that have no client.
-    extensions: [],
+    // Diagnostics notification handler + lifecycle view tracker + lintGutter.
+    extensions: [
+      createDiagnosticsClientExtension(() => sessionStore, { registerEditorView, unregisterEditorView }),
+    ],
   }
   currentClient = new library.LSPClient(config)
   // The health of the features is watched on the request method of the
@@ -1949,6 +1959,7 @@ function stopLsp() {
   currentClient = null
   currentWorkspace = null
   currentTransport = null
+  clearPooledClients()
   // A client that waits for its turn goes with the session: it must not be
   // connected later on.
   pendingConfig = null
@@ -2315,32 +2326,152 @@ export function lspClient() {
  * `signatureKeymap` (Ctrl-Shift-Space) is not wanted either.
  * @returns {Array<any>} the extensions
  */
-export function lspExtensions() {
-  if (currentClient === null) return []
+export function lspExtensions(activePath = '') {
+  const hasAnyClient = currentClient !== null || pooledClients.size > 0
+  if (!hasAnyClient) return []
   // The library is loaded lazily; without it there are no semantic
   // extensions (and the editor gets them as soon as it is there).
   const library = lspLibrary()
   if (library === null) return []
+  const pluginExt = typeof activePath === 'string' && activePath !== ''
+    ? [lspPluginExtension(activePath)].flat()
+    : []
   return [
-    // The semantic completion runs next to the local one; it must not
-    // override it (PRD §4.2).
-    //
-    // It is the FAITHFUL one (`lsp-completion.js`): the completion of a
-    // language server must not be able to rewrite the text of the user. The
-    // library would apply it BY ITSELF when a "commit character" is typed -
-    // and the commit characters of a server are the symbols a user types
-    // while writing prose (`#`, `*`, `+`, `/`, `.`): typing `###` at the
-    // start of a line swallowed the characters and converted the line. The
-    // faithful source publishes NO commit characters (the completion is
-    // accepted with Enter or Tab) and clamps its range to the word at the
-    // cursor.
     ...faithfulServerCompletionExtensions(library.serverCompletionSource),
     library.hoverTooltips({ hoverTime: 300 }),
     library.signatureHelp({ keymap: false }),
-    // The Ctrl+hover hint and the Ctrl+click belong to the same feature:
-    // they promise the target of the jump before the click.
     ...ctrlHoverExtensions(),
+    ...pluginExt,
   ]
+}
+
+function clearPooledClients() {
+  for (const entry of pooledClients.values()) {
+    try { entry.client.disconnect() } catch { /* ignore */ }
+    try { entry.transport.close() } catch { /* ignore */ }
+  }
+  pooledClients.clear()
+}
+
+function canonicalPoolLang(lang) {
+  const raw = String(lang ?? '').toLowerCase()
+  if (raw === 'typescript' || raw === 'typescriptreact') return 'typescript'
+  if (raw === 'javascript' || raw === 'javascriptreact') return 'javascript'
+  if (raw === 'c' || raw === 'cpp') return 'cpp'
+  return raw
+}
+
+/**
+ * Ensure a warm pooled `(scopeRoot, poolLanguage)` LSPClient exists when the
+ * user opens a file belonging to a sibling sub-project or secondary language
+ * in a polyglot workspace. Capped at `MAX_CLIENT_POOL` (3) with LRU eviction.
+ */
+export function ensurePooledLspClient({ scopeRoot, poolLanguage }) {
+  const store = sessionStore
+  const library = lspLibrary()
+  if (!store || !library || !sessionEnabled || store.state?.settings?.lsp?.enabled === false) return null
+  if (typeof scopeRoot !== 'string' || scopeRoot === '') return null
+  const lang = canonicalPoolLang(poolLanguage)
+  if (lang === '') return null
+
+  // If the primary `currentClient` already covers this scopeRoot and language, reuse it directly!
+  const primaryLang = canonicalPoolLang(store.state?.lsp?.languageId)
+  const primaryScope = sessionScopeRoot || sessionRoot
+  if (currentClient !== null
+    && normalizeScopePath(primaryScope) === normalizeScopePath(scopeRoot)
+    && (primaryLang === '' || primaryLang === lang)) {
+    return currentClient
+  }
+
+  const key = `${normalizeScopePath(scopeRoot)}::${lang}`
+  const existing = pooledClients.get(key)
+  if (existing !== undefined) {
+    existing.touchedAt = Date.now()
+    return existing.client
+  }
+
+  // Evict oldest LRU pooled client when pool is full.
+  while (pooledClients.size >= MAX_CLIENT_POOL) {
+    let oldestKey = null
+    let oldestTs = Infinity
+    for (const [k, v] of pooledClients.entries()) {
+      if (v.touchedAt < oldestTs) {
+        oldestTs = v.touchedAt
+        oldestKey = k
+      }
+    }
+    if (oldestKey === null) break
+    const victim = pooledClients.get(oldestKey)
+    pooledClients.delete(oldestKey)
+    try { victim.client.disconnect() } catch { /* ignore */ }
+    try { victim.transport.close() } catch { /* ignore */ }
+    if (hostIsReachable()) {
+      void call('lsp.shutdown', { root: victim.scopeRoot, poolLanguage: victim.poolLanguage }).catch(() => {})
+    }
+  }
+
+  let workspace = null
+  const config = {
+    rootUri: fileUriOf(scopeRoot),
+    timeout: requestBudgetOf(store),
+    sanitizeHTML,
+    workspace: (client) => {
+      workspace = new WorkbenchWorkspace(client, store, { viewRegistry, scopeRoot })
+      return workspace
+    },
+    extensions: [
+      createDiagnosticsClientExtension(() => sessionStore, { registerEditorView, unregisterEditorView }),
+    ],
+  }
+  const client = new library.LSPClient(config)
+  watchSemanticRequests(client)
+  const transport = createLspTransport({
+    url: () => lspSocketUrl(scopeRoot, lang),
+    onOpen: () => { bumpVersion() },
+    onClose: () => { bumpVersion() },
+    onError: () => {},
+    onControl: (event) => { store?.lspControl?.(event) },
+  })
+  client.timeout = HANDSHAKE_TIMEOUT_MS
+  client.connect(transport)
+  applyRequestBudget(client)
+  const entry = {
+    key,
+    scopeRoot,
+    poolLanguage: lang,
+    client,
+    transport,
+    workspace,
+    touchedAt: Date.now(),
+  }
+  pooledClients.set(key, entry)
+  if (hostIsReachable()) {
+    void call('lsp.start', { root: scopeRoot, languageId: lang, poolLanguage: lang }).catch(() => {})
+  }
+  bumpVersion()
+  return client
+}
+
+export function clientForFile(path) {
+  if (typeof path === 'string' && path !== '' && pooledClients.size > 0) {
+    const lang = canonicalPoolLang(languageIdForPath(path))
+    let best = null
+    let bestLen = -1
+    for (const entry of pooledClients.values()) {
+      if (entry.poolLanguage === lang && isPathWithin(entry.scopeRoot, path)) {
+        const len = normalizeScopePath(entry.scopeRoot).length
+        if (len > bestLen) {
+          best = entry
+          bestLen = len
+        }
+      }
+    }
+    if (best !== null) {
+      best.touchedAt = Date.now()
+      return best.client
+    }
+  }
+  return currentClient
 }
 
 /**
@@ -2353,10 +2484,20 @@ export function lspExtensions() {
  * @returns {Array<any>} the extensions
  */
 export function lspPluginExtension(path) {
-  if (currentClient === null) return []
+  const client = clientForFile(path)
+  if (client === null) return []
   const uri = fileUriOf(path)
   if (uri === '') return []
-  return currentClient.plugin(uri, languageIdForPath(path))
+  return client.plugin(uri, languageIdForPath(path))
+}
+
+export function pooledSessionSnapshot() {
+  return [...pooledClients.values()].map(item => ({
+    key: item.key,
+    scopeRoot: item.scopeRoot,
+    poolLanguage: item.poolLanguage,
+    connected: item.client?.connected === true,
+  }))
 }
 
 /**

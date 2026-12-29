@@ -26,6 +26,10 @@ import { autocompletion, closeBrackets, closeBracketsKeymap, startCompletion } f
 import { keymap } from '@codemirror/view'
 import { lspLibrary } from './lsp-lib.js'
 import { findUsagesText as runTextUsageSearch, keymapKeyFor, lspExtensions } from './lsp-session.js'
+import {
+  activeLiveEditorView, formatDocumentCommand, nextDiagnosticCommand,
+  prevDiagnosticCommand, quickFixCommand, renameSymbolCommand,
+} from './diagnostics-actions.js'
 
 /**
  * The extension slots of the plugin.
@@ -49,7 +53,7 @@ import { findUsagesText as runTextUsageSearch, keymapKeyFor, lspExtensions } fro
  *
  * @returns {Array<{key: string, priority: number, extensions: unknown[]}>} the slots
  */
-export function codeintelExtensionSlots() {
+export function codeintelExtensionSlots(activePath = '') {
   return [
     {
       key: 'closeBrackets',
@@ -65,7 +69,7 @@ export function codeintelExtensionSlots() {
     {
       key: 'lsp',
       priority: CODEINTEL_PRIORITY,
-      extensions: lspExtensions(),
+      extensions: lspExtensions(activePath),
     },
   ]
 }
@@ -116,7 +120,7 @@ export function findUsagesTextCommand(view) {
  *
  * @returns {Array<{key: string, run: Function, preventDefault?: boolean}>} the bindings
  */
-export function codeintelKeymap() {
+export function codeintelKeymap(store = null) {
   const entries = []
   // The library of the language-server client is loaded lazily (see
   // `lsp-lib.js`): the semantic commands are bound as soon as it is there.
@@ -133,6 +137,19 @@ export function codeintelKeymap() {
   if (findUsagesText !== '') entries.push({ key: findUsagesText, run: findUsagesTextCommand, preventDefault: true })
   const complete = keymapKeyFor('complete')
   if (complete !== '') entries.push({ key: complete, run: startCompletion, preventDefault: true })
+
+  // Phase 7 JetBrains Tier-3 semantic shortcuts:
+  // Alt-Enter: Quick Fix / Code Actions
+  // Shift-F6: Project-wide Semantic Rename Symbol
+  // Mod-Alt-l: Reformat Code (LSP Formatting)
+  // Alt-6: Toggle Problems panel
+  // (F2 / Shift-F2 Next/Prev Diagnostic are bound via diagnostics editorExtension)
+  entries.push({ key: 'Alt-Enter', run: view => quickFixCommand(view, () => store), preventDefault: true })
+  entries.push({ key: 'Shift-F6', run: view => renameSymbolCommand(view, () => store, wordAtCursor), preventDefault: true })
+  entries.push({ key: 'Mod-Alt-l', run: view => formatDocumentCommand(view), preventDefault: true })
+  if (store !== null) {
+    entries.push({ key: 'Alt-6', run: () => { store.toggleProblemsPanel?.(); return true }, preventDefault: true })
+  }
   return entries
 }
 
@@ -145,27 +162,75 @@ export function codeintelKeymap() {
  * @returns {Array<{key: string, label: string, shortcut?: string, run: Function, enabled?: () => boolean}>} the commands
  */
 export function codeintelCommands(store) {
-  const navigation = store.semanticNavigation()
+  const isReady = () => store.semanticNavigation().findUsages.enabled
   return [
+    {
+      key: 'codeintel.quickFix',
+      label: store.t('codeintel.quickFix'),
+      shortcut: 'Alt+Enter',
+      run: () => {
+        const view = activeLiveEditorView()
+        if (view) quickFixCommand(view, () => store)
+      },
+      enabled: isReady,
+    },
     {
       key: 'codeintel.goToDefinition',
       label: store.t('nav.goToDefinition'),
       shortcut: keymapKeyFor('goToDefinition'),
-      run: () => {},
-      enabled: () => navigation.findUsages.enabled,
+      run: () => {
+        const view = activeLiveEditorView()
+        const library = lspLibrary()
+        if (view && library) library.jumpToDefinition(view)
+      },
+      enabled: isReady,
     },
     {
       key: 'codeintel.findUsages',
       label: store.t('nav.findUsages'),
       shortcut: keymapKeyFor('findUsages'),
-      run: () => {},
-      enabled: () => navigation.findUsages.enabled,
+      run: () => {
+        const view = activeLiveEditorView()
+        const library = lspLibrary()
+        if (view && library) library.findReferences(view)
+      },
+      enabled: isReady,
     },
     {
       key: 'codeintel.findUsagesText',
       label: store.t('nav.findUsagesText'),
       shortcut: keymapKeyFor('findUsagesText'),
-      run: () => {},
+      run: () => {
+        const view = activeLiveEditorView()
+        if (view) findUsagesTextCommand(view)
+      },
+      enabled: () => true,
+    },
+    {
+      key: 'codeintel.renameSymbol',
+      label: store.t('codeintel.renameSymbol'),
+      shortcut: 'Shift+F6',
+      run: () => {
+        const view = activeLiveEditorView()
+        if (view) renameSymbolCommand(view, () => store, wordAtCursor)
+      },
+      enabled: isReady,
+    },
+    {
+      key: 'codeintel.formatDocument',
+      label: store.t('codeintel.formatDocument'),
+      shortcut: 'Ctrl+Alt+L',
+      run: () => {
+        const view = activeLiveEditorView()
+        if (view) formatDocumentCommand(view)
+      },
+      enabled: isReady,
+    },
+    {
+      key: 'codeintel.problems',
+      label: store.t('codeintel.problemsTitle'),
+      shortcut: 'Alt+6',
+      run: () => { store.toggleProblemsPanel?.() },
       enabled: () => true,
     },
   ]

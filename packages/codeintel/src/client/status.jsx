@@ -16,7 +16,7 @@
  * connection-state review (a dead client session wins over a host that claims
  * to be fine, but not over a host that knows the reason).
  */
-import React from 'react'
+import React, { useEffect, useMemo, useRef, useState } from 'react'
 import { LSP_HOST_HEALTHY_STATES } from './lsp-session.js'
 
 /**
@@ -566,4 +566,237 @@ export function LspDiagnosticsModal({ store, state, onOpenSettings, onClose }) {
           className: 'iwb-textbtn',
           onClick: () => { onClose?.() },
         }, t('lsp.diagnostics.closed')))))
+}
+
+export function ProblemsStatusBadge({ store, state }) {
+  const problems = state?.problems
+  const errors = problems?.errorCount ?? 0
+  const warnings = problems?.warningCount ?? 0
+  if (errors === 0 && warnings === 0 && problems?.open !== true) return null
+  return React.createElement('button', {
+    type: 'button',
+    className: `iwb-status-item iwb-problems-pill ${errors > 0 ? 'iwb-has-errors' : (warnings > 0 ? 'iwb-has-warnings' : '')}`,
+    title: `${store.t('codeintel.problemsTitle')} (Alt+6)`,
+    onClick: () => store.toggleProblemsPanel?.(),
+  },
+    React.createElement('span', { className: 'iwb-prob-err-count' }, `E:${errors}`),
+    React.createElement('span', { className: 'iwb-prob-warn-count' }, `W:${warnings}`),
+  )
+}
+
+export function ProblemsModal({ store, state }) {
+  const t = store.t
+  const problems = state?.problems
+  const open = problems?.open === true
+  const [filter, setFilter] = useState('')
+  const inputRef = useRef(null)
+
+  useEffect(() => {
+    if (open) {
+      setFilter('')
+      setTimeout(() => inputRef.current?.focus(), 0)
+    }
+  }, [open])
+
+  const filtered = useMemo(() => {
+    if (!open) return []
+    const items = problems?.items ?? []
+    const q = filter.trim().toLowerCase()
+    if (q === '') return items
+    return items.filter(item => item.message.toLowerCase().includes(q)
+      || item.name.toLowerCase().includes(q)
+      || item.source.toLowerCase().includes(q))
+  }, [open, problems?.items, filter])
+
+  if (!open) return null
+
+  return React.createElement('div', {
+    className: 'iwb-quick-backdrop',
+    onMouseDown: event => { if (event.target === event.currentTarget) store.closeProblemsPanel() },
+  },
+    React.createElement('div', {
+      className: 'iwb-quick iwb-problems-modal',
+      role: 'dialog',
+      'aria-modal': 'true',
+      'aria-label': t('codeintel.problemsTitle'),
+    },
+      React.createElement('div', { className: 'iwb-quick-head' },
+        React.createElement('span', { className: 'iwb-quick-title' },
+          `${t('codeintel.problemsTitle')} (${problems.errorCount}E / ${problems.warningCount}W)`,
+        ),
+        React.createElement('input', {
+          ref: inputRef,
+          className: 'iwb-quick-input',
+          value: filter,
+          placeholder: t('codeintel.problemsFilter'),
+          onChange: event => setFilter(event.target.value),
+          onKeyDown: event => {
+            if (event.key === 'Escape') {
+              event.preventDefault()
+              store.closeProblemsPanel()
+            }
+          },
+        }),
+        React.createElement('button', {
+          type: 'button',
+          className: 'iwb-textbtn iwb-small',
+          onClick: () => store.closeProblemsPanel(),
+        }, t('common.close')),
+      ),
+      React.createElement('div', { className: 'iwb-quick-list' },
+        filtered.length === 0
+          ? React.createElement('div', { className: 'iwb-quick-empty' }, t('codeintel.problemsEmpty'))
+          : filtered.map(item => React.createElement('button', {
+              key: item.id,
+              type: 'button',
+              className: 'iwb-quick-row iwb-problem-row',
+              onClick: () => {
+                store.closeProblemsPanel()
+                store.openFile(item.path, { line: item.line, column: item.column })
+              },
+            },
+              React.createElement('span', { className: `iwb-prob-sev iwb-prob-sev-${item.severity}` },
+                item.severity === 'error' ? 'ERR' : item.severity === 'warning' ? 'WARN' : 'INFO',
+              ),
+              React.createElement('span', { className: 'iwb-problem-msg', title: item.message }, item.message),
+              item.source
+                ? React.createElement('span', { className: 'iwb-sym-detail' },
+                    item.code ? `${item.source}(${item.code})` : item.source,
+                  )
+                : null,
+              React.createElement('span', { className: 'iwb-spacer' }),
+              React.createElement('span', { className: 'iwb-sym-line' }, `${item.name}:${item.line}:${item.column}`),
+            )),
+      ),
+    ),
+  )
+}
+
+export function QuickFixModal({ store, state }) {
+  const t = store.t
+  const popup = state?.quickFixPopup
+  const [selectedIndex, setSelectedIndex] = useState(0)
+  const containerRef = useRef(null)
+
+  useEffect(() => {
+    if (popup) {
+      setSelectedIndex(0)
+      setTimeout(() => containerRef.current?.focus(), 0)
+    }
+  }, [popup])
+
+  if (!popup) return null
+  const actions = popup.actions ?? []
+  const activeIdx = Math.min(selectedIndex, Math.max(0, actions.length - 1))
+
+  return React.createElement('div', {
+    className: 'iwb-quick-backdrop',
+    onMouseDown: event => { if (event.target === event.currentTarget) store.closeQuickFixPopup() },
+  },
+    React.createElement('div', {
+      ref: containerRef,
+      tabIndex: 0,
+      className: 'iwb-quick iwb-quickfix-modal',
+      role: 'dialog',
+      'aria-modal': 'true',
+      'aria-label': t('codeintel.quickFix'),
+      onKeyDown: event => {
+        if (event.key === 'ArrowDown') {
+          event.preventDefault()
+          if (actions.length > 0) setSelectedIndex((activeIdx + 1) % actions.length)
+        } else if (event.key === 'ArrowUp') {
+          event.preventDefault()
+          if (actions.length > 0) setSelectedIndex((activeIdx - 1 + actions.length) % actions.length)
+        } else if (event.key === 'Enter') {
+          event.preventDefault()
+          if (actions[activeIdx]) void store.applyQuickFix(actions[activeIdx])
+        } else if (event.key === 'Escape') {
+          event.preventDefault()
+          store.closeQuickFixPopup()
+        }
+      },
+    },
+      React.createElement('div', { className: 'iwb-quick-head' },
+        React.createElement('span', { className: 'iwb-quick-title' }, t('codeintel.quickFix')),
+        React.createElement('span', { className: 'iwb-spacer' }),
+        React.createElement('button', {
+          type: 'button',
+          className: 'iwb-textbtn iwb-small',
+          onClick: () => store.closeQuickFixPopup(),
+        }, t('common.close')),
+      ),
+      React.createElement('div', { className: 'iwb-quick-list' },
+        actions.map((action, idx) => React.createElement('button', {
+          key: `${idx}:${action.title}`,
+          type: 'button',
+          className: `iwb-quick-row ${idx === activeIdx ? 'iwb-selected' : ''}`,
+          onMouseEnter: () => setSelectedIndex(idx),
+          onClick: () => { void store.applyQuickFix(action) },
+        },
+          React.createElement('span', { className: 'iwb-quick-name' }, action.title),
+          action.kind ? React.createElement('span', { className: 'iwb-sym-detail' }, action.kind) : null,
+        )),
+      ),
+    ),
+  )
+}
+
+export function RenameSymbolModal({ store, state }) {
+  const t = store.t
+  const popup = state?.renamePopup
+  const [name, setName] = useState('')
+  const inputRef = useRef(null)
+
+  useEffect(() => {
+    if (popup) {
+      setName(popup.initialName ?? '')
+      setTimeout(() => {
+        inputRef.current?.focus()
+        inputRef.current?.select?.()
+      }, 0)
+    }
+  }, [popup])
+
+  if (!popup) return null
+
+  return React.createElement('div', {
+    className: 'iwb-modal-backdrop',
+    onMouseDown: event => { if (event.target === event.currentTarget) store.closeRenamePopup() },
+  },
+    React.createElement('div', { className: 'iwb-modal', role: 'dialog', 'aria-modal': 'true' },
+      React.createElement('h2', null, `${t('codeintel.renameSymbol')} · ${popup.initialName}`),
+      React.createElement('label', { className: 'iwb-field' },
+        React.createElement('span', null, t('codeintel.renamePlaceholder')),
+        React.createElement('input', {
+          ref: inputRef,
+          value: name,
+          disabled: popup.busy === true,
+          onChange: event => setName(event.target.value),
+          onKeyDown: event => {
+            event.stopPropagation()
+            if (event.key === 'Enter') {
+              event.preventDefault()
+              void store.submitRenameSymbol(name)
+            } else if (event.key === 'Escape') {
+              event.preventDefault()
+              store.closeRenamePopup()
+            }
+          },
+        }),
+      ),
+      React.createElement('div', { className: 'iwb-modal-actions' },
+        React.createElement('button', {
+          type: 'button',
+          className: 'iwb-textbtn',
+          onClick: () => store.closeRenamePopup(),
+        }, t('common.cancel')),
+        React.createElement('button', {
+          type: 'button',
+          className: 'iwb-textbtn iwb-primary',
+          disabled: popup.busy === true || name.trim() === '' || name.trim() === popup.initialName,
+          onClick: () => { void store.submitRenameSymbol(name) },
+        }, t('codeintel.renameApply')),
+      ),
+    ),
+  )
 }

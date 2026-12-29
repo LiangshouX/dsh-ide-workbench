@@ -42,11 +42,19 @@ export function CodeIntelBridge({ contract, t, onContract }) {
     store.attachContract(contract)
     void store.init()
     // The extensions are a PROVIDER: the core asks for them on every
-    // refresh, so the semantic extensions appear as soon as the client
-    // session exists.
-    const extensions = contract.editor.registerExtensions(() => codeintelExtensionSlots())
+    // refresh, so the semantic extensions (and per-file LSPPlugin) appear as
+    // soon as the client session exists or the active document switches.
+    let lastActivePath = store.activeDocumentPath?.() ?? ''
+    const extensions = contract.editor.registerExtensions(() => codeintelExtensionSlots(store.activeDocumentPath?.() ?? ''))
     const offCommands = contract.editor.registerCommands(codeintelCommands(store))
-    const offDocument = contract.editor.onDocument(document => { store.setDocument(document) })
+    const offDocument = contract.editor.onDocument((document) => {
+      store.setDocument(document)
+      const nextPath = store.activeDocumentPath?.() ?? ''
+      if (nextPath !== lastActivePath) {
+        lastActivePath = nextPath
+        extensions.refresh()
+      }
+    })
     // The session of the browser belongs to the contract: it starts with it
     // and ends with it.
     //
@@ -59,7 +67,7 @@ export function CodeIntelBridge({ contract, t, onContract }) {
     void loadLspLibrary().then(() => {
       // The semantic keys are bound after the library: `jumpToDefinition` and
       // `findReferences` belong to it.
-      offKeymap = contract.editor.registerKeymap(codeintelKeymap())
+      offKeymap = contract.editor.registerKeymap(codeintelKeymap(store))
       configureLsp(store)
       extensions.refresh()
     }, error => {

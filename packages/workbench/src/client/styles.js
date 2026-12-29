@@ -2758,4 +2758,29 @@ label.iwb-settings-title { cursor: pointer; }
 .iwb-hdiff-add { color: var(--iwb-add); background: color-mix(in srgb, var(--iwb-add) 12%, transparent); }
 .iwb-hdiff-del { color: var(--iwb-del); background: color-mix(in srgb, var(--iwb-del) 12%, transparent); }
 .iwb-hdiff-ctx { color: var(--iwb-fg); opacity: .88; }
+
+/* Phase 7: CodeIntel Inline Diagnostics, Problems Panel & Quick Fix */
+.iwb-problems-pill {
+  display: inline-flex; align-items: center; gap: 6px; padding: 0 7px; height: 18px;
+  border-radius: var(--iwb-radius-pill); corner-shape: round; cursor: pointer;
+  font-family: var(--iwb-mono); font-size: 10.5px; font-weight: 600;
+  background: var(--iwb-surface-active);
+}
+.iwb-problems-pill:hover { background: var(--iwb-surface-hover); }
+.iwb-problems-pill.iwb-has-errors { background: color-mix(in srgb, var(--iwb-error) 16%, transparent); }
+.iwb-problems-pill.iwb-has-warnings { background: color-mix(in srgb, var(--iwb-warn) 16%, transparent); }
+.iwb-prob-err-count { color: var(--iwb-error); }
+.iwb-prob-warn-count { color: var(--iwb-warn); }
+.iwb-problems-modal { width: min(760px, calc(100vw - 32px)); }
+.iwb-quickfix-modal { width: min(500px, calc(100vw - 32px)); outline: none; }
+.iwb-problem-row { gap: 8px; }
+.iwb-problem-row .iwb-spacer { flex: 1 1 auto; }
+.iwb-problem-msg { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 430px; }
+.iwb-prob-sev {
+  padding: 1px 5px; border-radius: var(--iwb-radius-xs);
+  font-family: var(--iwb-mono); font-size: 9.5px; font-weight: 700; flex: 0 0 auto;
+}
+.iwb-prob-sev-error { color: var(--iwb-error); background: color-mix(in srgb, var(--iwb-error) 15%, transparent); }
+.iwb-prob-sev-warning { color: var(--iwb-warn); background: color-mix(in srgb, var(--iwb-warn) 15%, transparent); }
+.iwb-prob-sev-info { color: var(--iwb-accent); background: color-mix(in srgb, var(--iwb-accent) 15%, transparent); }
 `

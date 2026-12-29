@@ -85,7 +85,12 @@
 - [x] **多 Project 自适应 Run Bar 与 Run Anything（`Ctrl, Ctrl` / `Shift+F10`）**：采用有界双层构建清单探测（从当前活动文件向上回溯父工程 + 工作区深度 ≤ 2 的 `packages/*`、`apps/*`、`services/*`、`crates/*` 扫描，自动识别 `pnpm` / `yarn` / `bun` / `npm`、`Cargo.toml`、`go.mod`、`pyproject.toml`、`Makefile` 及用户自定义固定命令），一键桥接至底部 `TerminalPanel` 指定 `cwd` 的持久化命名 PTY 会话。
 - [x] **Git Shelf 补丁搁置箱 & Scratch Files 临时草稿纸**：Commit 工具窗新增 `Commit | 搁置箱 (Shelf)` 双页签，支持文件级（含未跟踪新文件）命名补丁搁置、差异预览与跨分支恢复；支持 `Ctrl+Alt+Shift+Insert` 创建脱离 Git 工作树的 12 种语言临时草稿缓冲区（`<profileBase>/ide-workbench/scratches/`），复用完整语法高亮与本地历史而不污染 `git status`。
 
-## Phase 7（规划中）：CodeIntel 多项目多语言池化架构与实时诊断重构
+## Phase 7：CodeIntel 多项目多语言池化架构与实时诊断重构（已完成）
 
-- [ ] **多项目/多语言 `(programRoot, languageId)` LSP 实例池 + Monorepo `workspaces` 数组/`pnpm-workspace.yaml` 修复 + 增量文档同步去 LCS**
-- [ ] **`publishDiagnostics` 实时波浪线诊断 + `Alt+6` Problems 面板 + `F2` 跳错 + `Alt+Enter` Quick Fix + `Shift+F6` 重命名 + `Ctrl+Alt+L` 格式化**
+- [x] **多项目/多语言 `(scopeRoot, poolLanguage)` 有界 LSP 实例池与增量同步优化**：
+  - 修复 `isWorkspaceRoot` 漏判 npm/yarn `workspaces` 数组与 `pnpm-workspace.yaml` 的缺陷，新增 `resolveFileScopeOf` / `lsp.resolveFileScope` 按活动文件自动回溯子工程作用域；
+  - 宿主与客户端双端支持最多 3 个活跃 `(scopeRoot, poolLanguage)` 语言服务器热驻留与 LRU 自动休眠回收，消除多工程/多语言工作区切文件失聪或 30 秒冷启抖动；
+  - 修复 `PRD-v6` 拆分后 `lspPluginExtension(activePath)` 未挂载至编辑器及右键语义菜单空实现（`run: () => {}`）的核心断路；将 `computeChanges` 升级为 $O(N)$ 首尾行裁剪增量同步，消除每次按键全量 $O(N \times M)$ LCS 表分配。
+- [x] **实时波浪线诊断、Problems 面板与语义重构**：
+  - 接入 `textDocument/publishDiagnostics` 推送至 `@codemirror/lint`（行内红黄波浪线 + 边栏标记）与状态栏 **`E:X / W:Y`** 徽章，支持 **`F2 / Shift+F2`** 上下错误瞬跳与 **`Alt+6` 问题诊断（Problems）** 全局筛选面板；
+  - 新增 **`Alt+Enter` 上下文操作 / 快速修复（Quick Fix）**、**`Shift+F6` 跨文件语义重命名（兼容 `changes` 与 `documentChanges` 并通过 `fidelityGuard` 事务签名校验）** 及 **`Ctrl+Alt+L` 语义代码格式化**。

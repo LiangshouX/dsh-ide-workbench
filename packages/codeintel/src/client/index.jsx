@@ -24,7 +24,9 @@ import { NS, en, zh } from './i18n.js'
 import { CodeIntelBridge } from './bridge.jsx'
 import { CodeIntelSettings } from './settings.jsx'
 import { IndexDecision, MemoryDecision } from './decision.jsx'
-import { LspStatus, Toast } from './status.jsx'
+import {
+  LspStatus, ProblemsModal, ProblemsStatusBadge, QuickFixModal, RenameSymbolModal, Toast,
+} from './status.jsx'
 import { codeintelCommands } from './extensions.js'
 import { useStoreState } from './hooks.js'
 import { storeOf } from './registry.js'
@@ -60,8 +62,12 @@ function CodeIntelStatusItem({ contract, t }) {
   const state = useStoreState(store)
   if (store === null || state === null) return null
   return React.createElement(React.Fragment, null,
+    React.createElement(ProblemsStatusBadge, { store, state }),
     React.createElement(LspStatus, { store, state }),
     React.createElement(Toast, { store, state }),
+    React.createElement(ProblemsModal, { store, state }),
+    React.createElement(QuickFixModal, { store, state }),
+    React.createElement(RenameSymbolModal, { store, state }),
     // The two questions of the plugin (the index decision and the memory
     // warning) are drawn by the plugin's own surfaces.
     React.createElement(IndexDecision, { store, state }),

@@ -177,17 +177,46 @@ export function computeChanges(previous, next) {
   if (next === '') return ChangeSet.of([{ from: 0, to: previous.length, insert: '' }], previous.length)
   const before = splitLines(previous)
   const after = splitLines(next)
-  const offsets = lineOffsets(before)
-  const matches = lcsMatches(before, after)
+
+  // Fast O(N) common prefix & suffix line trimming: single-line and single-block
+  // edits (99.9% of typing/pasting, even in 20,000-line files) bypass quadratic
+  // Int32Array LCS table allocation completely while keeping multi-region edits exact.
+  let top = 0
+  const maxTop = Math.min(before.length, after.length)
+  while (top < maxTop && before[top] === after[top]) top += 1
+
+  let bottom = 0
+  const maxBottom = Math.min(before.length - top, after.length - top)
+  while (bottom < maxBottom && before[before.length - 1 - bottom] === after[after.length - 1 - bottom]) {
+    bottom += 1
+  }
+
+  const beforeEnd = before.length - bottom
+  const afterEnd = after.length - bottom
+  const midBefore = before.slice(top, beforeEnd)
+  const midAfter = after.slice(top, afterEnd)
+
+  let topOffset = 0
+  for (let i = 0; i < top; i += 1) topOffset += before[i].length
+
+  if (midBefore.length <= 1 || midAfter.length <= 1) {
+    const oldText = midBefore.join('')
+    const newText = midAfter.join('')
+    if (oldText === newText) return ChangeSet.empty(previous.length)
+    return ChangeSet.of([regionChange(topOffset, oldText, newText)], previous.length)
+  }
+
+  const offsets = lineOffsets(midBefore).map(off => off + topOffset)
+  const matches = lcsMatches(midBefore, midAfter)
   if (matches === null) {
-    return ChangeSet.of([regionChange(0, previous, next)], previous.length)
+    return ChangeSet.of([regionChange(topOffset, midBefore.join(''), midAfter.join(''))], previous.length)
   }
   const specs = []
   let beforeIndex = 0
   let afterIndex = 0
   const pushRegion = (toLine, toAfterLine) => {
-    const oldText = before.slice(beforeIndex, toLine).join('')
-    const newText = after.slice(afterIndex, toAfterLine).join('')
+    const oldText = midBefore.slice(beforeIndex, toLine).join('')
+    const newText = midAfter.slice(afterIndex, toAfterLine).join('')
     if (oldText === newText) return
     specs.push(regionChange(offsets[beforeIndex], oldText, newText))
   }
@@ -198,8 +227,8 @@ export function computeChanges(previous, next) {
     beforeIndex = matchBefore + 1
     afterIndex = matchAfter + 1
   }
-  if (beforeIndex < before.length || afterIndex < after.length) {
-    pushRegion(before.length, after.length)
+  if (beforeIndex < midBefore.length || afterIndex < midAfter.length) {
+    pushRegion(midBefore.length, midAfter.length)
   }
   return ChangeSet.of(specs, previous.length)
 }
@@ -546,7 +575,10 @@ function workspaceClass() {
      * @returns {boolean} true when the server may know the file
      */
     insideScope(absolute) {
-      const scope = this.store?.state?.lsp?.scopeRoot
+      const explicitScope = this.options?.scopeRoot
+      const scope = typeof explicitScope === 'string' && explicitScope !== ''
+        ? explicitScope
+        : this.store?.state?.lsp?.scopeRoot
       const root = typeof scope === 'string' && scope !== '' ? scope : this.store?.state?.root
       if (typeof root !== 'string' || root === '') return false
       return isPathWithin(root, absolute)
@@ -643,14 +675,24 @@ function workspaceClass() {
      */
     updateFile(uri, transaction) {
       const file = this.getFile(uri)
-      if (file === null || file === undefined) return
-      const view = file.getView()
-      if (view === null || view === undefined) return
-      try {
-        view.dispatch(transaction)
-      } catch {
-        /* the editor may already be gone */
+      const view = file?.getView?.() ?? this.viewOf(uri)
+      if (view !== null && view !== undefined) {
+        try {
+          view.dispatch(transaction)
+        } catch {
+          /* the editor may already be gone */
+        }
+        return
       }
+      // Cross-file refactoring (e.g. Shift+F6 Rename or Quick Fix touching an
+      // unopened project file): open the file into an editor tab and apply.
+      void this.displayFile(uri).then((openedView) => {
+        if (openedView !== null && openedView !== undefined) {
+          try {
+            openedView.dispatch(transaction)
+          } catch { /* view closed */ }
+        }
+      }).catch(() => {})
     }
 
     /**

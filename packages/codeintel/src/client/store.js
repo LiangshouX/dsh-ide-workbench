@@ -25,7 +25,12 @@
 import { call } from './api.js'
 import { baseName, isPathWithin, normalizeScopePath, sameScopePath } from './workspace-scope.js'
 import { DEFAULT_LSP_SETTINGS, LSP_LANGUAGE_IDS } from '../host/settings-defaults.js'
-import { LSP_HOST_HEALTHY_STATES, reconnectLsp as reconnectLspSession, releaseLspForStore, setLspLanguageHint } from './lsp-session.js'
+import {
+  LSP_HOST_HEALTHY_STATES, ensurePooledLspClient, reconnectLsp as reconnectLspSession,
+  releaseLspForStore, setLspLanguageHint,
+} from './lsp-session.js'
+import { pathOfFileUri } from './lsp-uri.js'
+import { applyWorkspaceEdit } from './diagnostics-actions.js'
 
 /**
  * The four semantic shortcuts of the plugin.
@@ -136,6 +141,10 @@ function initialState() {
      * never the file on the disk).
      */
     documents: [],
+    activeDocumentUri: '',
+    problems: { open: false, errorCount: 0, warningCount: 0, items: [] },
+    quickFixPopup: null,
+    renamePopup: null,
   }
 }
 
@@ -254,6 +263,9 @@ export class CodeIntelStore {
     this.lspIndexDecisions = new Map()
     /** The token of the last search, so a stale answer cannot win. */
     this.searchToken = 0
+    /** Raw LSP diagnostics per document URI (`Map<uri, Diagnostic[]>`). */
+    this.diagnosticsByUri = new Map()
+    this.fileScopeToken = 0
     /**
      * Whether the listener of the visibility is registered.
      *
@@ -491,19 +503,24 @@ export class CodeIntelStore {
    *   `content`, `dirty`)
    */
   setDocument(document) {
-    if (document === null || typeof document !== 'object') return
+    if (document === null || document === undefined || typeof document !== 'object') {
+      if (this.state.activeDocumentUri !== '') this.set({ activeDocumentUri: '' })
+      return
+    }
     const uri = typeof document.uri === 'string' ? document.uri : ''
     if (uri === '') return
+    const absPath = typeof document.absolutePath === 'string' ? document.absolutePath : ''
+    const docLang = typeof document.languageId === 'string' ? document.languageId : ''
     const documents = this.state.documents ?? []
     const next = documents.filter(entry => entry.uri !== uri)
     next.push({
       uri,
-      absolutePath: typeof document.absolutePath === 'string' ? document.absolutePath : '',
-      languageId: typeof document.languageId === 'string' ? document.languageId : '',
+      absolutePath: absPath,
+      languageId: docLang,
       content: typeof document.content === 'string' ? document.content : '',
       dirty: document.dirty === true,
     })
-    this.set({ documents: next })
+    this.set({ documents: next, activeDocumentUri: uri })
     // The language of the file on the screen is the answer the host asks for
     // when it starts a server (PRD-v5.1 JS-04): a mixed repository would
     // otherwise be judged TypeScript, and a `.java` file in it would start a
@@ -512,6 +529,177 @@ export class CodeIntelStore {
     if (languageId !== '') {
       this.set({ lsp: { ...this.state.lsp, languageId } })
       setLspLanguageHint(this.state.root, languageId)
+      void this.#syncPooledFileScope(absPath, languageId)
+    }
+  }
+
+  activeDocumentPath() {
+    const uri = this.state.activeDocumentUri ?? ''
+    if (uri !== '') {
+      const found = (this.state.documents ?? []).find(d => d.uri === uri)
+      if (found?.absolutePath) return found.absolutePath
+    }
+    const docs = this.state.documents ?? []
+    return docs.length > 0 ? (docs[docs.length - 1]?.absolutePath ?? '') : ''
+  }
+
+  async #syncPooledFileScope(absPath, languageId) {
+    const root = this.state.root
+    if (!root || !absPath || !languageId) return
+    if (this.state.settings?.lsp?.enabled === false) return
+    if (typeof this.lspIndexDecision === 'function' && this.lspIndexDecision(root) === 'conservative') return
+    const injected = globalThis.__DSH_TRANSPORT__?.streamBaseUrl
+    const hasHost = (typeof injected === 'string' && injected !== '')
+      || (typeof document !== 'undefined' && typeof document.baseURI === 'string' && document.baseURI !== '')
+    if (!hasHost) return
+    const token = ++this.fileScopeToken
+    try {
+      const res = await call('lsp.resolveFileScope', { root, filePath: absPath, languageId })
+      if (token !== this.fileScopeToken) return
+      if (typeof res?.scopeRoot === 'string' && res.scopeRoot !== '' && typeof res?.languageId === 'string' && res.languageId !== '') {
+        ensurePooledLspClient({ scopeRoot: res.scopeRoot, poolLanguage: res.languageId })
+      }
+    } catch {
+      /* offline or test stub without resolveFileScope */
+    }
+  }
+
+  // ── Phase 7: Real-Time Diagnostics, Problems, Quick Fix & Rename ──────────
+
+  diagnosticsForUri(uri) {
+    if (typeof uri !== 'string' || uri === '') return []
+    return this.diagnosticsByUri.get(uri) ?? []
+  }
+
+  setFileDiagnostics(uri, rawList) {
+    if (typeof uri !== 'string' || uri === '') return
+    const list = Array.isArray(rawList) ? rawList : []
+    if (list.length === 0) {
+      if (!this.diagnosticsByUri.has(uri)) return
+      this.diagnosticsByUri.delete(uri)
+    } else {
+      this.diagnosticsByUri.set(uri, list)
+    }
+
+    let errorCount = 0
+    let warningCount = 0
+    const items = []
+    for (const [docUri, diags] of this.diagnosticsByUri.entries()) {
+      const path = pathOfFileUri(docUri) ?? docUri
+      const name = baseName(path) || path
+      for (let i = 0; i < diags.length; i += 1) {
+        const d = diags[i]
+        const sev = d?.severity ?? 1
+        if (sev === 1) errorCount += 1
+        else if (sev === 2) warningCount += 1
+        const line = Number.isFinite(d?.range?.start?.line) ? Math.trunc(d.range.start.line) + 1 : 1
+        const column = Number.isFinite(d?.range?.start?.character) ? Math.trunc(d.range.start.character) + 1 : 1
+        items.push({
+          id: `${docUri}:${i}:${line}:${column}`,
+          uri: docUri,
+          path,
+          name,
+          severity: sev === 1 ? 'error' : sev === 2 ? 'warning' : 'info',
+          message: String(d?.message ?? ''),
+          source: typeof d?.source === 'string' ? d.source : '',
+          code: d?.code !== undefined ? String(d.code) : '',
+          line,
+          column,
+        })
+      }
+    }
+    items.sort((a, b) => {
+      const sevOrder = { error: 0, warning: 1, info: 2 }
+      return (sevOrder[a.severity] - sevOrder[b.severity]) || a.name.localeCompare(b.name) || (a.line - b.line)
+    })
+    this.set({
+      problems: {
+        open: this.state.problems?.open === true,
+        errorCount,
+        warningCount,
+        items,
+      },
+    })
+  }
+
+  toggleProblemsPanel(force) {
+    const cur = this.state.problems ?? { open: false, errorCount: 0, warningCount: 0, items: [] }
+    const nextOpen = typeof force === 'boolean' ? force : !cur.open
+    this.set({ problems: { ...cur, open: nextOpen } })
+  }
+
+  closeProblemsPanel() {
+    if (this.state.problems?.open !== true) return
+    this.set({ problems: { ...this.state.problems, open: false } })
+  }
+
+  openQuickFixPopup(payload) {
+    if (!payload || !Array.isArray(payload.actions) || payload.actions.length === 0) return
+    this.set({ quickFixPopup: payload })
+  }
+
+  closeQuickFixPopup() {
+    if (this.state.quickFixPopup === null) return
+    this.set({ quickFixPopup: null })
+  }
+
+  async applyQuickFix(action) {
+    const popup = this.state.quickFixPopup
+    this.closeQuickFixPopup()
+    if (!popup?.client || !action) return false
+    try {
+      if (action.edit) {
+        await applyWorkspaceEdit(popup.client, action.edit, 'codeAction')
+      }
+      if (action.command && typeof action.command === 'object' && typeof action.command.command === 'string') {
+        await popup.client.request('workspace/executeCommand', {
+          command: action.command.command,
+          arguments: Array.isArray(action.command.arguments) ? action.command.arguments : [],
+        }).catch(() => {})
+      }
+      return true
+    } catch (err) {
+      this.toast('error', this.t('common.error'), err instanceof Error ? err.message : String(err))
+      return false
+    }
+  }
+
+  openRenamePopup(payload) {
+    if (!payload?.client || !payload?.uri) return
+    this.set({ renamePopup: { ...payload, busy: false } })
+  }
+
+  closeRenamePopup() {
+    if (this.state.renamePopup === null) return
+    this.set({ renamePopup: null })
+  }
+
+  async submitRenameSymbol(newName) {
+    const popup = this.state.renamePopup
+    const clean = String(newName ?? '').trim()
+    if (!popup?.client || clean === '' || clean === popup.initialName) {
+      this.closeRenamePopup()
+      return false
+    }
+    this.set({ renamePopup: { ...popup, busy: true } })
+    try {
+      popup.client.sync()
+      const edit = await popup.client.request('textDocument/rename', {
+        textDocument: { uri: popup.uri },
+        position: popup.pos,
+        newName: clean,
+      })
+      this.closeRenamePopup()
+      if (!edit) return false
+      const count = await applyWorkspaceEdit(popup.client, edit, 'refactor.rename')
+      if (count > 0) {
+        this.toast('success', this.tpl('codeintel.renamedToast', { name: clean, files: count }))
+      }
+      return count > 0
+    } catch (err) {
+      this.closeRenamePopup()
+      this.toast('error', this.t('common.error'), err instanceof Error ? err.message : String(err))
+      return false
     }
   }
 
