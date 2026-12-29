@@ -272,6 +272,23 @@ export function settingsFile() {
   return join(profileBase(), 'ide-workbench', 'settings.json')
 }
 
+/**
+ * Separate file for high-frequency transient per-project UI layout state
+ * (expanded directories, open tabs, dock widths/heights). Keeping it out of
+ * `settings.json` stops 700 ms UI layout saves from rewriting user preferences.
+ */
+export function workspaceStateFile() {
+  return join(profileBase(), 'ide-workbench', 'workspace-state.json')
+}
+
+/**
+ * Safe project-scoped settings file path (`<workspaceRoot>/.dsh/ide-workbench.json`).
+ * @param {string} workspaceRoot
+ */
+export function projectSettingsFile(workspaceRoot) {
+  return join(workspaceRoot, '.dsh', 'ide-workbench.json')
+}
+
 function isPlainObject(value) {
   return value !== null && typeof value === 'object' && !Array.isArray(value)
 }
@@ -432,6 +449,96 @@ export function terminalOutputLimit(document) {
   return Math.trunc(number)
 }
 
+const ALLOWED_OPEN_MODES = new Set(['auto', 'editable', 'readonly'])
+
+/**
+ * Extract ONLY safe, non-executable project conventions from an untrusted
+ * `<workspaceRoot>/.dsh/ide-workbench.json` document.
+ *
+ * Security boundary: executable paths and shell commands (`git.path`,
+ * `idea/webstorm/vscode.path`, `commit.*Command`, `terminal.shell`,
+ * `delete.useRecycleBin`, `lastRoot`, `projectRoots`, `workspaceState`) are
+ * strictly stripped so cloning a repository can NEVER trigger RCE or redirect
+ * host binaries.
+ *
+ * @param {unknown} raw parsed JSON from `.dsh/ide-workbench.json`
+ * @returns {Record<string, any>} sanitized overlay safe to merge over user settings
+ */
+export function sanitizeProjectOverlay(raw) {
+  if (!isPlainObject(raw)) return {}
+  const overlay = {}
+
+  if (isPlainObject(raw.project)) {
+    const project = {}
+    if (typeof raw.project.showHidden === 'boolean') project.showHidden = raw.project.showHidden
+    if (typeof raw.project.showIgnored === 'boolean') project.showIgnored = raw.project.showIgnored
+    if (typeof raw.project.alwaysSelectOpened === 'boolean') project.alwaysSelectOpened = raw.project.alwaysSelectOpened
+    if (typeof raw.project.singleClickOpen === 'boolean') project.singleClickOpen = raw.project.singleClickOpen
+    if (Array.isArray(raw.project.excluded)) {
+      project.excluded = raw.project.excluded
+        .filter(item => typeof item === 'string' && item !== '' && !item.includes('\0'))
+        .slice(0, 200)
+    }
+    if (isPlainObject(raw.project.fileTypes)) {
+      const fileTypes = {}
+      for (const [k, v] of Object.entries(raw.project.fileTypes)) {
+        if (FORBIDDEN_MERGE_KEYS.has(k)) continue
+        if (typeof v === 'string' && v !== '' && !v.includes('\0')) fileTypes[k] = v
+      }
+      project.fileTypes = fileTypes
+    }
+    if (Object.keys(project).length > 0) overlay.project = project
+  }
+
+  if (isPlainObject(raw.git)) {
+    const git = {}
+    if (typeof raw.git.colors === 'boolean') git.colors = raw.git.colors
+    if (typeof raw.git.wordLevel === 'boolean') git.wordLevel = raw.git.wordLevel
+    if (typeof raw.git.commitTemplate === 'string' && raw.git.commitTemplate.length <= 16_384 && !raw.git.commitTemplate.includes('\0')) {
+      git.commitTemplate = raw.git.commitTemplate
+    }
+    if (Object.keys(git).length > 0) overlay.git = git
+  }
+
+  if (isPlainObject(raw.editor)) {
+    const editor = {}
+    if (typeof raw.editor.fontSize === 'number' && Number.isFinite(raw.editor.fontSize) && raw.editor.fontSize >= 8 && raw.editor.fontSize <= 48) {
+      editor.fontSize = raw.editor.fontSize
+    }
+    if (typeof raw.editor.sideBySide === 'boolean') editor.sideBySide = raw.editor.sideBySide
+    if (typeof raw.editor.highlight === 'boolean') editor.highlight = raw.editor.highlight
+    if (typeof raw.editor.markdownPreview === 'boolean') editor.markdownPreview = raw.editor.markdownPreview
+    if (typeof raw.editor.openMode === 'string' && ALLOWED_OPEN_MODES.has(raw.editor.openMode)) {
+      editor.openMode = raw.editor.openMode
+    }
+    if (Object.keys(editor).length > 0) overlay.editor = editor
+  }
+
+  if (isPlainObject(raw.commit)) {
+    const commit = {}
+    if (typeof raw.commit.groupByDirectory === 'boolean') commit.groupByDirectory = raw.commit.groupByDirectory
+    if (Object.keys(commit).length > 0) overlay.commit = commit
+  }
+
+  return overlay
+}
+
+/**
+ * Read and sanitize `<workspaceRoot>/.dsh/ide-workbench.json` if present.
+ * Missing or malformed files resolve to `{}` without throwing.
+ * @param {string} workspaceRoot
+ * @returns {Promise<Record<string, any>>}
+ */
+export async function readProjectSettingsOverlay(workspaceRoot) {
+  if (typeof workspaceRoot !== 'string' || workspaceRoot.trim() === '') return {}
+  try {
+    const text = await readFile(projectSettingsFile(workspaceRoot), 'utf8')
+    return sanitizeProjectOverlay(JSON.parse(text))
+  } catch {
+    return {}
+  }
+}
+
 /**
  * One settings document for the lifetime of the plugin fiber.
  */
@@ -477,6 +584,19 @@ export class SettingsStore {
    * @returns {Promise<object>} the document of the profile
    */
   async #load() {
+    let externalState = {}
+    try {
+      const stateText = await readFile(workspaceStateFile(), 'utf8')
+      const parsedState = JSON.parse(stateText)
+      if (isPlainObject(parsedState?.workspaceState)) {
+        externalState = parsedState.workspaceState
+      } else if (isPlainObject(parsedState)) {
+        externalState = parsedState
+      }
+    } catch {
+      externalState = {}
+    }
+
     try {
       const text = await readFile(settingsFile(), 'utf8')
       const parsed = JSON.parse(text)
@@ -484,7 +604,9 @@ export class SettingsStore {
         // Keep the pre-migration document so a bad migration never loses data.
         await copyFile(settingsFile(), `${settingsFile()}.v${parsed.version ?? 1}.bak.json`).catch(() => {})
       }
+      const inlineState = isPlainObject(parsed?.workspaceState) ? parsed.workspaceState : {}
       this.value = deepMerge(DEFAULT_SETTINGS, isPlainObject(parsed) ? { ...parsed, version: SETTINGS_VERSION } : {})
+      this.value.workspaceState = deepMerge(inlineState, externalState)
       migrateSettings(this.value)
       // The keys of the other plugin are taken out of the document the core
       // works with, and kept aside for the next write.
@@ -497,6 +619,9 @@ export class SettingsStore {
       }
     } catch {
       this.value = structuredClone(DEFAULT_SETTINGS)
+      if (Object.keys(externalState).length > 0) {
+        this.value.workspaceState = deepMerge({}, externalState)
+      }
     }
     return this.value
   }
@@ -539,13 +664,20 @@ export class SettingsStore {
     // The patch is merged when its turn comes, and not before: the merge has
     // to see the result of the writes that came before it, and a write that
     // failed must not leave a value behind that the next one would build on.
+    const patchKeys = Object.keys(patch)
+    const stateOnly = patchKeys.length > 0 && patchKeys.every(key => key === 'workspaceState')
+    const touchesState = Object.hasOwn(patch, 'workspaceState')
     const written = this.pending.then(async () => {
       const next = deepMerge(this.value, patch)
-      // A setting that nothing reads does not come back: a client that
-      // still knows it may write it, and the document must not keep a key
-      // the IDE cannot honour.
       dropDeadSettings(next)
-      await this.#write(structuredClone(next))
+      if (stateOnly) {
+        await this.#writeWorkspaceState(structuredClone(next.workspaceState ?? {}))
+      } else {
+        await this.#write(structuredClone(next))
+        if (touchesState || Object.keys(next.workspaceState ?? {}).length > 0) {
+          await this.#writeWorkspaceState(structuredClone(next.workspaceState ?? {})).catch(() => {})
+        }
+      }
       // The disk has the value now: the memory may follow.
       this.value = next
     })
@@ -573,8 +705,22 @@ export class SettingsStore {
   async #write(snapshot) {
     const file = settingsFile()
     await mkdir(dirname(file), { recursive: true })
+    const clean = { ...snapshot }
+    delete clean.workspaceState
     const temp = `${file}.${process.pid}.tmp`
-    await writeFile(temp, `${JSON.stringify(this.#withForeignSettings(snapshot), null, 2)}\n`, 'utf8')
+    await writeFile(temp, `${JSON.stringify(this.#withForeignSettings(clean), null, 2)}\n`, 'utf8')
+    await rename(temp, file)
+  }
+
+  /**
+   * Write high-frequency UI workspace layout state atomically to `workspace-state.json`.
+   * @param {object} stateSnapshot
+   */
+  async #writeWorkspaceState(stateSnapshot) {
+    const file = workspaceStateFile()
+    await mkdir(dirname(file), { recursive: true })
+    const temp = `${file}.${process.pid}.tmp`
+    await writeFile(temp, `${JSON.stringify({ workspaceState: stateSnapshot }, null, 2)}\n`, 'utf8')
     await rename(temp, file)
   }
 

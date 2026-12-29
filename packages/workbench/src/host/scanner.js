@@ -262,6 +262,28 @@ export function buildScannerArgs(query, options = {}) {
     if (typeof dir !== 'string' || dir === '') continue
     args.push('--glob', `!**/${dir}/**`)
   }
+  for (const pattern of Array.isArray(options.userExcludes) ? options.userExcludes : []) {
+    if (typeof pattern !== 'string' || pattern === '') continue
+    const normalized = pattern.split('\\').join('/').replace(/\/+$/, '')
+    if (normalized === '') continue
+    if (/[*?[\]]/.test(normalized)) {
+      args.push('--glob', normalized.includes('/') ? `!${normalized}` : `!**/${normalized}`)
+    } else {
+      args.push('--glob', `!${normalized}`)
+      args.push('--glob', `!${normalized}/**`)
+    }
+  }
+  for (const pattern of Array.isArray(options.userIncludes) ? options.userIncludes : []) {
+    if (typeof pattern !== 'string' || pattern === '') continue
+    const normalized = pattern.split('\\').join('/').replace(/\/+$/, '')
+    if (normalized === '') continue
+    if (/[*?[\]]/.test(normalized)) {
+      args.push('--glob', normalized.includes('/') ? normalized : `**/${normalized}`)
+    } else {
+      args.push('--glob', normalized)
+      args.push('--glob', `${normalized}/**`)
+    }
+  }
   // `-e` and not the positional form: a query that starts with a dash is a
   // query, not a flag.
   args.push('-e', String(query))

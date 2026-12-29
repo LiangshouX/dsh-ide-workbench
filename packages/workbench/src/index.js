@@ -16,11 +16,13 @@
  */
 import { randomUUID } from 'node:crypto'
 import { readFile, stat, unlink } from 'node:fs/promises'
-import { dirname, extname, relative, sep } from 'node:path'
+import { dirname, extname, relative, resolve, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { WebSocketServer, WebSocket } from 'ws'
 import { runGit, repoRootOf, status as gitStatus, diff as gitDiff, diffRev as gitDiffRev, diffRefs as gitDiffRefs, stage as gitStage, unstage as gitUnstage, discard as gitDiscard, applyPatch as gitApplyPatch, commit as gitCommit, push as gitPush, log as gitLog, branches as gitBranches, checkout as gitCheckout, revert as gitRevert, commitDetail, commitFileDiff, showFile, recentMessages, blame as gitBlame } from './host/git.js'
-import { SettingsStore, setProfileBase, settingsFile, terminalOutputLimit } from './host/settings-store.js'
+import {
+  SettingsStore, deepMerge, readProjectSettingsOverlay, setProfileBase, settingsFile, terminalOutputLimit,
+} from './host/settings-store.js'
 import { openInIdea, openInIde } from './host/idea.js'
 import { openExternalUrl } from './host/shell.js'
 import {
@@ -57,6 +59,8 @@ const WS_PATH = '/ide-workbench/ws/terminal'
  * serves the bytes as bytes.
  */
 const RAW_PREFIX = '/ide-workbench/raw'
+const ASSETS_PREFIX = '/ide-workbench/assets'
+const PACKAGE_DIR = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 
 /**
  * The directory of the plugin's own sources.
@@ -161,6 +165,24 @@ export function apply(ctx) {
    * the answer changed.
    */
   const statusCache = new StatusCache()
+
+  /**
+   * Mark cached Git status snapshots dirty whenever a mutating `fs.*` or `git.*`
+   * route touches the workspace, so the next poll refreshes immediately even on
+   * platforms or network mounts where recursive `fs.watch` drops an event.
+   * @param {...(string|undefined|null)} roots
+   */
+  const invalidateStatusRoots = (...roots) => {
+    for (const candidate of roots) {
+      if (typeof candidate !== 'string' || candidate === '') continue
+      for (const entry of statusCache.entries.values()) {
+        if (entry.root !== '' && (samePath(entry.root, candidate) || isInsidePath(entry.root, candidate) || isInsidePath(candidate, entry.root))) {
+          statusCache.invalidate(entry)
+        }
+      }
+      statusCache.invalidate(statusCache.entry(candidate))
+    }
+  }
 
   /**
    * The root of the project the user is working in.
@@ -532,7 +554,9 @@ export function apply(ctx) {
       const content = requireString(payload, 'content', { allowEmpty: true })
       const encoding = typeof payload.encoding === 'string' ? payload.encoding : 'utf-8'
       const expectedMtimeMs = Number.isFinite(payload.expectedMtimeMs) ? payload.expectedMtimeMs : undefined
-      return writeFileText(root, path, content, encoding, { expectedMtimeMs })
+      const written = await writeFileText(root, path, content, encoding, { expectedMtimeMs })
+      invalidateStatusRoots(root, payload.root)
+      return written
     },
 
     'fs.reveal': async (payload) => {
@@ -565,25 +589,31 @@ export function apply(ctx) {
 
     'fs.create': async (payload) => {
       const root = await authorizedRoot(payload.root)
-      return createEntry(root, {
+      const created = await createEntry(root, {
         parent: requireString(payload, 'parent'),
         name: requireString(payload, 'name'),
         isDir: optionalBoolean(payload, 'isDir', false),
         content: typeof payload.content === 'string' ? payload.content : '',
       })
+      invalidateStatusRoots(root, payload.root)
+      return created
     },
 
     'fs.rename': async (payload) => {
       const root = await authorizedRoot(payload.root)
-      return renameEntry(root, {
+      const renamed = await renameEntry(root, {
         path: requireString(payload, 'path'),
         name: requireString(payload, 'name'),
       })
+      invalidateStatusRoots(root, payload.root)
+      return renamed
     },
 
     'fs.duplicate': async (payload, request) => {
       const root = await authorizedRoot(payload.root)
-      return duplicateEntry(root, { path: requireString(payload, 'path'), signal: request?.signal })
+      const duplicated = await duplicateEntry(root, { path: requireString(payload, 'path'), signal: request?.signal })
+      invalidateStatusRoots(root, payload.root)
+      return duplicated
     },
 
     'fs.move': async (payload, request) => {
@@ -591,35 +621,35 @@ export function apply(ctx) {
       const conflict = ['error', 'skip', 'rename', 'overwrite'].includes(payload.conflict)
         ? payload.conflict
         : 'error'
-      return moveEntries(root, {
+      const moved = await moveEntries(root, {
         paths: stringArray(payload, 'paths'),
         target: requireString(payload, 'target'),
         copy: optionalBoolean(payload, 'copy', false),
         conflict,
-        // The signal of the request: a paste the user cancels must stop the
-        // copy in the host, not only the answer on its way back.
         signal: request?.signal,
       })
+      invalidateStatusRoots(root, payload.root)
+      return moved
     },
 
     'fs.delete': async (payload) => {
       const root = await authorizedRoot(payload.root)
       const current = await settings.get()
-      return deleteEntries(root, {
+      const deleted = await deleteEntries(root, {
         paths: stringArray(payload, 'paths'),
         trash: optionalBoolean(payload, 'trash', current.delete?.useRecycleBin !== false),
         allowPermanent: optionalBoolean(payload, 'allowPermanent', false),
       })
+      invalidateStatusRoots(root, payload.root)
+      return deleted
     },
 
     'git.ignore': async (payload) => {
-      // The fence is the workspace root. `path` is the absolute path of the
-      // file and `repoRoot` the absolute root of the repository it belongs
-      // to: both must name that repository, because the `.gitignore` entry is
-      // written relative to it (PRD-v4 review R3).
       const root = await authorizedRoot(payload.root)
       const repoRoot = typeof payload.repoRoot === 'string' ? payload.repoRoot : undefined
-      return appendIgnore(root, { path: requireString(payload, 'path'), repoRoot })
+      const ignored = await appendIgnore(root, { path: requireString(payload, 'path'), repoRoot })
+      invalidateStatusRoots(root, repoRoot, payload.root)
+      return ignored
     },
 
     // ── git ──────────────────────────────────────────────────────────────
@@ -707,12 +737,14 @@ export function apply(ctx) {
     'git.stage': async (payload) => {
       const env = await repoEnv(payload)
       await gitStage(env, stringArray(payload, 'paths').map(path => toRepoPath(env, path)))
+      invalidateStatusRoots(env.root, env.workspaceRoot, payload.root)
       return { ok: true }
     },
 
     'git.unstage': async (payload) => {
       const env = await repoEnv(payload)
       await gitUnstage(env, stringArray(payload, 'paths').map(path => toRepoPath(env, path)))
+      invalidateStatusRoots(env.root, env.workspaceRoot, payload.root)
       return { ok: true }
     },
 
@@ -725,6 +757,7 @@ export function apply(ctx) {
         await unlink(target).catch(() => {})
       }
       if (paths.length > 0) await gitDiscard(env, paths)
+      invalidateStatusRoots(env.root, env.workspaceRoot, payload.root)
       return { ok: true }
     },
 
@@ -732,6 +765,7 @@ export function apply(ctx) {
       const env = await repoEnv(payload)
       const direction = payload.direction === 'unstage' ? 'unstage' : 'stage'
       await gitApplyPatch(env, requireString(payload, 'patch'), direction)
+      invalidateStatusRoots(env.root, env.workspaceRoot, payload.root)
       return { ok: true }
     },
 
@@ -779,12 +813,16 @@ export function apply(ctx) {
 
     'git.commit': async (payload) => {
       const env = await repoEnv(payload)
-      return gitCommit(env, requireString(payload, 'message'), optionalBoolean(payload, 'amend', false))
+      const committed = await gitCommit(env, requireString(payload, 'message'), optionalBoolean(payload, 'amend', false))
+      invalidateStatusRoots(env.root, env.workspaceRoot, payload.root)
+      return committed
     },
 
     'git.push': async (payload) => {
       const env = await repoEnv(payload)
-      return gitPush(env)
+      const pushed = await gitPush(env)
+      invalidateStatusRoots(env.root, env.workspaceRoot, payload.root)
+      return pushed
     },
 
     'git.log': async (payload) => {
@@ -810,12 +848,16 @@ export function apply(ctx) {
 
     'git.checkout': async (payload) => {
       const env = await repoEnv(payload)
-      return gitCheckout(env, requireString(payload, 'ref'))
+      const checkedOut = await gitCheckout(env, requireString(payload, 'ref'))
+      invalidateStatusRoots(env.root, env.workspaceRoot, payload.root)
+      return checkedOut
     },
 
     'git.revert': async (payload) => {
       const env = await repoEnv(payload)
-      return gitRevert(env, requireString(payload, 'hash'))
+      const reverted = await gitRevert(env, requireString(payload, 'hash'))
+      invalidateStatusRoots(env.root, env.workspaceRoot, payload.root)
+      return reverted
     },
 
     'git.detail': async (payload) => {
@@ -876,9 +918,15 @@ export function apply(ctx) {
     'changes.diff': async (payload, request) => forwardHostChanges(request, 'diff', payload),
 
     // ── settings ─────────────────────────────────────────────────────────
-    'settings.get': async () => {
-      const value = await settings.get()
-      return { value, file: settingsFile() }
+    'settings.get': async (payload) => {
+      const base = await settings.get()
+      if (typeof payload?.root === 'string' && payload.root.trim() !== '') {
+        const root = await authorizedRoot(payload.root)
+        const projectOverlay = await readProjectSettingsOverlay(root)
+        const value = Object.keys(projectOverlay).length > 0 ? deepMerge(base, projectOverlay) : base
+        return { value, file: settingsFile(), projectOverlay }
+      }
+      return { value: base, file: settingsFile() }
     },
 
     'settings.update': async (payload) => {
@@ -959,6 +1007,8 @@ export function apply(ctx) {
         caseSensitive: options?.caseSensitive === true,
         wholeWord: options?.wholeWord === true,
         regexp: options?.regexp === true,
+        include: typeof options?.include === 'string' ? options.include : undefined,
+        exclude: typeof options?.exclude === 'string' ? options.exclude : undefined,
         maxResults: Number.isSafeInteger(options?.limit) ? options.limit : undefined,
       })
       return {
@@ -1135,6 +1185,43 @@ export function apply(ctx) {
     },
   }), 'dsh-ide-workbench: binary route')
 
+  // ── Static package assets (on-demand PDF.js worker) ────────────────────
+  let cachedPdfWorkerBytes = null
+  ctx.effect(() => ctx.webServer.register({
+    kind: 'prefix',
+    path: ASSETS_PREFIX,
+    auth: 'required',
+    handler: async (req, res) => {
+      if (!fence(req)) {
+        writeError(res, new ApiError('forbidden', 'forbidden', 403))
+        return
+      }
+      if (req.method !== 'GET') {
+        writeError(res, new ApiError('method-error', 'method not allowed', 405))
+        return
+      }
+      try {
+        const url = new URL(req.url ?? '/', 'http://dsh.internal')
+        const asset = url.pathname.slice(ASSETS_PREFIX.length).replace(/^\/+/, '')
+        if (asset !== 'pdf.worker.mjs') {
+          throw new ApiError('not-found', 'asset not found', 404)
+        }
+        if (cachedPdfWorkerBytes === null) {
+          cachedPdfWorkerBytes = await readFile(resolve(PACKAGE_DIR, 'dist', 'pdf.worker.min.mjs'))
+        }
+        if (res.writableEnded === true || res.destroyed === true) return
+        res.writeHead(200, {
+          'content-type': 'text/javascript; charset=utf-8',
+          'content-length': String(cachedPdfWorkerBytes.length),
+          'cache-control': 'private, max-age=86400',
+        })
+        res.end(cachedPdfWorkerBytes)
+      } catch (error) {
+        writeError(res, error)
+      }
+    },
+  }), 'dsh-ide-workbench: static assets')
+
   // ── Terminal WebSocket ─────────────────────────────────────────────────
   const wss = new WebSocketServer({ noServer: true })
   // The WebSocket server is a source of errors of its own. An 'error' event
@@ -1147,6 +1234,129 @@ export function apply(ctx) {
   const MAX_TERMINAL_REPLAY_BYTES = 256 * 1024
   /** Detached persistent terminal TTL when no socket reconnects (30 minutes). */
   const PERSISTENT_TERMINAL_IDLE_MS = 30 * 60 * 1000
+  /** Micro-frame output coalescing window (4 ms) and immediate flush threshold (32 KiB). */
+  const TERMINAL_COALESCE_MS = 4
+  const TERMINAL_COALESCE_MAX_BYTES = 32 * 1024
+  /** WebSocket bufferedAmount high/low watermarks for PTY output stream backpressure. */
+  const TERMINAL_WS_HIGH_WATERMARK = 512 * 1024
+  const TERMINAL_WS_LOW_WATERMARK = 128 * 1024
+
+  /**
+   * Bind micro-frame output coalescing and WebSocket backpressure around a PTY
+   * `handle.output` stream while enforcing the exact byte cap of `TERM-01..06`.
+   */
+  const bindTerminalOutputPump = ({ handle, getSocket, limit, getSentBytes, addSentBytes, isTruncated, markTruncated, onChunkCommitted }) => {
+    let pendingText = ''
+    let pendingBytes = 0
+    let coalesceTimer = null
+    let backpressureTimer = null
+    let paused = false
+
+    const resumeIfDrained = () => {
+      if (!paused) return
+      const active = getSocket()
+      if (active === null || active.readyState !== WebSocket.OPEN || (active.bufferedAmount ?? 0) <= TERMINAL_WS_LOW_WATERMARK) {
+        paused = false
+        if (backpressureTimer !== null) {
+          clearInterval(backpressureTimer)
+          backpressureTimer = null
+        }
+        try { handle.output.resume?.() } catch { /* stream may not be a Readable */ }
+      }
+    }
+
+    const applyBackpressure = () => {
+      const active = getSocket()
+      if (active === null || active.readyState !== WebSocket.OPEN) return
+      if (!paused && (active.bufferedAmount ?? 0) > TERMINAL_WS_HIGH_WATERMARK && typeof handle.output.pause === 'function') {
+        paused = true
+        try { handle.output.pause() } catch { paused = false; return }
+        if (backpressureTimer === null) {
+          backpressureTimer = setInterval(resumeIfDrained, 16)
+          backpressureTimer.unref?.()
+        }
+      }
+    }
+
+    const flushPending = () => {
+      if (coalesceTimer !== null) {
+        clearTimeout(coalesceTimer)
+        coalesceTimer = null
+      }
+      if (pendingText === '') return
+      const chunk = pendingText
+      pendingText = ''
+      pendingBytes = 0
+      const active = getSocket()
+      if (active !== null && active.readyState === WebSocket.OPEN) {
+        active.send(JSON.stringify({ type: 'data', data: chunk }))
+        applyBackpressure()
+      }
+    }
+
+    const queueChunk = (text, byteLength) => {
+      onChunkCommitted?.(text, byteLength)
+      pendingText += text
+      pendingBytes += byteLength
+      if (pendingBytes >= TERMINAL_COALESCE_MAX_BYTES) {
+        flushPending()
+        return
+      }
+      if (coalesceTimer === null) {
+        coalesceTimer = setTimeout(flushPending, TERMINAL_COALESCE_MS)
+        coalesceTimer.unref?.()
+      }
+    }
+
+    const emitTruncatedOnce = () => {
+      flushPending()
+      if (isTruncated()) return
+      markTruncated()
+      const active = getSocket()
+      if (active !== null && active.readyState === WebSocket.OPEN) {
+        active.send(JSON.stringify({ type: 'truncated', bytes: getSentBytes(), limit }))
+      }
+    }
+
+    handle.output.setEncoding('utf8')
+    handle.output.on('data', (chunk) => {
+      if (isTruncated()) return
+      const text = typeof chunk === 'string' ? chunk : Buffer.from(chunk).toString('utf8')
+      if (text === '') return
+      const size = Buffer.byteLength(text, 'utf8')
+      const room = limit - getSentBytes()
+      if (room <= 0) {
+        emitTruncatedOnce()
+        return
+      }
+      if (size <= room) {
+        addSentBytes(size)
+        queueChunk(text, size)
+        return
+      }
+      const part = sliceUtf8(Buffer.from(text, 'utf8'), room)
+      if (part.length > 0) {
+        const partText = part.toString('utf8')
+        addSentBytes(part.length)
+        queueChunk(partText, part.length)
+      }
+      emitTruncatedOnce()
+    })
+
+    const stopPump = () => {
+      flushPending()
+      if (backpressureTimer !== null) {
+        clearInterval(backpressureTimer)
+        backpressureTimer = null
+      }
+      if (paused) {
+        paused = false
+        try { handle.output.resume?.() } catch { /* ignore */ }
+      }
+    }
+
+    return { flushPending, stopPump }
+  }
 
   /**
    * Serve one terminal socket: allocate (or resume when `clientId` is given) a
@@ -1219,6 +1429,7 @@ export function apply(ctx) {
           replayChunks: [],
           replayBytes: 0,
           idleTimer: null,
+          pump: null,
           writeChain: Promise.resolve(),
           send(frame) {
             if (this.ws !== null && this.ws.readyState === WebSocket.OPEN) {
@@ -1234,6 +1445,7 @@ export function apply(ctx) {
             }
           },
           dispose() {
+            this.pump?.stopPump()
             if (this.idleTimer !== null) {
               clearTimeout(this.idleTimer)
               this.idleTimer = null
@@ -1302,41 +1514,22 @@ export function apply(ctx) {
           },
         }
         persistentTerminals.set(clientId, record)
-        const sendTruncated = () => {
-          if (record.truncated) return
-          record.truncated = true
-          record.send({ type: 'truncated', bytes: record.sentBytes, limit: record.limit })
-        }
-        handle.output.setEncoding('utf8')
-        handle.output.on('data', (chunk) => {
-          if (record.truncated) return
-          const text = typeof chunk === 'string' ? chunk : Buffer.from(chunk).toString('utf8')
-          if (text === '') return
-          const size = Buffer.byteLength(text, 'utf8')
-          const room = record.limit - record.sentBytes
-          if (room <= 0) {
-            sendTruncated()
-            return
-          }
-          if (size <= room) {
-            record.sentBytes += size
-            record.pushReplay(text, size)
-            record.send({ type: 'data', data: text })
-            return
-          }
-          const part = sliceUtf8(Buffer.from(text, 'utf8'), room)
-          if (part.length > 0) {
-            const partText = part.toString('utf8')
-            record.sentBytes += part.length
-            record.pushReplay(partText, part.length)
-            record.send({ type: 'data', data: partText })
-          }
-          sendTruncated()
+        record.pump = bindTerminalOutputPump({
+          handle,
+          getSocket: () => record.ws,
+          limit: record.limit,
+          getSentBytes: () => record.sentBytes,
+          addSentBytes: (delta) => { record.sentBytes += delta },
+          isTruncated: () => record.truncated,
+          markTruncated: () => { record.truncated = true },
+          onChunkCommitted: (text, byteLength) => record.pushReplay(text, byteLength),
         })
         handle.output.on('error', (error) => {
+          record.pump?.flushPending()
           record.send({ type: 'error', message: error instanceof Error ? error.message : String(error) })
         })
         handle.done.then((outcome) => {
+          record.pump?.stopPump()
           record.exited = true
           record.send({ type: 'exit', exitCode: outcome.exitCode, signal: outcome.signal })
           const active = record.ws
@@ -1346,6 +1539,7 @@ export function apply(ctx) {
           terminals.delete(sessionId)
           active?.close()
         }).catch((error) => {
+          record.pump?.stopPump()
           record.exited = true
           record.send({ type: 'error', message: error instanceof Error ? error.message : String(error) })
           const active = record.ws
@@ -1365,41 +1559,25 @@ export function apply(ctx) {
       send({ type: 'ready', info })
       let sentBytes = 0
       let truncated = false
-      const sendTruncated = () => {
-        if (truncated) return
-        truncated = true
-        send({ type: 'truncated', bytes: sentBytes, limit })
-      }
-      handle.output.setEncoding('utf8')
-      handle.output.on('data', (chunk) => {
-        if (truncated) return
-        const text = typeof chunk === 'string' ? chunk : Buffer.from(chunk).toString('utf8')
-        if (text === '') return
-        const size = Buffer.byteLength(text, 'utf8')
-        const room = limit - sentBytes
-        if (room <= 0) {
-          sendTruncated()
-          return
-        }
-        if (size <= room) {
-          sentBytes += size
-          send({ type: 'data', data: text })
-          return
-        }
-        const part = sliceUtf8(Buffer.from(text, 'utf8'), room)
-        if (part.length > 0) {
-          sentBytes += part.length
-          send({ type: 'data', data: part.toString('utf8') })
-        }
-        sendTruncated()
+      const pump = bindTerminalOutputPump({
+        handle,
+        getSocket: () => ws,
+        limit,
+        getSentBytes: () => sentBytes,
+        addSentBytes: (delta) => { sentBytes += delta },
+        isTruncated: () => truncated,
+        markTruncated: () => { truncated = true },
       })
       handle.output.on('error', (error) => {
+        pump.flushPending()
         send({ type: 'error', message: error instanceof Error ? error.message : String(error) })
       })
       handle.done.then((outcome) => {
+        pump.stopPump()
         send({ type: 'exit', exitCode: outcome.exitCode, signal: outcome.signal })
         ws.close()
       }).catch((error) => {
+        pump.stopPump()
         send({ type: 'error', message: error instanceof Error ? error.message : String(error) })
         ws.close()
       })
@@ -1428,6 +1606,7 @@ export function apply(ctx) {
         }
       })
       ws.on('close', () => {
+        pump.stopPump()
         terminals.delete(sessionId)
         void handle.terminate().catch(() => {})
       })

@@ -13,23 +13,7 @@ import { FileTypeIcon, IconClose, IconPlus, IconRefresh } from './icons.jsx'
 import { headerState, groupByChangelist, groupByDirectory, changelistOf, DEFAULT_CHANGELIST } from './commit-model.js'
 import { dirName } from './util.js'
 import { shallowEqual, useStoreSlice } from './hooks.js'
-
-/**
- * Fill the `{placeholder}` slots of one text.
- *
- * The harness translate function does not interpolate, so the panel completes
- * the number of the truncated list itself.
- * @param {string} text
- * @param {Record<string, string|number>} values
- * @returns {string}
- */
-function interpolate(text, values) {
-  let out = typeof text === 'string' ? text : ''
-  for (const [name, value] of Object.entries(values)) {
-    out = out.replaceAll(`{${name}}`, String(value))
-  }
-  return out
-}
+import { formatTemplate as interpolate } from './i18n.js'
 
 /**
  * Fields of the workbench state the Commit panel renders.

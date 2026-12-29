@@ -35,22 +35,7 @@ function label(t, key, fallback) {
   return value === key || value === undefined || value === null || value === '' ? fallback : value
 }
 
-/**
- * Fill the `{placeholder}` slots of one text.
- *
- * The harness translate function does not interpolate, so the texts of the
- * workbench are completed here.
- * @param {string} text
- * @param {Record<string, string|number>} values
- * @returns {string}
- */
-function interpolate(text, values) {
-  let out = typeof text === 'string' ? text : ''
-  for (const [name, value] of Object.entries(values)) {
-    out = out.replaceAll(`{${name}}`, String(value))
-  }
-  return out
-}
+import { formatTemplate as interpolate } from './i18n.js'
 
 /*
  * PERF-02: a panel that subscribes to its own slice does not need the whole

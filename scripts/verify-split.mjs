@@ -269,6 +269,12 @@ for (const [label, directory] of [['core', core], ['codeintel', intel]]) {
         existsSync(resolve(directory, required)) && isPublished(files, required),
       )
     }
+    if (label === 'core') {
+      check(
+        'the core publishes dist/pdf.worker.min.mjs',
+        existsSync(resolve(directory, 'dist/pdf.worker.min.mjs')) && isPublished(files, 'dist/pdf.worker.min.mjs'),
+      )
+    }
   }
 }
 

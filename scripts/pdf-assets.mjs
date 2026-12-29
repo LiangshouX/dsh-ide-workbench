@@ -1,14 +1,15 @@
 /**
  * Build-time resources of the PDF preview.
  *
- * PDF.js needs its worker as a separate module. The workbench ships as ONE
- * CommonJS file (the client module loader loads a single script), so the
- * worker cannot be fetched from its own URL: this plugin turns the minified
- * worker into a string that the bundle carries, and the engine creates a
- * blob URL from it at runtime.
+ * PDF.js needs its worker as a separate module. Instead of inlining 1.24 MiB
+ * of worker source into `dist/client.js` (which forced every IDE load to
+ * download and parse the PDF worker even when no PDF is ever opened), the
+ * build writes `dist/pdf.worker.min.mjs` alongside `dist/client.js` and the
+ * host serves it on demand over `/ide-workbench/assets/pdf.worker.mjs` behind
+ * the same authentication fence.
  *
- * The worker is read from `pdfjs-dist` while building; the published
- * `dist/client.js` is self-contained and the runtime dependency is not
+ * Both artifacts are generated from `pdfjs-dist` at build time and shipped in
+ * the published package tarball, so no runtime `pdfjs-dist` dependency is
  * needed.
  */
 import { readFileSync } from 'node:fs'
@@ -20,6 +21,9 @@ const moduleRequire = createRequire(import.meta.url)
 
 /** The virtual module id the engine imports. */
 export const PDF_WORKER_MODULE = 'virtual:pdf-worker'
+
+/** The authenticated Host asset route from which the PDF worker is fetched on demand. */
+export const PDF_WORKER_ASSET_PATH = '/ide-workbench/assets/pdf.worker.mjs'
 
 /**
  * The license banner of the bundle.
@@ -44,7 +48,46 @@ export function pdfLicenseBanner() {
 }
 
 /**
- * The esbuild plugin that resolves the virtual PDF worker module.
+ * Build the standalone `dist/pdf.worker.min.mjs` payload shipped with `dsh-ide-workbench`.
+ * @returns {Promise<string>} the worker module source with Apache-2.0 license header
+ */
+export async function pdfWorkerArtifact() {
+  const root = dirname(moduleRequire.resolve('pdfjs-dist/package.json'))
+  const source = await readFile(join(root, 'build', 'pdf.worker.min.mjs'), 'utf8')
+  return `${pdfLicenseBanner()}${source}`
+}
+
+/**
+ * Compact CSS comments and redundant whitespace in `styles.js` during minified
+ * builds while keeping the `/*__DSH_FONT_CSS__*\/` injection placeholder intact.
+ * @param {string} jsSource the source of `styles.js`
+ * @returns {string}
+ */
+function compactStylesModule(jsSource) {
+  const placeholder = '/*__DSH_FONT_CSS__*/'
+  const token = '__DSH_FONT_CSS_TOKEN__'
+  const start = jsSource.indexOf('export const CSS = `')
+  const end = jsSource.lastIndexOf('`')
+  if (start < 0 || end <= start) return jsSource
+  const head = jsSource.slice(0, start + 'export const CSS = `'.length)
+  const tail = jsSource.slice(end)
+  const rawCss = jsSource.slice(start + 'export const CSS = `'.length, end)
+  const compacted = rawCss
+    .replace(placeholder, token)
+    .replace(/\/\*[\s\S]*?\*\//g, '')
+    .replace(/[ \t]+/g, ' ')
+    .replace(/\s*\n\s*/g, '\n')
+    .replace(/\n{2,}/g, '\n')
+    .replace(/\s*([{}:;,>~])\s*/g, '$1')
+    .replace(/;\}/g, '}')
+    .trim()
+    .replace(token, placeholder)
+  return `${head}${compacted}${tail}`
+}
+
+/**
+ * The esbuild plugin that resolves the virtual PDF worker module to its on-demand
+ * Host asset path (and compacts the embedded workbench CSS on minified builds).
  * @returns {import('esbuild').Plugin} the plugin
  */
 export function pdfVirtualPlugin() {
@@ -52,14 +95,16 @@ export function pdfVirtualPlugin() {
     name: 'iwb-pdf-worker',
     setup(build) {
       build.onResolve({ filter: /^virtual:pdf-worker$/ }, () => ({ path: 'worker', namespace: 'iwb-pdf' }))
-      build.onLoad({ filter: /.*/, namespace: 'iwb-pdf' }, async () => {
-        const root = dirname(moduleRequire.resolve('pdfjs-dist/package.json'))
-        const source = await readFile(join(root, 'build', 'pdf.worker.min.mjs'), 'utf8')
-        // `export default` keeps the module a normal ESM module of the build;
-        // the string is the whole worker, and the engine appends its ready
-        // marker when it creates the blob.
-        return { contents: `export default ${JSON.stringify(source)}`, loader: 'js' }
-      })
+      build.onLoad({ filter: /.*/, namespace: 'iwb-pdf' }, async () => ({
+        contents: `export default ${JSON.stringify(PDF_WORKER_ASSET_PATH)}`,
+        loader: 'js',
+      }))
+      if (build.initialOptions.minify === true) {
+        build.onLoad({ filter: /src[\\/]client[\\/]styles\.js$/ }, async (args) => {
+          const source = await readFile(args.path, 'utf8')
+          return { contents: compactStylesModule(source), loader: 'js' }
+        })
+      }
     },
   }
 }

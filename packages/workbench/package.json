@@ -25,6 +25,7 @@
     "src/host",
     "src/contract",
     "dist/client.js",
+    "dist/pdf.worker.min.mjs",
     "assets/fonts",
     "cordis.patch.yml",
     "dsh.plugin.json",

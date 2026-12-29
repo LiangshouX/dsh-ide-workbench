@@ -58,23 +58,7 @@ const SHORTCUT_FALLBACK = {
   quickOpen: 'Ctrl+Shift+N',
 }
 
-/**
- * Fill the `{placeholder}` slots of one text.
- *
- * The harness translate function does not interpolate, so the panel completes
- * the name of the target folder itself.
- *
- * @param {string} text the text with the slots
- * @param {Record<string, string|number>} values the values of the slots
- * @returns {string}
- */
-function interpolate(text, values) {
-  let out = typeof text === 'string' ? text : ''
-  for (const [name, value] of Object.entries(values)) {
-    out = out.replaceAll(`{${name}}`, String(value))
-  }
-  return out
-}
+import { formatTemplate as interpolate } from './i18n.js'
 
 /** Parent directory of a path (both separators). */
 function parentOf(path) {

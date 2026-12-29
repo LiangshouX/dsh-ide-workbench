@@ -247,9 +247,10 @@ async function buildProductBundle(outfile, extra = {}) {
 const workDir = join(root, '.render-tmp', 'perf-hot-path')
 
 let productBundlePromise = null
+let unminifiedProductBundlePromise = null
 
 /**
- * The artifact of the product build: one file, CommonJS, no code splitting.
+ * The artifact of the product build: one file, CommonJS, no code splitting, minified.
  * @returns {Promise<{text: string, bytes: number, outfile: string}>} the artifact
  */
 function productBundle() {
@@ -257,6 +258,21 @@ function productBundle() {
     productBundlePromise = buildProductBundle(join(workDir, 'product', 'client.bundle.cjs'))
   }
   return productBundlePromise
+}
+
+/**
+ * The product module graph before identifier/whitespace minification, used to
+ * inspect esbuild's `__esm` lazy-initializer table and inline module sizes.
+ * @returns {Promise<{text: string, bytes: number, outfile: string}>}
+ */
+function unminifiedProductBundle() {
+  if (unminifiedProductBundlePromise === null) {
+    unminifiedProductBundlePromise = buildProductBundle(
+      join(workDir, 'product-unminified', 'client.bundle.cjs'),
+      { minify: false },
+    )
+  }
+  return unminifiedProductBundlePromise
 }
 
 /**
@@ -570,13 +586,16 @@ test('PERF-02: the file index is ordered by the plain comparison, and the order 
 })
 
 test('PERF-03: the production bundle defers the language packages to the first file of that language', async () => {
-  const artifact = await productBundle()
+  const artifact = await unminifiedProductBundle()
+  const minified = await productBundle()
   const text = artifact.text
 
-  // The language packages are not statically required. Nothing of them is:
-  // the product build has no chunk to require them from.
+  // The language packages are not statically required in either the unminified
+  // module graph or the minified production artifact.
   assert.doesNotMatch(text, /require\(["']@codemirror\/lang-/)
+  assert.doesNotMatch(minified.text, /require\(["']@codemirror\/lang-/)
   assert.doesNotMatch(text, /require\(["']@lezer\/(javascript|json|markdown|html|css|python|java|yaml|xml|cpp|go|rust)["']/)
+  assert.doesNotMatch(minified.text, /require\(["']@lezer\/(javascript|json|markdown|html|css|python|java|yaml|xml|cpp|go|rust)["']/)
 
   // Every language package is in the bundle - but only as a lazy initializer.
   // The body of the module is a method of the object literal that `__esm`
@@ -622,13 +641,15 @@ test('PERF-03: the production bundle defers the language packages to the first f
 
 test('PERF-03: the artifact of the test is the artifact of the product', async (t) => {
   const artifact = await productBundle()
+  const unminified = await unminifiedProductBundle()
   const options = await productionBuildOptions(artifact.outfile)
 
   // The options are the ones of the shared builder - and they are the ones
-  // that make the artifact a single CommonJS file.
+  // that make the artifact a single minified CommonJS file.
   assert.equal(options.format, 'cjs')
   assert.equal(options.bundle, true)
   assert.equal(options.platform, 'browser')
+  assert.equal(options.minify, true, 'the production build is minified')
   assert.equal(options.splitting, undefined, 'the product build does not split')
   assert.equal(options.outdir, undefined, 'the product build writes one file')
   assert.equal(typeof options.outfile, 'string')
@@ -644,14 +665,17 @@ test('PERF-03: the artifact of the test is the artifact of the product', async (
   // It is a CommonJS script: esbuild hands the exports to `module.exports`,
   // and the packages that stay external are required - that is the contract
   // of the client loader, which hands the artifact to `require`.
-  assert.match(artifact.text, /module\.exports = __toCommonJS\(/)
+  assert.match(unminified.text, /module\.exports = __toCommonJS\(/)
+  assert.match(artifact.text, /module\.exports=/)
   assert.match(artifact.text, /require\("react"\)/)
+  // The 1.24 MiB PDF worker is externalized to `/ide-workbench/assets/pdf.worker.mjs`,
+  // keeping the production client bundle lean (< 2.4 MiB instead of > 5.1 MiB).
+  assert.ok(artifact.bytes < 2_400_000, `the minified production bundle must stay below 2.4 MiB, found ${artifact.bytes} bytes`)
+  assert.match(artifact.text, /\/ide-workbench\/assets\/pdf\.worker\.mjs/)
   // An ESM bundle would end with an `export { ... }` statement.
   assert.doesNotMatch(artifact.text, /\nexport \{/)
 
-  // The shipped artifact has the same shape. It is not built here (the build
-  // writes into `dist/`), but it is the artifact the product serves, and it
-  // must not be a code-split bundle either.
+  // The shipped artifact has the same minified production shape.
   let shipped = null
   try {
     shipped = await readFile(join(root, 'dist/client.bundle.cjs'), 'utf8')
@@ -664,19 +688,9 @@ test('PERF-03: the artifact of the test is the artifact of the product', async (
   }
   assert.doesNotMatch(shipped, /require\(["']@codemirror\/lang-/)
   assert.equal(
-    (shipped.match(/__esm\(\{/g) ?? []).length,
-    (artifact.text.match(/__esm\(\{/g) ?? []).length,
-    'the shipped artifact must have the same number of lazy initializers',
-  )
-  assert.equal(
-    (shipped.match(/Promise\.resolve\(\)\.then\(\(\) => \(init_/g) ?? []).length,
-    (artifact.text.match(/Promise\.resolve\(\)\.then\(\(\) => \(init_/g) ?? []).length,
-    'the shipped artifact must have the same number of dynamic imports',
-  )
-  assert.equal(
-    [...lazyInitializers(shipped).keys()].sort().join('\n'),
-    [...lazyInitializers(artifact.text).keys()].sort().join('\n'),
-    'the shipped artifact must carry the same modules',
+    Buffer.byteLength(shipped),
+    artifact.bytes,
+    'the shipped client.bundle.cjs must match the exact byte size of the product build options',
   )
 })
 

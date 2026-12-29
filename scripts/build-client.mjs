@@ -16,7 +16,7 @@ import { readFile, writeFile, mkdir } from 'node:fs/promises'
 import { dirname, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { build } from 'esbuild'
-import { pdfLicenseBanner, pdfVirtualPlugin } from './pdf-assets.mjs'
+import { pdfLicenseBanner, pdfVirtualPlugin, pdfWorkerArtifact } from './pdf-assets.mjs'
 const dev = process.argv.includes('--dev')
 const packageRoot = resolve(process.argv[2] ?? process.cwd())
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..')
@@ -104,6 +104,7 @@ await build({
   loader: { '.css': 'text' },
   jsx: 'transform',
   define: { 'process.env.NODE_ENV': JSON.stringify(dev ? 'development' : 'production') },
+  minify: !dev,
   // The bundle carries PDF.js (Apache-2.0): its `@licstart` block must
   // survive the build. `eof` collects the legal comments at the end instead
   // of dropping them with the rest of the minification.
@@ -129,4 +130,9 @@ ${styled}
 });
 `
 await writeFile(outPath, loader, 'utf8')
+if (packageJson.name === 'dsh-ide-workbench') {
+  const workerOutPath = resolve(packageRoot, 'dist/pdf.worker.min.mjs')
+  const workerCode = await pdfWorkerArtifact()
+  await writeFile(workerOutPath, workerCode, 'utf8')
+}
 console.log(`built ${outPath} (${(loader.length / 1024).toFixed(1)} KiB${fontFaces === '' ? '' : `, ${(fontFaces.length / 1024).toFixed(1)} KiB of faces`})`)

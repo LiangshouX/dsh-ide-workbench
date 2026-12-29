@@ -21,22 +21,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react'
 import { FileTypeIcon, IconClose, IconSearch } from './icons.jsx'
 import { shallowEqual, useStoreSlice } from './hooks.js'
-
-/**
- * Fill the `{placeholder}` slots of one text.
- *
- * The harness translate function does not interpolate.
- * @param {string} text
- * @param {Record<string, string|number>} values
- * @returns {string}
- */
-function interpolate(text, values) {
-  let out = typeof text === 'string' ? text : ''
-  for (const [name, value] of Object.entries(values)) {
-    out = out.replaceAll(`{${name}}`, String(value))
-  }
-  return out
-}
+import { formatTemplate as interpolate } from './i18n.js'
 
 /**
  * One line of the preview.

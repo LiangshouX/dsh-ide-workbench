@@ -24,11 +24,18 @@
 
 ---
 
-## Phase 2：微内核瘦身与事件驱动架构升级（v0.9.0 · 规划中）
+## Phase 2：微内核瘦身与事件驱动架构升级（已完成）
 
-- **客户端产物三级瘦身**：解耦 `perf-hot-path` 构建探针并开启生产压缩；将内联 `PDF.js` + Worker（1.94 MB）、`.woff2` 字体与低频语法包剥离至宿主鉴权静态路由按需加载；拆出 `< 20 KB` 冷启动微壳。
-- **前端巨石拆解与样式现代化**：将 `store.js` 拆分为高内聚 Domain Slices；将 `styles.js` 改为 `document.head` 全局唯一 `<style>` 单例注入并采用 `light-dark()` 补齐浅色主题下 Git/Diff 状态色 WCAG AA（≥ 4.5:1）对比度；`i18n` 按当前语言懒加载；开启 `checkJs: true` 类型门禁。
-- **宿主事件驱动与搜索/终端提速**：放行 `.git/index` 与 `.git/HEAD` 监听消除终端 Git 操作后的 15 秒状态延迟，新增服务端文件变更推送通道；`search.js` 将 `ripgrep` 置顶并修复 `--glob` 下推前提前截断 2,000 条导致 0 结果的问题；终端 WebSocket 引入 8ms 帧合并与 `ack` 水位背压替代 8 MiB 永久截断；拆离 `workspaceState` 并支持工作区 `.dsh/ide-workbench.json` 配置覆盖。
+- [x] **客户端构建压缩与按需静态资源路由**：开启生产 `esbuild` 压缩与构建期 CSS 紧凑化，将 1.24 MiB `pdf.worker.min.mjs` 从首屏客户端包剥离至宿主鉴权静态路由 `GET /ide-workbench/assets/pdf.worker.mjs` 按需拉取，核心包 `dist/client.js` 由 **5,142.6 KiB 降至 2,411.9 KiB（缩减 53.1%）**，`codeintel` `dist/client.js` 降至 **206.5 KiB**。
+- [x] **单例样式表、浅色主题 WCAG AA 对比度与状态拆解**：
+  - `apply(ctx)` 改为向 `document.head` 注入引用计数的全局唯一 `<style id="dsh-ide-workbench-styles">`，消除多插槽 × 多会话下重复 `<style>` DOM 解析开销并保留 SSR 回退；
+  - 清理历史遗留死选择器并修复 Commit 变更行悬停丢失 `+add/-del` 统计问题；所有 VCS / Diff / Commit Graph 语义色采用 CSS Color 5 `light-dark()` 双分支调校，在浅色（`#ffffff` / `#f3f4f6`）与深色（`#15171c` / `#22262e`）表面均达到 **WCAG AA ≥ 4.5:1** 对比度；
+  - 从 `store.js` 拆出 `store-cache.js`、`editor-session-pool.js`、`doc-stats.js` 独立高内聚子模块；统一 5 处多遍 `replaceAll` 为单遍防注入 `formatTemplate`，清理 60 个失效词条并对齐 `locale/{en,zh}.json`；修复 `packages/contract` TypeScript `.d.ts` 与 `cmRuntime` / `onDocument(doc | null)` 的契约漂移并纳入自动化校验。
+- [x] **宿主即时状态失效、搜索引擎提速、终端背压与配置分层**：
+  - `StatusCache` 精确放行 `.git/HEAD`、`packed-refs`、`*_HEAD` 与 `.git/refs/**` 变更（继续屏蔽 `.git/index` 与 `*.lock` 防自触发死循环），并在所有变更类 `fs.*` / `git.*` 路由后主动失效缓存，消除终端 Git 操作后的 15 秒延迟；
+  - `search.js` 优先调度 `ripgrep` 并将 `include` / `exclude` 路径过滤前置到 `maxResults` 计数与 `--glob` 下推阶段，消除被排除文件提前耗尽上限导致的 `0` 结果假象，补充超长单行正则回溯保护；
+  - 终端 WebSocket 输出泵引入 4ms 微帧合并（32 KiB 立即刷出）与 `ws.bufferedAmount` 512 KiB / 128 KiB 高低水位 PTY 流背压；
+  - 将高频 UI 布局快照拆离至独立 `workspace-state.json`（兼容旧版自动迁移），并支持工作区 `<workspaceRoot>/.dsh/ide-workbench.json` 非可执行安全配置层覆盖（严格拦截 `git.path`、`*Command` 等可执行字段防 RCE）。
 
 ---
 

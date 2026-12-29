@@ -26,6 +26,8 @@ export interface WorkbenchHostApi {
     caseSensitive?: boolean
     wholeWord?: boolean
     regexp?: boolean
+    include?: string
+    exclude?: string
     limit?: number
   }): Promise<{
     files: Array<{
@@ -39,7 +41,7 @@ export interface WorkbenchHostApi {
         binary?: boolean
       }>
     }>
-    truncated?: boolean
+    truncated: boolean
   }>
 
   /** Subscribe to the changes of the project root. Returns the unsubscribe. */

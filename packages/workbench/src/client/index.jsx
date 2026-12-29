@@ -48,13 +48,53 @@ const PANEL_ID = 'ide-workbench'
  */
 export const WORKBENCH_CSS = `${xtermCss}\n${CSS}`
 
+const SINGLETON_STYLE_ID = 'dsh-ide-workbench-styles'
+let singletonStyleMounts = 0
+
 /**
- * The styles of the workbench, rendered through React.
- *
- * The lifetime of the style element follows the lifetime of the plugin's
- * seats, so the component is rendered wherever the workbench is drawn.
+ * Mount one shared `<style id="dsh-ide-workbench-styles">` into `document.head`
+ * for the lifetime of the plugin's client effect, eliminating 4-slot by N-session
+ * duplicate 290 KB `<style>` DOM tags while preserving SSR fallback in `<Styles />`.
+ * @returns {() => void}
  */
-export const Styles = () => React.createElement('style', { 'data-dsh-ide-workbench': '' }, WORKBENCH_CSS)
+function mountSingletonStylesheet() {
+  if (typeof document === 'undefined' || !document.head || typeof document.createElement !== 'function') {
+    return () => {}
+  }
+  singletonStyleMounts += 1
+  let element = typeof document.getElementById === 'function' ? document.getElementById(SINGLETON_STYLE_ID) : null
+  if (element === null) {
+    element = document.createElement('style')
+    element.id = SINGLETON_STYLE_ID
+    element.setAttribute('data-dsh-ide-workbench', '')
+    element.textContent = WORKBENCH_CSS
+    document.head.appendChild(element)
+  }
+  return () => {
+    singletonStyleMounts = Math.max(0, singletonStyleMounts - 1)
+    if (singletonStyleMounts === 0) {
+      const active = typeof document.getElementById === 'function' ? document.getElementById(SINGLETON_STYLE_ID) : element
+      active?.remove?.()
+    }
+  }
+}
+
+/**
+ * The styles of the workbench.
+ *
+ * When `apply(ctx)` has mounted the singleton `<style>` in `document.head`,
+ * slot renders return `null` so multi-slot / multi-session trees never duplicate
+ * the stylesheet. In SSR (`renderToStaticMarkup`) or isolated component tests
+ * where the singleton is absent from `document`, it renders the `<style>` element.
+ */
+export const Styles = () => (
+  singletonStyleMounts > 0
+  && typeof document !== 'undefined'
+  && typeof document.getElementById === 'function'
+  && document.getElementById(SINGLETON_STYLE_ID) !== null
+    ? null
+    : React.createElement('style', { 'data-dsh-ide-workbench': '' }, WORKBENCH_CSS)
+)
 
 function PanelIcon({ size = 20 }) {
   return React.createElement('svg', {
@@ -450,6 +490,7 @@ function ChatInputBridge({ sessionId, inputActions }) {
 }
 
 export function apply(ctx) {
+  ctx.effect(() => mountSingletonStylesheet(), 'dsh-ide-workbench: stylesheet')
   const t = ctx.locale.bind(NS)
   ctx.effect(() => {
     const offZh = ctx.locale.register(NS, 'zh', zh)

@@ -7,7 +7,7 @@
  * Conversation and returning keeps tabs, expanded folders and layout.
  */
 import { call as hostCall, rawUrl as hostRawUrl } from './api.js'
-import { isMarkdownFile } from './file-types.js'
+import { formatTemplate } from './i18n.js'
 import {
   DEFAULT_CHANGELIST, assignChangelist, changelistOf, isEntryChecked, splitCommitGroups, checkedPathsOf,
 } from './commit-model.js'
@@ -20,44 +20,17 @@ import {
   composeCodeReference, formatFileMention, insertChatText,
 } from './chat-bridge.js'
 import { isPathWithin, relativePathWithin, sameScopePath, sessionCwdOf } from './workspace-scope.js'
-// The rules of the tree clipboard: where a paste lands, and what may not be
-// pasted at all. The panel decides, the store obeys.
 import { pasteRefusal } from './tree-clipboard.js'
-// The language id of the open document, for the consumers of the editor seam.
 import { languageIdForPath } from './languages.js'
-// The editor seam of the client contract (PRD-v6 §4). The seam belongs to the
-// store: the extensions of one session must never leak into another one.
 import { createEditorSeamForStore } from './contract.js'
+import {
+  nextId, extOf, isMarkdownPath, parentPath, joinPath, errorMessage,
+  isAborted, sameGitStatus, isPlainRelativeLinkPath, normalizeNewlines, countWords,
+  documentStats, relativeSegments, emptyBlame, initialState,
+} from './doc-stats.js'
+import { EditorSessionPool } from './editor-session-pool.js'
+import { StoreCache as BaseStoreCache } from './store-cache.js'
 
-let sequence = 0
-
-/**
- * How long the cold entry waits before it lists the restored folders.
- *
- * The root is listed right away; the deeper levels follow a moment later, so
- * the tree paints before the workspace is read (PRD-v4 §1.2 PERF-07).
- */
-const RESTORED_TREE_DELAY_MS = 200
-
-/**
- * How many folders the tree search may ask the host for at the same time.
- *
- * The tree search expands the chain of every match, and a common prefix can
- * match hundreds of files in hundreds of folders. Hundreds of parallel
- * directory listings drown the host on every keystroke, so the requests are
- * spread over a few at a time (PRD-v8 FIND-05).
- */
-const EXPAND_CONCURRENCY = 8
-
-/**
- * Development-only counters (PRD §1.3).
- *
- * `process.env.NODE_ENV` is inlined to `"production"` by the client build, so
- * every gate below folds to `false` and the whole block is dropped from a
- * production bundle: the counters are `null` and `window.__iwbPerf` does not
- * exist there. The gate is written out at each use site on purpose — only an
- * inline constant folds away without minification.
- */
 export const perfCounters = process.env.NODE_ENV !== 'production'
   ? { notify: 0, git: 0, gitSubprocesses: 0, fs: 0, stores: 0 }
   : null
@@ -65,6 +38,26 @@ export const perfCounters = process.env.NODE_ENV !== 'production'
 if (process.env.NODE_ENV !== 'production' && typeof window !== 'undefined') {
   window.__iwbPerf = perfCounters
 }
+
+export class StoreCache extends BaseStoreCache {
+  constructor(options = {}) {
+    super({
+      ...options,
+      onResize: (size) => {
+        if (process.env.NODE_ENV !== 'production' && perfCounters !== null) perfCounters.stores = size
+        options.onResize?.(size)
+      },
+    })
+  }
+}
+
+export {
+  nextId, extOf, isMarkdownPath, normalizeNewlines,
+  countWords, documentStats, relativeSegments,
+}
+
+const RESTORED_TREE_DELAY_MS = 200
+const EXPAND_CONCURRENCY = 8
 
 /**
  * One host call, counted for the development metrics.
@@ -78,400 +71,6 @@ function call(method, payload = {}, signal) {
     else if (method.startsWith('git.')) perfCounters.git += 1
   }
   return hostCall(method, payload, signal)
-}
-
-/** A process-local id for transient UI keys. */
-export function nextId(prefix = 'id') {
-  sequence += 1
-  return `${prefix}-${sequence}`
-}
-
-/** Coarse file kind used for the welcome screen and icons. */
-export function extOf(name) {
-  const dot = name.lastIndexOf('.')
-  return dot < 0 ? '' : name.slice(dot).toLowerCase()
-}
-
-/** Whether a file opens in the rendered Markdown view by default. */
-export function isMarkdownPath(path) {
-  return isMarkdownFile(path)
-}
-
-/** Parent directory path (both separators). */
-function parentPath(path) {
-  const index = Math.max(path.lastIndexOf('/'), path.lastIndexOf('\\'))
-  return index <= 0 ? path : path.slice(0, index)
-}
-
-/** Join a workspace-relative path to an absolute root using the root's own separator. */
-function joinPath(root, rel) {
-  const separator = root.includes('\\') ? '\\' : '/'
-  return `${root.replace(/[\\/]$/, '')}${separator}${String(rel).split('/').join(separator)}`
-}
-
-/** Human-readable message of any thrown value. */
-function errorMessage(error) {
-  return error instanceof Error ? error.message : String(error)
-}
-
-/**
- * Whether a thrown value is the abort of a request the user cancelled.
- *
- * A cancelled paste is not a failure: the user asked for it, so it must not
- * be reported as an error.
- *
- * @param {unknown} error the thrown value
- * @returns {boolean}
- */
-function isAborted(error) {
-  if (error === null || error === undefined) return false
-  const name = error.name
-  if (name === 'AbortError') return true
-  const code = error.code
-  return code === 'cancelled' || code === 'ABORT_ERR'
-}
-
-/**
- * Whether two git status snapshots say the same thing.
- *
- * The panels read the whole status object (`ProjectPanel`) or its entry list
- * (`CommitPanel`), so a brand new object on every poll wakes them every two
- * seconds - even in an empty repository that did not change by a single byte
- * (PRD-v5 §7.2 PERF-01). The comparison therefore covers everything the
- * panels read: the branch, the detached flag, the counters and the per-file
- * status. The path set alone is not enough - a file can change its `xy`
- * status, or become staged, without the set of paths changing.
- *
- * The subprocess count of the call is deliberately not compared: it counts
- * the git processes of that one call and never says anything about the
- * repository.
- * @param {any} previous the snapshot the store holds
- * @param {any} next the snapshot the host just reported
- * @returns {boolean} whether the two snapshots are equivalent
- */
-function sameGitStatus(previous, next) {
-  if (previous === null || typeof previous !== 'object') return false
-  if (next === null || typeof next !== 'object') return false
-  if (previous.isRepo !== next.isRepo) return false
-  if (previous.branch !== next.branch) return false
-  if (previous.detached !== next.detached) return false
-  if (previous.oid !== next.oid) return false
-  if (previous.upstream !== next.upstream) return false
-  if (previous.ahead !== next.ahead) return false
-  if (previous.behind !== next.behind) return false
-  if (previous.truncated !== next.truncated) return false
-  if (previous.entryLimit !== next.entryLimit) return false
-  if (previous.root !== next.root) return false
-  const left = Array.isArray(previous.entries) ? previous.entries : []
-  const right = Array.isArray(next.entries) ? next.entries : []
-  if (left.length !== right.length) return false
-  for (let index = 0; index < left.length; index += 1) {
-    const before = left[index]
-    const after = right[index]
-    if (before.path !== after.path) return false
-    if (before.xy !== after.xy) return false
-    if (before.staged !== after.staged) return false
-    if (before.unstaged !== after.unstaged) return false
-    if (before.untracked !== after.untracked) return false
-    if (before.conflict !== after.conflict) return false
-    if (before.ignored !== after.ignored) return false
-    // An ignored FILE and an ignored DIRECTORY carry the same `xy` and the
-    // same path; only this flag tells them apart, and the tree colours the
-    // whole subtree of an ignored folder.
-    if (before.ignoredDir !== after.ignoredDir) return false
-    if (before.stagedLines !== after.stagedLines) return false
-    if (before.unstagedLines !== after.unstagedLines) return false
-  }
-  return true
-}
-
-/**
- * Whether one link path is a plain relative path (no leading slash at all).
- *
- * The ambiguous shape — exactly one leading slash — is decided by
- * `isAmbiguousLinkPath`; a drive-letter or UNC path is absolute and produces
- * no candidates at all.
- * @param {unknown} path
- * @returns {boolean}
- */
-function isPlainRelativeLinkPath(path) {
-  if (typeof path !== 'string' || path === '') return false
-  return !path.replace(/\\/g, '/').startsWith('/')
-}
-
-/**
- * Editor buffers are CRLF-agnostic: CodeMirror always hands back `\n`, while a
- * CRLF file on disk reads back as `\r\n`. Comparing the two spellings marks a
- * just-saved file as "changed on disk", so both sides of every dirty/conflict
- * comparison go through this normalizer.
- */
-export function normalizeNewlines(text) {
-  return typeof text === 'string' ? text.replace(/\r\n/g, '\n') : text
-}
-
-/**
- * The file extensions whose content is counted (A1).
- *
- * Only Markdown and plain text: the number is meant to describe the prose of
- * the document, and a source file would mix the code with the words.
- */
-const COUNTED_EXTENSIONS = /\.(md|markdown|mdx|txt)$/i
-
-/**
- * One run of CJK characters.
- *
- * The scripts are named instead of "everything wide": the East Asian width
- * would count the CJK punctuation (`，`) as a character, and the example of
- * the requirement (`你好，hello world` → 4) says that it must not.
- */
-const CJK_RUN = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]+/gu
-
-/**
- * A character that turns a token into a word: a letter or a digit.
- *
- * A token that carries none of them is punctuation (`。`), not a word.
- */
-const WORD_CHARACTER = /[\p{L}\p{N}]/u
-
-/**
- * Count the words of one plain text — 口径 B (A1).
- *
- * A CJK character counts one by one, a Latin text counts one word per
- * whitespace-separated word, and the two are added. The text is counted as
- * plain text: no Markdown is parsed, so the syntax characters and the code
- * blocks count as they are written.
- *
- * @param {string} text the text to count
- * @returns {number} the number of words
- */
-export function countWords(text) {
-  if (typeof text !== 'string' || text === '') return 0
-  let cjk = 0
-  // A CJK run becomes a separator: a Chinese word glued to an English one
-  // (`中文english`) is two units, not one.
-  const rest = text.replace(CJK_RUN, run => {
-    cjk += [...run].length
-    return ' '
-  })
-  let words = 0
-  for (const token of rest.split(/\s+/)) {
-    if (token === '') continue
-    if (WORD_CHARACTER.test(token)) words += 1
-  }
-  return cjk + words
-}
-
-/**
- * The numbers the status bar shows for one document (A1).
- *
- * They are computed once, when the buffer is read or written, and never in a
- * render path: the status bar re-renders on every keystroke and on every git
- * poll, so a scan of the text there would be paid over and over again.
- *
- * @param {string} path the absolute path of the file
- * @param {string|null} content the saved text, `null` when there is none
- * @param {boolean} [truncated] whether the host cut the buffer short
- * @returns {{ lines: number|undefined, words: number|undefined }} the counts
- */
-export function documentStats(path, content, truncated = false) {
-  if (typeof content !== 'string') return { lines: undefined, words: undefined }
-  // The lines are counted without splitting the text into an array: a large
-  // file would allocate one string per line just to know how many there are.
-  let lines = 1
-  for (let at = content.indexOf('\n'); at !== -1; at = content.indexOf('\n', at + 1)) lines += 1
-  // A file the host cut short has no meaningful count, and a file that is
-  // neither Markdown nor plain text is not counted at all.
-  const words = truncated !== true && COUNTED_EXTENSIONS.test(String(path ?? ''))
-    ? countWords(content)
-    : undefined
-  return { lines, words }
-}
-
-/**
- * The segments of one project-root-relative path, or `null` when the path is
- * not a legal relative path (R5).
- *
- * A path that leaves the project root is refused before anything is written:
- * `..`, an absolute path (POSIX, a Windows drive or a UNC share) and an empty
- * segment all escape the fence of the workspace.
- *
- * @param {unknown} path the relative path
- * @returns {string[]|null} the segments, `null` when the path is illegal
- */
-export function relativeSegments(path) {
-  if (typeof path !== 'string') return null
-  const value = path.trim().replace(/\\/g, '/')
-  if (value === '') return null
-  if (value.startsWith('/') || /^[A-Za-z]:/.test(value)) return null
-  const segments = value.split('/')
-  for (const segment of segments) {
-    if (segment === '' || segment === '.' || segment === '..') return null
-  }
-  return segments
-}
-
-/**
- * The empty state of the Git Blame panel.
- *
- * It is also what closing the panel leaves behind: the annotations belong to
- * one document, so the rows of the previous file must not survive next to a
- * different one (the line numbers would be off).
- * @returns {{open: boolean, path: string, line: number|null, loading: boolean,
- *   error: string|null, lines: object[], commits: Record<string, object>,
- *   truncated: boolean, at: number}}
- */
-function emptyBlame() {
-  return {
-    open: false,
-    /** Absolute path of the annotated file (the tab path, not a repo path). */
-    path: '',
-    /** The line the user asked about, highlighted in the panel. */
-    line: null,
-    loading: false,
-    error: null,
-    lines: [],
-    commits: {},
-    /** True when the host cut the annotation at its line limit. */
-    truncated: false,
-    /** When the current annotation arrived, for a "stale" marker if needed. */
-    at: 0,
-  }
-}
-
-/** The initial state, also the shape persisted UI is merged into. */
-function initialState() {
-  return {
-    phase: 'booting',
-    active: false,
-    error: null,
-    fatal: null,
-    /** The DSH workspace root (the outer boundary). */
-    workspaceRoot: '',
-    /** The selected IDE project root (workspace root or a first-level child). */
-    root: '',
-    /** The repository the Git window reads (GIT-01); the Project root by default. */
-    gitRepoRoot: '',
-    /** The candidate repositories of the Git window. */
-    gitRepos: [],
-    /** Root + first-level folders offered by the project picker. */
-    projects: [],
-    projectPicker: false,
-    home: '',
-    workspaces: [],
-    settings: null,
-    status: { isRepo: false, entries: [], branch: undefined, detached: false, ahead: undefined, behind: undefined, root: null },
-    statusError: null,
-    statusAt: 0,
-    /** True while the cached status is older than the last poll tick. */
-    statusStale: false,
-    layout: { left: 'project', leftWidth: 300, bottom: null, bottomHeight: 270, gitDrawerWidth: 420 },
-    /** True while the pane is too narrow for side-by-side docks (CSS + JS agree). */
-    stacked: false,
-    dirs: new Map(),
-    expanded: new Set(),
-    selectedPath: '',
-    selectedPaths: new Set(),
-    anchorPath: '',
-    clipboard: null,
-    /** True while a paste is copying in the host - the tree says so. */
-    pasteBusy: false,
-    filter: '',
-    /** 'files' = whole-project quick locate; 'tree' = expanded-tree filter. */
-    filterMode: 'tree',
-    /** Whole-project file index (workspace-relative, forward slashes). */
-    fileIndex: [],
-    fileIndexRoot: '',
-    fileIndexLoading: false,
-    fileIndexError: null,
-    /** Quick Open overlay. */
-    quickOpen: false,
-    quickOpenQuery: '',
-    quickOpenIndex: 0,
-    tabs: [],
-    activeId: null,
-    search: {
-      query: '',
-      caseSensitive: false,
-      wholeWord: false,
-      regexp: false,
-      /**
-       * True while the results come from the text version of Find Usages.
-       * Every hit then carries a "text match" label, so the user never
-       * mistakes a text hit for a semantic reference (PRD-v5 §5.3).
-       */
-      textMatch: false,
-      loading: false,
-      error: null,
-      results: [],
-      tookMs: 0,
-      truncated: false,
-      token: 0,
-    },
-    /**
-     * The Find in Files popup.
-     *
-     * The results are a popup over the workbench, not a tab of the editor
-     * area: a project-wide search must not take the file the user is working
-     * on off the screen (PRD-v5 supplement FIND-01). `index` is the selected
-     * FILE of the list - the hits of that file are the preview below it.
-     */
-    searchPopup: { open: false, index: 0, generation: 0 },
-    commit: {
-      message: '',
-      amend: false,
-      messages: [],
-      messagesLoading: false,
-      committing: false,
-      /** True while a push is running (it may take a minute). */
-      pushing: false,
-      error: null,
-      mode: 'side',
-      /** Explicitly checked / unchecked paths (checkbox = include in commit). */
-      checked: new Set(),
-      unchecked: new Set(),
-      /** Paths that stay in the Unversioned group after `git add`. */
-      buckets: {},
-      /** Untracked paths that are added to the index when the commit is made. */
-      pendingStage: new Set(),
-      /** Selected row for the Change View double-click. */
-      selectedPath: '',
-      /** Pre-commit tasks the user enabled (only shown when configured). */
-      tasks: { tests: false, optimize: false, cleanup: false },
-    },
-    git: {
-      commits: [],
-      skip: 0,
-      hasMore: true,
-      loading: false,
-      error: null,
-      filters: { branch: '', author: '', query: '', path: '', since: '' },
-      branches: [],
-      /** Set once the status tells us the current branch, so the log can default to it. */
-      branchInitialized: false,
-      selectedHash: null,
-      /** Commits picked with Ctrl+click for Compare (max 2). */
-      compare: [],
-      detail: null,
-      detailHash: null,
-      detailLoading: false,
-    },
-    terminal: {
-      sessions: [],
-      activeKey: null,
-      shells: [],
-      shellsLoaded: false,
-    },
-    /** The Git Blame panel of the active document (see `emptyBlame`). */
-    blame: emptyBlame(),
-    rootPicker: false,
-    confirm: null,
-    toast: null,
-    /** Cursor position of the active text editor ({ line, col }), for the status bar. */
-    cursor: null,
-    /** Bumped when Project should take keyboard focus (Alt+1). */
-    treeFocusTick: 0,
-    localeTick: 0,
-  }
 }
 
 
@@ -517,10 +116,8 @@ export class WorkbenchStore {
     this.treeTokens = new Map()
     /** Per-tab content read generation, so forced reloads and project switches stay race-free. */
     this.tabLoadTokens = new Map()
-    /** LRU pool of CodeMirror states (undo stack, selection, folds, scroll) across tab switches. */
-    this.editorSessions = new Map()
-    /** Remembered PDF reading page per tab id across tab switches. */
-    this.pdfPages = new Map()
+    /** Bounded LRU pool of CodeMirror editor states and PDF page positions across tab switches. */
+    this.sessionPool = new EditorSessionPool(20)
     this.gitRequestToken = 0
     this.gitDetailToken = 0
     /** Request generation of the blame panel, so a stale answer cannot win. */
@@ -1205,8 +802,7 @@ export class WorkbenchStore {
     this.searchAbort?.abort()
     this.searchAbort = null
     this.searchToken += 1
-    this.editorSessions.clear()
-    this.pdfPages.clear()
+    this.sessionPool.clear()
     this.tabLoadTokens.clear()
     await this.loadProjects(workspaceRoot)
     const projectRoot = this.#projectRootFor(workspaceRoot)
@@ -1304,19 +900,14 @@ export class WorkbenchStore {
    * @returns {string}
    */
   #tpl(key, values) {
-    let text = this.t(key)
-    for (const [name, value] of Object.entries(values)) {
-      text = text.replaceAll(`{${name}}`, String(value))
-    }
-    return text
+    return formatTemplate(this.t(key), values)
   }
 
   async #switchProject(projectRoot) {
     this.searchAbort?.abort()
     this.searchAbort = null
     this.searchToken += 1
-    this.editorSessions.clear()
-    this.pdfPages.clear()
+    this.sessionPool.clear()
     this.tabLoadTokens.clear()
     this.set({
       root: projectRoot,
@@ -1554,8 +1145,7 @@ export class WorkbenchStore {
       try { unsubscribe() } catch { /* ignore teardown error */ }
     }
     this.editorSeam?.dispose?.()
-    this.editorSessions.clear()
-    this.pdfPages.clear()
+    this.sessionPool.clear()
     this.tabLoadTokens.clear()
     if (this.state.root !== '') {
       for (const session of this.state.terminal?.sessions ?? []) {
@@ -2473,7 +2063,7 @@ export class WorkbenchStore {
       // The entries the copy could not take: they are reported, not hidden.
       const broken = done.flatMap(item => (Array.isArray(item.failures) ? item.failures : []))
       if (broken.length > 0) {
-        const count = this.t('project.pasteMissing').replace('{count}', String(broken.length))
+        const count = formatTemplate(this.t('project.pasteMissing'), { count: broken.length })
         this.toast('error', this.t('project.pastePartial'), [
           count,
           ...broken.slice(0, 5).map(item => `${item.path}: ${item.message ?? ''}`),
@@ -2661,45 +2251,27 @@ export class WorkbenchStore {
    * current `resetToken`, `readOnly` mode, and `path`.
    */
   getEditorSession(key, meta = {}) {
-    const found = this.editorSessions.get(key)
-    if (found === undefined) return null
-    if (meta.resetToken !== undefined && found.resetToken !== meta.resetToken) return null
-    if (meta.readOnly !== undefined && found.readOnly !== meta.readOnly) return null
-    if (meta.path !== undefined && found.path !== meta.path) return null
-    // Refresh LRU order.
-    this.editorSessions.delete(key)
-    this.editorSessions.set(key, found)
-    return found
+    return this.sessionPool.get(key, meta)
   }
 
   /** Save a CodeMirror session snapshot into the bounded LRU pool (max 20 tabs). */
   saveEditorSession(key, snapshot) {
-    if (typeof key !== 'string' || key === '' || snapshot == null) return
-    this.editorSessions.delete(key)
-    this.editorSessions.set(key, snapshot)
-    while (this.editorSessions.size > 20) {
-      const oldest = this.editorSessions.keys().next().value
-      if (oldest === undefined) break
-      this.editorSessions.delete(oldest)
-    }
+    this.sessionPool.save(key, snapshot)
   }
 
   /** Drop cached editor/PDF session snapshots for one closed tab id. */
   dropEditorSession(tabId) {
     if (typeof tabId !== 'string' || tabId === '') return
-    this.editorSessions.delete(`${tabId}:edit`)
-    this.editorSessions.delete(`${tabId}:readonly`)
-    this.pdfPages.delete(tabId)
+    this.sessionPool.dropTab(tabId)
     this.tabLoadTokens.delete(tabId)
   }
 
   getPdfPage(tabId) {
-    return this.pdfPages.get(tabId) ?? 1
+    return this.sessionPool.getPdfPage(tabId)
   }
 
   savePdfPage(tabId, page) {
-    if (typeof tabId !== 'string' || tabId === '' || !Number.isFinite(page) || page < 1) return
-    this.pdfPages.set(tabId, Math.trunc(page))
+    this.sessionPool.savePdfPage(tabId, page)
   }
 
   #shouldAutoSelectOpened() {
@@ -4369,117 +3941,5 @@ export class WorkbenchStore {
       ahead: status.ahead,
       behind: status.behind,
     }
-  }
-}
-
-/**
- * The resident workspace stores, ordered least recently used first.
- *
- * One store holds the whole file tree, the tab list and the git snapshot of
- * its workspace, so keeping one per visited workspace grows the memory
- * without bound. Only the most recent workspaces stay resident; an older one
- * is deactivated and dropped. Its persisted state (expanded folders, open
- * tabs, dock geometry) survives, so re-entering the workspace restores it.
- *
- * A workspace whose Session is still mounted keeps its store: the mounted
- * body would lose its in-memory state when the store disappears.
- */
-export class StoreCache {
-  /**
-   * @param {{ limit?: number, isMounted?: (sessionId: string) => boolean }} [options]
-   */
-  constructor(options = {}) {
-    this.limit = Number.isInteger(options.limit) && options.limit > 0 ? options.limit : 3
-    this.isMounted = typeof options.isMounted === 'function' ? options.isMounted : () => false
-    /** workspace key → store, in least-recently-used order. */
-    this.stores = new Map()
-    /** workspace key → the Sessions that share that store. */
-    this.sessions = new Map()
-  }
-
-  /** How many stores are resident. */
-  get size() {
-    return this.stores.size
-  }
-
-  /** The store of one workspace key, moved to the most recent slot. */
-  get(key) {
-    const store = this.stores.get(key)
-    if (store === undefined) return undefined
-    this.stores.delete(key)
-    this.stores.set(key, store)
-    return store
-  }
-
-  /**
-   * Remember that one Session uses the store of one workspace key.
-   * A workspace can be shared by several Sessions; every one of them must be
-   * known before the store may be evicted.
-   * @param {string} key workspace key
-   * @param {string} sessionId the Session that uses the store
-   */
-  claim(key, sessionId) {
-    if (typeof sessionId !== 'string' || sessionId === '') return
-    const sessions = this.sessions.get(key)
-    if (sessions === undefined) this.sessions.set(key, new Set([sessionId]))
-    else sessions.add(sessionId)
-  }
-
-  /**
-   * Remember the store of one workspace key and the Session that uses it.
-   * @param {string} key workspace key
-   * @param {any} store the workspace store
-   * @param {string} sessionId the Session that uses it
-   * @param {{ evict?: boolean }} [options] `evict: false` keeps the cache as
-   *   it is; the caller evicts later (outside a render).
-   */
-  set(key, store, sessionId, options = {}) {
-    this.stores.delete(key)
-    this.stores.set(key, store)
-    this.claim(key, sessionId)
-    if (options.evict !== false) this.evict()
-    if (process.env.NODE_ENV !== 'production' && perfCounters !== null) perfCounters.stores = this.stores.size
-    return store
-  }
-
-  /**
-   * Drop the least recently used stores until the cache fits its limit.
-   *
-   * A workspace that still has a mounted Session keeps its store, and so does
-   * a store with unsaved edits: the persisted workspace state does not carry
-   * the draft, so evicting it would lose the content silently (PRD-v4 review
-   * R1).
-   */
-  evict() {
-    if (this.stores.size <= this.limit) return
-    for (const [key, store] of [...this.stores]) {
-      if (this.stores.size <= this.limit) break
-      const sessions = this.sessions.get(key)
-      const alive = sessions !== undefined && [...sessions].some(id => this.isMounted(id))
-      if (alive) continue
-      // A store with unsaved edits keeps its buffer: the persisted workspace
-      // state does not carry the draft, so evicting it would lose the
-      // content silently.
-      const tabs = store?.state?.tabs ?? []
-      if (tabs.some(tab => tab.dirty === true)) continue
-      // An evicted store is gone for good: its timers have to stop. A store
-      // that is only paused (`deactivate`) keeps the language-server poll
-      // running, so every visited workspace would poll for ever.
-      if (typeof store.dispose === 'function') store.dispose()
-      else store.deactivate()
-      this.stores.delete(key)
-      this.sessions.delete(key)
-    }
-  }
-
-  /** Deactivate and drop every store (plugin teardown). */
-  clear() {
-    for (const store of this.stores.values()) {
-      if (typeof store.dispose === 'function') store.dispose()
-      else store.deactivate()
-    }
-    this.stores.clear()
-    this.sessions.clear()
-    if (process.env.NODE_ENV !== 'production' && perfCounters !== null) perfCounters.stores = 0
   }
 }

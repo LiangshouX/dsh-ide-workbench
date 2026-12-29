@@ -35,8 +35,8 @@ export interface EditorSeam {
   /** Register commands (context menu / command palette). Returns the undo. */
   registerCommands(items: CommandItem[]): () => void
 
-  /** Subscribe to the changes of the open document. Returns the unsubscribe. */
-  onDocument(cb: (doc: DocumentInfo) => void): () => void
+  /** Subscribe to the changes of the open document (`null` when no text file is active). Returns the unsubscribe. */
+  onDocument(cb: (doc: DocumentInfo | null) => void): () => void
 
   /** Scroll the editor to a position of a file. */
   reveal(absolutePath: string, line: number, column?: number): void
@@ -93,11 +93,11 @@ export interface CommandItem {
  * Proxy that resolves the properties at the moment of the access.
  */
 export interface CmRuntime {
-  state: Record<string, unknown>
-  view: Record<string, unknown>
-  commands: Record<string, unknown>
-  language: Record<string, unknown>
-  search: Record<string, unknown>
-  autocomplete: Record<string, unknown>
-  lsp?: Record<string, unknown>
+  readonly state: Record<string, unknown>
+  readonly view: Record<string, unknown>
+  readonly language: Record<string, unknown>
+  readonly autocomplete: Record<string, unknown>
+  readonly lint: Record<string, unknown>
+  readonly commands: Record<string, unknown>
+  readonly search: Record<string, unknown>
 }

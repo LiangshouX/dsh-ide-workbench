@@ -25,10 +25,10 @@ export const CSS = `/*__DSH_FONT_CSS__*/
   --iwb-divider: var(--dsw-alias-border-l2, #3b424e);
   --iwb-fg: var(--dsw-alias-label-primary, #ccd2da);
   --iwb-muted: var(--dsw-alias-label-secondary, #8a93a1);
-  --iwb-accent: var(--dsw-alias-brand-primary, #4c9aff);
-  --iwb-error: var(--dsw-alias-state-error-primary, #e2686f);
-  --iwb-success: var(--dsw-alias-state-success-primary, #4fb477);
-  --iwb-warn: var(--dsw-alias-state-warn-primary, #d7a24a);
+  --iwb-accent: var(--dsw-alias-brand-primary, light-dark(#0b63ce, #4c9aff));
+  --iwb-error: var(--dsw-alias-state-error-primary, light-dark(#c42b3b, #e2686f));
+  --iwb-success: var(--dsw-alias-state-success-primary, light-dark(#18794e, #4fb477));
+  --iwb-warn: var(--dsw-alias-state-warn-primary, light-dark(#945d00, #d7a24a));
   /* ── smart-code surfaces (THEME-01 / THEME-02 / THEME-03) ─────────────────
      The completion popup, the hover card, the signature help and the
      reference panel used to carry a fixed dark palette, so they kept a
@@ -195,18 +195,28 @@ export const CSS = `/*__DSH_FONT_CSS__*/
   --iwb-syn-invalid-dark: color-mix(in oklab, #ee564a 74%, var(--iwb-fg) 26%);
   --iwb-syn-invalid: light-dark(var(--iwb-syn-invalid-light), var(--iwb-syn-invalid-dark));
   --iwb-sidebar: var(--dsw-specific-sidebar-fill, #181b21);
-  --iwb-mod: #4c9aff;
-  --iwb-add: #4fb477;
-  --iwb-del: #e2686f;
-  --iwb-conflict: #e2686f;
-  /* JetBrains default VCS highlights (IntelliJ Light / Darcula semantics). */
-  --iwb-git-untracked: #e2686f;
-  --iwb-git-added: #4fb477;
-  --iwb-git-modified: #4c9aff;
-  --iwb-git-deleted: #e2686f;
-  --iwb-git-conflict: #f14c4c;
-  --iwb-git-ignored: #b08b4f;
-  --iwb-excluded-bg: rgba(176, 139, 79, .16);
+  /* Semantic VCS, Diff and Commit-Graph tokens tuned for WCAG AA (>= 4.5:1)
+     across both light (#ffffff / #f3f4f6) and dark (#15171c / #22262e) themes
+     via CSS Color 5 light-dark() driven by the host color-scheme. */
+  --iwb-mod: light-dark(#0b63ce, #4c9aff);
+  --iwb-add: light-dark(#18794e, #4fb477);
+  --iwb-del: light-dark(#c42b3b, #e2686f);
+  --iwb-conflict: light-dark(#b91c1c, #f16363);
+  --iwb-git-untracked: light-dark(#c42b3b, #e2686f);
+  --iwb-git-added: light-dark(#18794e, #4fb477);
+  --iwb-git-modified: light-dark(#0b63ce, #4c9aff);
+  --iwb-git-deleted: light-dark(#c42b3b, #e2686f);
+  --iwb-git-conflict: light-dark(#b91c1c, #f16363);
+  --iwb-git-ignored: light-dark(#8a5a00, #d4a65a);
+  --iwb-excluded-bg: color-mix(in srgb, var(--iwb-git-ignored) 16%, transparent);
+  --iwb-graph-0: light-dark(#0b63ce, #4c9aff);
+  --iwb-graph-1: light-dark(#9a5b00, #f5a623);
+  --iwb-graph-2: light-dark(#5b3fd4, #8b7bff);
+  --iwb-graph-3: light-dark(#18794e, #36b37e);
+  --iwb-graph-4: light-dark(#c42b48, #ff6b81);
+  --iwb-graph-5: light-dark(#006d84, #00b8d9);
+  --iwb-graph-6: light-dark(#8b35a8, #c678dd);
+  --iwb-graph-7: light-dark(#8a5600, #e0a458);
   /* The type of the workbench (PRD-v8 TYP-01).
      The Latin faces come first and the CJK faces last: a Latin face has no
      CJK glyphs, so the browser walks the list on its own for every script.
@@ -236,9 +246,6 @@ export const CSS = `/*__DSH_FONT_CSS__*/
   overflow: hidden;
   display: flex;
   flex-direction: column;
-  min-width: 0;
-  min-height: 0;
-  overflow: hidden;
   background: var(--iwb-bg);
   color: var(--iwb-fg);
   font-family: var(--iwb-font);
@@ -1069,9 +1076,6 @@ export const CSS = `/*__DSH_FONT_CSS__*/
 .iwb-file-row .iwb-file-stat { margin-left: auto; display: flex; gap: 5px; font-size: 10.5px; font-variant-numeric: tabular-nums; }
 .iwb-additions { color: var(--iwb-add); }
 .iwb-deletions { color: var(--iwb-del); }
-.iwb-file-row .iwb-row-actions { display: none; margin-left: auto; gap: 2px; }
-.iwb-file-row:hover .iwb-row-actions { display: flex; }
-.iwb-file-row:hover .iwb-file-stat { display: none; }
 
 .iwb-diff { flex: 1; min-height: 0; display: flex; flex-direction: column; }
 /* The single scroll surface of the unified view (and of the empty state).
@@ -1104,14 +1108,14 @@ export const CSS = `/*__DSH_FONT_CSS__*/
    keeps the fallback width (no measurement) at the width of the surface. */
 .iwb-diff-inner { position: relative; min-width: 100%; }
 .iwb-diff-row { display: flex; height: 20px; white-space: pre; }
-.iwb-diff-row.iwb-add { background: rgba(79, 180, 119, .12); }
-.iwb-diff-row.iwb-del { background: rgba(226, 104, 111, .12); }
+.iwb-diff-row.iwb-add { background: color-mix(in srgb, var(--iwb-add) 14%, transparent); }
+.iwb-diff-row.iwb-del { background: color-mix(in srgb, var(--iwb-del) 14%, transparent); }
 .iwb-diff-row .iwb-diff-gutter {
   width: 22px; flex: 0 0 22px; display: flex; align-items: center; justify-content: center; color: var(--iwb-muted);
   cursor: pointer; user-select: none; font-size: 11px;
 }
-.iwb-diff-row.iwb-add:hover .iwb-diff-gutter { color: var(--iwb-add); background: rgba(79, 180, 119, .2); }
-.iwb-diff-row.iwb-del:hover .iwb-diff-gutter { color: var(--iwb-del); background: rgba(226, 104, 111, .2); }
+.iwb-diff-row.iwb-add:hover .iwb-diff-gutter { color: var(--iwb-add); background: color-mix(in srgb, var(--iwb-add) 22%, transparent); }
+.iwb-diff-row.iwb-del:hover .iwb-diff-gutter { color: var(--iwb-del); background: color-mix(in srgb, var(--iwb-del) 22%, transparent); }
 .iwb-diff-num {
   width: 44px; flex: 0 0 44px; text-align: right; padding-right: 8px; color: var(--iwb-muted); opacity: .6;
   font-variant-numeric: tabular-nums; user-select: none;
@@ -1128,8 +1132,8 @@ export const CSS = `/*__DSH_FONT_CSS__*/
 .iwb-diff-row.iwb-selected { outline: 1px solid color-mix(in srgb, var(--iwb-accent) 55%, transparent); background: color-mix(in srgb, var(--iwb-accent) 22%, transparent) !important; }
 .iwb-diff-row.iwb-diff-find, .iwb-diff-side.iwb-diff-find { outline: 1px solid rgba(215,162,74,.65); outline-offset: -1px; }
 .iwb-diff-row.iwb-diff-find-active, .iwb-diff-side.iwb-diff-find-active { outline: 2px solid var(--iwb-accent); outline-offset: -2px; background: var(--iwb-surface-selected); }
-.iwb-word-add { background: rgba(79, 180, 119, .38); border-radius: 2px; }
-.iwb-word-del { background: rgba(226, 104, 111, .38); border-radius: 2px; }
+.iwb-word-add { background: color-mix(in srgb, var(--iwb-add) 32%, transparent); border-radius: 2px; }
+.iwb-word-del { background: color-mix(in srgb, var(--iwb-del) 32%, transparent); border-radius: 2px; }
 .iwb-diff-hunk { display: flex; align-items: center; height: 22px; background: var(--iwb-surface-hover); color: var(--iwb-muted); font-size: 11.5px; }
 .iwb-diff-collapsed {
   display: flex; align-items: center; justify-content: center; height: 20px; cursor: pointer;
@@ -1156,8 +1160,8 @@ export const CSS = `/*__DSH_FONT_CSS__*/
    other half around - there is no other half inside this row. overflow: hidden
    only clips the estimation error of the measurement. */
 .iwb-diff-side-cell { display: flex; flex: 1 1 auto; height: 20px; min-width: 0; white-space: pre; overflow: hidden; border-right: 1px solid var(--iwb-border); }
-.iwb-diff-side-cell.iwb-add { background: rgba(79, 180, 119, .12); }
-.iwb-diff-side-cell.iwb-del { background: rgba(226, 104, 111, .12); }
+.iwb-diff-side-cell.iwb-add { background: color-mix(in srgb, var(--iwb-add) 14%, transparent); }
+.iwb-diff-side-cell.iwb-del { background: color-mix(in srgb, var(--iwb-del) 14%, transparent); }
 .iwb-diff-side-cell.iwb-blank { background: var(--iwb-surface-hover); }
 .iwb-diff-side .iwb-diff-num { width: 44px; flex: 0 0 44px; }
 .iwb-diff-side-head { display: flex; align-items: center; gap: 6px; height: 24px; padding: 0 10px; color: var(--iwb-muted); font-size: 11px; background: var(--iwb-panel); border-bottom: 1px solid var(--iwb-border); }
@@ -1232,24 +1236,7 @@ export const CSS = `/*__DSH_FONT_CSS__*/
 .iwb-git-row .iwb-author, .iwb-git-row .iwb-date { color: var(--iwb-muted); font-size: 11px; }
 .iwb-git-graph { height: 100%; display: flex; align-items: center; }
 .iwb-git-empty { padding: 24px; text-align: center; color: var(--iwb-muted); }
-.iwb-git-detail {
-  flex: 0 0 auto; max-height: 42%; overflow: auto; border-top: 1px solid var(--iwb-border);
-  background: var(--iwb-panel); padding: 6px 10px 8px;
-}
-.iwb-git-detail-head { display: flex; align-items: center; gap: 6px; }
-.iwb-git-detail-subject { font-weight: 600; font-size: 12.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.iwb-git-detail-meta { display: flex; gap: 10px; flex-wrap: wrap; color: var(--iwb-muted); font-size: 11px; margin-top: 3px; }
-.iwb-git-detail-sha { font-family: var(--iwb-mono); color: var(--iwb-accent); }
 .iwb-git-detail-dim { opacity: .75; }
-.iwb-git-detail-body { margin: 6px 0 0; white-space: pre-wrap; color: var(--iwb-muted); font-size: 11.5px; font-family: var(--iwb-font); }
-.iwb-git-detail-foot { display: flex; align-items: center; gap: 10px; margin-top: 6px; font-size: 11px; }
-.iwb-git-detail-hint { color: var(--iwb-muted); margin-left: auto; }
-.iwb-git-files { display: flex; flex-direction: column; gap: 1px; margin-top: 6px; max-height: 120px; overflow: auto; }
-.iwb-git-file {
-  display: flex; align-items: center; gap: 6px; width: 100%; text-align: left; padding: 2px 6px; border-radius: 4px;
-  font-size: 11.5px; color: var(--iwb-fg);
-}
-.iwb-git-file:hover { background: var(--iwb-surface-active); }
 .iwb-git-file-name { font-family: var(--iwb-mono); }
 
 .iwb-term { display: flex; flex-direction: column; height: 100%; min-height: 0; }
@@ -1450,13 +1437,6 @@ export const CSS = `/*__DSH_FONT_CSS__*/
   outline-offset: 2px;
 }
 .iwb-settings-value { color: var(--iwb-muted); font-size: 13px; }
-/* A block of related fields: the numbers keep their own label above them
-   and the block takes a third of the height of one row per number. */
-.iwb-settings-subgroup { padding: 10px 0 4px; }
-.iwb-settings-subgroup-title {
-  margin-bottom: 8px; color: var(--iwb-muted); font-size: 11px; font-weight: 600;
-  letter-spacing: .04em; text-transform: uppercase;
-}
 .iwb-settings-fields {
   display: grid; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr));
   gap: 12px 20px;
@@ -1582,6 +1562,7 @@ export const CSS = `/*__DSH_FONT_CSS__*/
 }
 .iwb-settings-badge-changed { color: var(--iwb-accent); }
 .iwb-settings-badge-deferred { color: var(--iwb-warn); }
+.iwb-settings-badge-external { color: var(--iwb-accent); }
 .iwb-settings-badge-danger { color: var(--iwb-error); }
 .iwb-settings-badge-failed { color: var(--iwb-error); }
 .iwb-settings-reset-row {
@@ -1760,7 +1741,7 @@ export const CSS = `/*__DSH_FONT_CSS__*/
 .iwb-project-choice-text { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 1px; }
 .iwb-project-choice-text b { font-size: 12.5px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .iwb-project-choice-path { color: var(--iwb-muted); font-size: 10.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.iwb-project-repo-badge { font-size: 9.5px; color: var(--iwb-git-add, #57a86b); border: 1px solid currentColor; border-radius: 999px; padding: 1px 6px; flex: 0 0 auto; }
+.iwb-project-repo-badge { font-size: 9.5px; color: var(--iwb-git-added); border: 1px solid currentColor; border-radius: 999px; padding: 1px 6px; flex: 0 0 auto; }
 .iwb-project-current-badge { font-size: 9.5px; color: var(--iwb-accent); border: 1px solid currentColor; border-radius: 999px; padding: 1px 6px; flex: 0 0 auto; }
 .iwb-project-empty { padding: 10px 8px; color: var(--iwb-muted); font-size: 11.5px; }
 .iwb-sidebar-open {

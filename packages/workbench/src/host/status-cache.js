@@ -44,17 +44,35 @@ export const STATUS_WATCH_IDLE_MS = 90_000
 const SWEEP_INTERVAL_MS = 30_000
 
 /**
- * Whether a path of an event belongs to the repository itself.
+ * Whether a path of an event belongs to Git's internal book-keeping rather
+ * than a user-observable repository state change.
  *
- * Git writes into `.git` (the index, the locks), and the work tree of the
- * repository contains that directory: without this filter the snapshot would
- * mark its own repository as changed and the refresh would run for ever.
+ * `git status` touches `.git/index` (racy-clean timestamps) and temporary
+ * `*.lock` files, so treating `.git/index` or `.git/objects/**` as work-tree
+ * changes would self-trigger an infinite status loop. Conversely, commits,
+ * branch checkouts, pulls, resets and merges move `.git/HEAD`, `.git/refs/**`
+ * or `*_HEAD` markers — never written by `git status` — so letting those
+ * invalidate the cache makes embedded-terminal Git commands reflect immediately
+ * instead of waiting for the 15 s fallback timer.
  * @param {string} filename the path of the event, relative to the watch
- * @returns {boolean} true when the path is inside `.git`
+ * @returns {boolean} true when the event must be ignored
  */
 function isRepositoryInternal(filename) {
   if (typeof filename !== 'string' || filename === '') return false
-  return filename.split(/[\\/]/)[0] === '.git'
+  const parts = filename.split(/[\\/]/)
+  if (parts[0] !== '.git') return false
+  if (filename.endsWith('.lock')) return true
+  if (parts.length === 2 && (
+    parts[1] === 'HEAD'
+    || parts[1] === 'packed-refs'
+    || parts[1] === 'MERGE_HEAD'
+    || parts[1] === 'REBASE_HEAD'
+    || parts[1] === 'CHERRY_PICK_HEAD'
+  )) {
+    return false
+  }
+  if (parts[1] === 'refs') return false
+  return true
 }
 
 /**

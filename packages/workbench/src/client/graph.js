@@ -8,7 +8,16 @@
  * only needs `before`, `after`, `primary`, `mergeLanes` and `edges`.
  */
 
-export const GRAPH_COLORS = ['#4c9aff', '#f5a623', '#8b7bff', '#36b37e', '#ff6b81', '#00b8d9', '#c678dd', '#e0a458']
+export const GRAPH_COLORS = [
+  'var(--iwb-graph-0, #4c9aff)',
+  'var(--iwb-graph-1, #f5a623)',
+  'var(--iwb-graph-2, #8b7bff)',
+  'var(--iwb-graph-3, #36b37e)',
+  'var(--iwb-graph-4, #ff6b81)',
+  'var(--iwb-graph-5, #00b8d9)',
+  'var(--iwb-graph-6, #c678dd)',
+  'var(--iwb-graph-7, #e0a458)',
+]
 
 /** Index of the lane currently waiting for `hash` (skipping `except`), or -1. */
 function laneWith(lanes, hash, except = -1) {

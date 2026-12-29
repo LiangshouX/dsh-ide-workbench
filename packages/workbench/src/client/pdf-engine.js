@@ -13,6 +13,7 @@
  */
 import * as pdfjs from 'pdfjs-dist/build/pdf.min.mjs'
 import workerSource from 'virtual:pdf-worker'
+import { httpUrl } from './api.js'
 
 /** How long a worker may take before the viewer gives up on it. */
 const WORKER_START_TIMEOUT_MS = 15_000
@@ -20,19 +21,52 @@ const WORKER_START_TIMEOUT_MS = 15_000
 /** The marker the worker posts once its own module has been evaluated. */
 const WORKER_READY = 'iwb-pdf-worker-ready'
 
+let cachedWorkerCode = null
+let inflightWorkerCode = null
+
 /**
- * Start one PDF worker from the bundled source.
+ * Resolve the PDF.js worker module source.
+ *
+ * In production `workerSource` is the Host asset route (`/ide-workbench/assets/pdf.worker.mjs`),
+ * fetched once on the first PDF open and cached for the session. In isolated unit
+ * tests where `virtual:pdf-worker` is aliased to inline stub source code, the
+ * string is returned directly without a network fetch.
+ * @returns {Promise<string>}
+ */
+async function loadWorkerCode() {
+  if (typeof workerSource === 'string' && !workerSource.startsWith('/') && !workerSource.startsWith('ide-workbench/')) {
+    return workerSource
+  }
+  if (cachedWorkerCode !== null) return cachedWorkerCode
+  if (inflightWorkerCode === null) {
+    const assetUrl = httpUrl(String(workerSource).replace(/^\/+/, '')).href
+    inflightWorkerCode = fetch(assetUrl, { credentials: 'same-origin' })
+      .then(async (response) => {
+        if (!response.ok) throw new Error(`PDF worker HTTP ${response.status}`)
+        const code = await response.text()
+        cachedWorkerCode = code
+        return code
+      })
+      .finally(() => {
+        inflightWorkerCode = null
+      })
+  }
+  return inflightWorkerCode
+}
+
+/**
+ * Start one PDF worker from the resolved worker source.
  *
  * PDF.js's own `workerSrc` machinery fetches the worker as a module URL and
- * falls back to a same-origin wrapper for blob URLs. The workbench cannot
- * serve that URL, so the worker is created here and handed to
- * `PDFWorker.create({ port })` - the same shape the host's own document
- * preview uses.
+ * falls back to a same-origin wrapper for blob URLs. Creating the Blob worker
+ * after an authenticated `fetch` guarantees reverse-proxy / Desktop forwarding
+ * compatibility while keeping the 1.24 MiB worker out of `dist/client.js`.
  * @returns {Promise<{ worker: Worker, bridge: object, url: string }>} the running worker
  */
 async function startWorker() {
+  const resolvedSource = await loadWorkerCode()
   const url = URL.createObjectURL(new Blob([
-    workerSource,
+    resolvedSource,
     `\nself.postMessage({ type: ${JSON.stringify(WORKER_READY)} });\n`,
   ], { type: 'text/javascript' }))
   let worker

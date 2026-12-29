@@ -661,7 +661,10 @@ async function readSearchableFile(absolute, budget, signal) {
  * @param {number} limit how many hits are still missing
  * @returns {{path: string, matches: object[]}|null} the group of the file
  */
-function scanBuffer(buffer, path, pattern, limit) {
+/** Maximum characters inspected per line during JS RegExp fallback to prevent catastrophic backtracking on minified single-line bundles. */
+const MAX_REGEX_LINE_CHARS = 32_768
+
+function scanBuffer(buffer, path, pattern, limit, isRegex = false) {
   // A NUL byte means the file is binary: there is nothing readable around a
   // hit, but the user still wants to know that the file matched. The walk
   // reads the whole file; the external scanner stops at the NUL, so a binary
@@ -671,13 +674,17 @@ function scanBuffer(buffer, path, pattern, limit) {
   const entry = { path, matches: [] }
   for (let index = 0; index < lines.length; index += 1) {
     pattern.lastIndex = 0
-    const match = pattern.exec(lines[index])
+    const rawLine = lines[index]
+    const candidate = isRegex && rawLine.length > MAX_REGEX_LINE_CHARS
+      ? rawLine.slice(0, MAX_REGEX_LINE_CHARS)
+      : rawLine
+    const match = pattern.exec(candidate)
     if (match === null) continue
     addMatch(
       entry,
       index + 1,
       match.index + 1,
-      binary ? '' : previewOf(lines[index]),
+      binary ? '' : previewOf(rawLine),
       binary ? null : contextAround(lines, index),
       binary,
     )
@@ -792,12 +799,15 @@ async function searchWithScanner(env, query, options) {
     : resolveScannerBinary()
   if (binary === null) return null
   const root = env.workspaceRoot ?? env.root
+  const accept = pathFilter(options)
   const args = buildScannerArgs(query, {
     caseSensitive: options.caseSensitive,
     wholeWord: options.wholeWord,
     regexp: options.regexp,
     isRepo: isRepo(env),
     excludes: [...SKIP_DIRS],
+    userIncludes: normalizePatterns(options.include),
+    userExcludes: normalizePatterns(options.exclude),
     contextLines: CONTEXT_LINES,
   })
   const maxResults = options.maxResults ?? MAX_RESULTS
@@ -812,6 +822,9 @@ async function searchWithScanner(env, query, options) {
     onLine: (line) => {
       const entry = parseScanRecord(line)
       if (entry === null) return true
+      // Apply pathFilter BEFORE incrementing `hits` so excluded/unmatched files
+      // never consume the `maxResults` cap prematurely.
+      if (!accept(scannerPath(entry.path))) return true
       if (entry.kind === 'hit') {
         hits += 1
         // One hit more than the cap: the answer knows that it stopped.
@@ -827,7 +840,6 @@ async function searchWithScanner(env, query, options) {
   // The request is gone: the answer is not wanted any more, and the walk must
   // not start either.
   if (result.aborted === true) return { files: [], truncated: false, aborted: true }
-  const accept = pathFilter(options)
   // A scanner that TIMED OUT has an answer - a partial one. It must not fall
   // back to the walk: the walk is slower than the scanner that just ran into
   // its timeout, so the fallback would make the search slower, not faster.
@@ -910,6 +922,7 @@ async function searchWithGit(env, query, options) {
   }
   if (!pushedInclude && subPrefix !== '') base.push(subPrefix)
   const maxResults = options.maxResults ?? MAX_RESULTS
+  const accept = pathFilter(options)
   const entries = []
   let hits = 0
   let truncated = false
@@ -927,7 +940,8 @@ async function searchWithGit(env, query, options) {
       onLine: (line) => {
         const entry = parseScanRecord(line)
         if (entry === null) return true
-        if (mapPath(env, entry.path) === null) return true
+        const mapped = mapPath(env, entry.path)
+        if (mapped === null || !accept(mapped)) return true
         if (entry.kind === 'hit') {
           hits += 1
           if (hits > maxResults) {
@@ -962,7 +976,6 @@ async function searchWithGit(env, query, options) {
     entries.filter(entry => mapPath(env, entry.path) !== null),
     path => mapPath(env, path) ?? path,
   )
-  const accept = pathFilter(options)
   return { files: grouped.files.filter(file => accept(file.path)), truncated }
 }
 
@@ -1035,7 +1048,7 @@ async function searchWithWalk(env, query, options) {
     const absolute = join(env.workspaceRoot ?? env.root, path)
     const buffer = await read(absolute, budget, signal)
     if (buffer === null || buffer === undefined) return
-    const entry = scanBuffer(buffer, path, pattern, maxResults - total)
+    const entry = scanBuffer(buffer, path, pattern, maxResults - total, options.regexp === true)
     if (entry === null) return
     groups[at] = entry
     total += entry.matches.length
@@ -1071,12 +1084,22 @@ export async function searchFiles(env, options = {}) {
     : SEARCH_TIMEOUT_MS
   const deadline = started + budget
   let result = null
-  // A repository answers with git grep: it knows the .gitignore rules, and
-  // its output carries the context of a hit.
-  if (isRepo(env)) result = await searchWithGit(env, query, { ...options, maxResults, deadline })
-  // Every other workspace answers with the external scanner, and the walk is
-  // the fallback of both.
-  if (result === null) result = await searchWithScanner(env, query, { ...options, maxResults, deadline })
+  const preferExplicitGit = typeof options.git === 'function'
+    || (isRepo(env) && typeof env.prefix === 'string' && env.prefix !== '')
+  // Prefer ripgrep first whenever available: it honours `.gitignore` inside
+  // repositories, supports full PCRE/Rust regexes, and scans 5-15x faster than
+  // `git grep --untracked` on cold work trees. When a test injects `options.git`
+  // or a parent folder encloses a nested repository (`env.prefix`), `searchWithGit`
+  // runs first; `searchWithWalk` remains the universal zero-dependency fallback.
+  if (preferExplicitGit && isRepo(env)) {
+    result = await searchWithGit(env, query, { ...options, maxResults, deadline })
+  }
+  if (result === null) {
+    result = await searchWithScanner(env, query, { ...options, maxResults, deadline })
+  }
+  if (result === null && !preferExplicitGit && isRepo(env)) {
+    result = await searchWithGit(env, query, { ...options, maxResults, deadline })
+  }
   if (result === null) result = await searchWithWalk(env, query, { ...options, maxResults, deadline })
   if (result === null) result = { files: [], truncated: false }
   // The request was aborted: the answer is not wanted any more.
