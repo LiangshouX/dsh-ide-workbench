@@ -84,7 +84,58 @@ export function withoutCommitCharacters(option) {
 }
 
 /**
- * The answer of the server, made faithful.
+ * Compute a deterministic CodeMirror `boost` (-90..+90) for a language-server
+ * completion option so prefix matches, camelCase initials, and the server's
+ * own semantic `sortText` / `preselect` priority outrank noisy mid-word
+ * substring matches (e.g. `import` / `ImportError` well above `RuntimeError`
+ * when typing `im`).
+ *
+ * @param {any} option the completion option
+ * @param {string} typedPrefix the identifier prefix before the cursor
+ * @param {number} rankBoost 0..14 derived from the server's `sortText` rank
+ * @returns {number} integer boost in [-90, 90]
+ */
+export function completionBoostFor(option, typedPrefix, rankBoost = 0) {
+  const base = Number.isFinite(option?.boost) ? option.boost : 0
+  const rawLabel = typeof option?.displayLabel === 'string' && option.displayLabel !== ''
+    ? option.displayLabel
+    : (typeof option?.label === 'string' ? option.label : '')
+  if (rawLabel === '') return base
+  let score = base + 10 + rankBoost
+  if (option?.preselect === true) score += 18
+  if (typeof typedPrefix === 'string' && typedPrefix !== '') {
+    const lowerPrefix = typedPrefix.toLowerCase()
+    const lowerLabel = rawLabel.toLowerCase()
+    const stripped = rawLabel.replace(/^_+/, '')
+    if (rawLabel === typedPrefix) {
+      score += 42
+    } else if (rawLabel.startsWith(typedPrefix)) {
+      score += 32
+    } else if (lowerLabel.startsWith(lowerPrefix)) {
+      score += 18
+    } else if (stripped !== rawLabel && stripped.toLowerCase().startsWith(lowerPrefix)) {
+      // Dunder / private symbols (`__import__`, `_impl`) sit below public prefix hits
+      score += 2
+    } else {
+      // Check camelCase / snake_case initialism match (e.g. `im` -> `isMounted` / `init_model`)
+      const initials = rawLabel
+        .split(/(?=[A-Z])|[_.-]+/)
+        .filter(Boolean)
+        .map(part => part[0]?.toLowerCase() ?? '')
+        .join('')
+      if (initials.startsWith(lowerPrefix)) {
+        score += 8
+      } else {
+        // Demote pure mid-word fuzzy noise (`Runt[im]eError` when typing `im`)
+        score -= 48
+      }
+    }
+  }
+  return Math.max(-90, Math.min(90, Math.round(score)))
+}
+
+/**
+ * The answer of the server, made faithful and semantically ranked.
  *
  * @param {any} result the answer of the completion source
  * @param {any} context the completion context
@@ -93,9 +144,35 @@ export function withoutCommitCharacters(option) {
 export function faithfulResult(result, context) {
   if (result === null || result === undefined) return result
   const range = clampCompletionRange({ from: result.from, to: result.to }, context)
-  const options = Array.isArray(result.options)
-    ? result.options.map(option => withoutCommitCharacters(option))
-    : result.options
+  const pos = context?.pos ?? range.to
+  const typedPrefix = typeof context?.state?.sliceDoc === 'function' && pos > range.from
+    ? context.state.sliceDoc(range.from, pos)
+    : ''
+  let options = result.options
+  if (Array.isArray(result.options)) {
+    const count = result.options.length
+    // Compute server sortText order once so local variables / parameters
+    // (`sortText: "0..."`) beat global builtins (`sortText: "9..."`).
+    const indices = result.options.map((_, idx) => idx)
+    indices.sort((i, j) => {
+      const a = result.options[i]
+      const b = result.options[j]
+      const sa = typeof a?.sortText === 'string' && a.sortText !== '' ? a.sortText : String(a?.label ?? '')
+      const sb = typeof b?.sortText === 'string' && b.sortText !== '' ? b.sortText : String(b?.label ?? '')
+      return sa < sb ? -1 : (sa > sb ? 1 : i - j)
+    })
+    const rankOf = new Int32Array(count)
+    for (let rank = 0; rank < count; rank += 1) {
+      rankOf[indices[rank]] = rank
+    }
+    options = result.options.map((rawOption, idx) => {
+      const clean = withoutCommitCharacters(rawOption)
+      if (clean === null || clean === undefined || typeof clean !== 'object') return clean
+      const rankBoost = count > 1 ? Math.round((1 - rankOf[idx] / (count - 1)) * 14) : 14
+      const boost = completionBoostFor(clean, typedPrefix, rankBoost)
+      return clean.boost === boost ? clean : { ...clean, boost }
+    })
+  }
   return { ...result, from: range.from, to: range.to, commitCharacters: undefined, options }
 }
 

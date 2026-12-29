@@ -63,8 +63,7 @@ export function codeintelExtensionSlots(activePath = '') {
     {
       key: 'autocomplete',
       priority: CODEINTEL_PRIORITY,
-      // `icons: false` keeps the popup free of the icon set of the library.
-      extensions: [autocompletion({ activateOnTyping: true, icons: false })],
+      extensions: [autocompletion({ activateOnTyping: true, icons: true, maxRenderedOptions: 80 })],
     },
     {
       key: 'lsp',

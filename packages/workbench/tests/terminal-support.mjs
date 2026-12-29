@@ -33,7 +33,7 @@ export async function loadTerminalModule() {
     await mkdir(dir, { recursive: true })
     // The file name differs from the other suites so they can run in
     // parallel.
-    const outfile = join(dir, 'terminal-support.mjs')
+    const outfile = join(dir, `terminal-support-${process.pid}.mjs`)
     await rm(outfile, { force: true })
     await build({
       absWorkingDir: root,

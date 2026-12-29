@@ -1165,7 +1165,11 @@ export function semanticStateAllowed(state) {
  * @returns {boolean} true when the server is ready and offers the feature
  */
 function capabilityAvailable(name) {
-  const capabilities = currentClient?.serverCapabilities ?? null
+  const activePath = typeof sessionStore?.activeDocumentPath === 'function'
+    ? sessionStore.activeDocumentPath()
+    : ''
+  const targetClient = (activePath !== '' ? clientForFile(activePath) : null) ?? currentClient
+  const capabilities = targetClient?.serverCapabilities ?? null
   if (capabilities === null) return false
   if (!capabilities[name]) return false
   const slice = sessionStore?.state?.lsp ?? null
@@ -1896,7 +1900,9 @@ function resetForNewServer() {
  * @param {any} store the workbench store
  */
 function watchServerProcess(store) {
-  const reported = store?.state?.lsp?.processId
+  const reported = typeof store?.primaryProcessId === 'function'
+    ? store.primaryProcessId()
+    : store?.state?.lsp?.processId
   if (!Number.isFinite(reported)) return
   const processId = reported
   if (processId === 0) {
@@ -2147,6 +2153,12 @@ function refreshLsp() {
  * @param {any} store the workbench store
  */
 export function configureLsp(store) {
+  const previousStore = sessionStore
+  if (previousStore !== null && previousStore !== undefined && previousStore !== store) {
+    try {
+      previousStore.lspSessionState?.('idle', '', 0)
+    } catch { /* ignore */ }
+  }
   sessionStore = store ?? null
   // The generation counts the sessions of this module: a load of the library
   // that arrives after the session was released must not start a new one.
@@ -2347,6 +2359,10 @@ export function lspExtensions(activePath = '') {
 
 function clearPooledClients() {
   for (const entry of pooledClients.values()) {
+    if (entry.retryTimer !== null && entry.retryTimer !== undefined) {
+      clearTimeout(entry.retryTimer)
+      entry.retryTimer = null
+    }
     try { entry.client.disconnect() } catch { /* ignore */ }
     try { entry.transport.close() } catch { /* ignore */ }
   }
@@ -2384,7 +2400,9 @@ export function ensurePooledLspClient({ scopeRoot, poolLanguage, force = false }
   if (store.state?.settings?.lsp?.servers?.[lang]?.enabled === false) return null
 
   // If the primary `currentClient` already covers this scopeRoot and language family, reuse it directly!
-  const primaryLang = canonicalPoolLang(store.state?.lsp?.languageId)
+  const primaryLang = canonicalPoolLang(
+    typeof store.primaryLanguageId === 'function' ? store.primaryLanguageId() : store.state?.lsp?.languageId,
+  )
   const primaryScope = sessionScopeRoot || sessionRoot
   if (currentClient !== null
     && (normalizeScopePath(primaryScope) === normalizeScopePath(scopeRoot) || isPathWithin(primaryScope, scopeRoot))
@@ -2396,6 +2414,9 @@ export function ensurePooledLspClient({ scopeRoot, poolLanguage, force = false }
     if (normalizeScopePath(existingEntry.scopeRoot) === normalizeScopePath(scopeRoot)
       && samePoolServerFamily(existingEntry.poolLanguage, lang)) {
       existingEntry.touchedAt = Date.now()
+      if (existingEntry.handshakeState === 'failed') {
+        reinitializePooledEntry(existingEntry)
+      }
       return existingEntry.client
     }
   }
@@ -2404,6 +2425,9 @@ export function ensurePooledLspClient({ scopeRoot, poolLanguage, force = false }
   const existing = pooledClients.get(key)
   if (existing !== undefined) {
     existing.touchedAt = Date.now()
+    if (existing.handshakeState === 'failed') {
+      reinitializePooledEntry(existing)
+    }
     return existing.client
   }
 
@@ -2442,26 +2466,6 @@ export function ensurePooledLspClient({ scopeRoot, poolLanguage, force = false }
   }
   const client = new library.LSPClient(config)
   watchSemanticRequests(client)
-  const transport = createLspTransport({
-    url: () => lspSocketUrl(scopeRoot, lang),
-    onOpen: (info) => {
-      if (info?.reopened === true) {
-        try {
-          client.disconnect()
-          client.timeout = HANDSHAKE_TIMEOUT_MS
-          client.connect(transport)
-          applyRequestBudget(client)
-        } catch { /* ignore */ }
-      }
-      bumpVersion()
-    },
-    onClose: () => { bumpVersion() },
-    onError: () => {},
-    onControl: (event) => { store?.lspControl?.(event) },
-  })
-  client.timeout = HANDSHAKE_TIMEOUT_MS
-  client.connect(transport)
-  applyRequestBudget(client)
   const entry = {
     key,
     scopeRoot,
@@ -2470,7 +2474,64 @@ export function ensurePooledLspClient({ scopeRoot, poolLanguage, force = false }
     transport,
     workspace,
     touchedAt: Date.now(),
+    handshakeState: 'starting',
+    handshakeDetail: '',
+    handshakeSince: Date.now(),
+    retries: 0,
+    retryTimer: null,
   }
+  const watchPooled = () => {
+    const hs = client?.initializing
+    if (!hs || typeof hs.then !== 'function') return
+    hs.then(
+      () => {
+        if (client?.initializing !== hs) return
+        entry.retries = 0
+        entry.handshakeState = 'ready'
+        entry.handshakeDetail = ''
+        entry.handshakeSince = 0
+        applyRequestBudget(client)
+        bumpVersion()
+      },
+      (err) => {
+        if (client?.initializing !== hs) return
+        const msg = failureMessage(err)
+        if (entry.retries < MAX_HANDSHAKE_RETRIES) {
+          entry.retries += 1
+          if (entry.retryTimer !== null) clearTimeout(entry.retryTimer)
+          entry.retryTimer = setTimeout(() => {
+            entry.retryTimer = null
+            if (!pooledClients.has(key)) return
+            reinitializePooledEntry(entry)
+          }, HANDSHAKE_RETRY_DELAY_MS)
+          entry.retryTimer.unref?.()
+          return
+        }
+        entry.handshakeState = 'failed'
+        entry.handshakeDetail = msg
+        entry.handshakeSince = 0
+        bumpVersion()
+      },
+    )
+  }
+  entry.watchPooled = watchPooled
+  const transport = createLspTransport({
+    url: () => lspSocketUrl(scopeRoot, lang),
+    onOpen: (info) => {
+      if (info?.reopened === true) {
+        reinitializePooledEntry(entry)
+      }
+      bumpVersion()
+    },
+    onClose: () => { bumpVersion() },
+    onError: () => {},
+    onControl: (event) => { store?.lspControl?.(event) },
+  })
+  entry.transport = transport
+  client.timeout = HANDSHAKE_TIMEOUT_MS
+  client.connect(transport)
+  applyRequestBudget(client)
+  watchPooled()
   pooledClients.set(key, entry)
   if (hostIsReachable()) {
     void call('lsp.start', {
@@ -2484,26 +2545,86 @@ export function ensurePooledLspClient({ scopeRoot, poolLanguage, force = false }
   return client
 }
 
-export function clientForFile(path) {
-  if (typeof path === 'string' && path !== '' && pooledClients.size > 0) {
-    const lang = canonicalPoolLang(languageIdForPath(path))
-    let best = null
-    let bestLen = -1
-    for (const entry of pooledClients.values()) {
-      if (samePoolServerFamily(entry.poolLanguage, lang) && isPathWithin(entry.scopeRoot, path)) {
-        const len = normalizeScopePath(entry.scopeRoot).length
-        if (len > bestLen) {
-          best = entry
-          bestLen = len
-        }
+function reinitializePooledEntry(entry) {
+  if (!entry?.client || !entry?.transport) return
+  try {
+    entry.client.disconnect()
+    entry.handshakeState = 'starting'
+    entry.handshakeDetail = ''
+    if (entry.handshakeSince === 0) entry.handshakeSince = Date.now()
+    entry.client.timeout = HANDSHAKE_TIMEOUT_MS
+    entry.client.connect(entry.transport)
+    applyRequestBudget(entry.client)
+    entry.watchPooled?.()
+    bumpVersion()
+  } catch { /* ignore */ }
+}
+
+function findPooledEntryForFile(path) {
+  if (typeof path !== 'string' || path === '' || pooledClients.size === 0) return null
+  const lang = canonicalPoolLang(languageIdForPath(path))
+  let best = null
+  let bestLen = -1
+  for (const entry of pooledClients.values()) {
+    if (samePoolServerFamily(entry.poolLanguage, lang) && isPathWithin(entry.scopeRoot, path)) {
+      const len = normalizeScopePath(entry.scopeRoot).length
+      if (len > bestLen) {
+        best = entry
+        bestLen = len
       }
     }
-    if (best !== null) {
-      best.touchedAt = Date.now()
-      return best.client
+  }
+  return best
+}
+
+export function clientForFile(path) {
+  const pooled = findPooledEntryForFile(path)
+  if (pooled !== null) {
+    pooled.touchedAt = Date.now()
+    return pooled.client
+  }
+  if (currentClient === null) return null
+  if (typeof path === 'string' && path !== '') {
+    const fileLang = canonicalPoolLang(languageIdForPath(path))
+    const store = sessionStore
+    const primaryLang = canonicalPoolLang(
+      typeof store?.primaryLanguageId === 'function' ? store.primaryLanguageId() : store?.state?.lsp?.languageId,
+    )
+    if (primaryLang !== '' && fileLang !== '' && !samePoolServerFamily(primaryLang, fileLang)) {
+      return null
+    }
+    if (sessionScopeRoot !== '' && sessionRoot !== ''
+      && !sameRoot(sessionScopeRoot, sessionRoot)
+      && !isPathWithin(sessionScopeRoot, path)) {
+      return null
     }
   }
   return currentClient
+}
+
+/**
+ * Return the true client-side handshake status for whichever `LSPClient`
+ * (pooled or primary) owns `path`, so the status bar never reports `ready`
+ * while the active editor buffer's client is disconnected or failed.
+ */
+export function clientSessionForFile(path) {
+  const pooled = findPooledEntryForFile(path)
+  if (pooled !== null) {
+    return {
+      pooled: true,
+      state: pooled.handshakeState ?? 'starting',
+      detail: pooled.handshakeDetail ?? '',
+      since: pooled.handshakeSince ?? 0,
+      connected: pooled.client?.connected === true && pooled.client?.serverCapabilities !== null,
+    }
+  }
+  return {
+    pooled: false,
+    state: clientSessionState,
+    detail: clientSessionDetail,
+    since: clientSessionSince,
+    connected: currentClient?.connected === true && currentClient?.serverCapabilities !== null,
+  }
 }
 
 /**

@@ -287,6 +287,8 @@ function workspaceClass() {
       this.files = []
       /** @type {Map<string, any>} the files that were read for the references */
       this.requestCache = new Map()
+      /** True once the current `client.initializing` handshake resolved at least once. */
+      this.hasCompletedHandshake = false
     }
 
     /**
@@ -396,7 +398,20 @@ function workspaceClass() {
       // document is announced when the connection arrives (`connected()`).
       if (this.client.connected === false) return
       file.announced = true
+      this.trackHandshakeCompletion()
       this.client.didOpen(file)
+    }
+
+    trackHandshakeCompletion() {
+      const init = this.client?.initializing
+      if (init && typeof init.then === 'function') {
+        init.then(
+          () => { if (this.client?.initializing === init) this.hasCompletedHandshake = true },
+          () => {},
+        )
+      } else {
+        this.hasCompletedHandshake = true
+      }
     }
 
     /**
@@ -659,6 +674,7 @@ function workspaceClass() {
      * handshake goes out, PRD-v5 §4.2). Such a document is announced now.
      */
     connected() {
+      this.trackHandshakeCompletion()
       for (const file of this.files) {
         if (file.announced === true) continue
         const absolute = pathOfFileUri(file.uri)
@@ -666,6 +682,19 @@ function workspaceClass() {
         file.announced = true
         this.client.didOpen(file)
       }
+    }
+
+    disconnected() {
+      // If `client.disconnect()` replaced `client.initializing` before the
+      // previous handshake finished, any `didOpen` queued on that discarded
+      // promise never reached the transport or host. Reset `announced` so the
+      // next `connected()` re-announces open buffers on the fresh handshake.
+      if (!this.hasCompletedHandshake) {
+        for (const file of this.files) {
+          file.announced = false
+        }
+      }
+      this.hasCompletedHandshake = false
     }
 
     /**

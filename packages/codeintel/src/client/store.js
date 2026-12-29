@@ -26,8 +26,8 @@ import { call } from './api.js'
 import { baseName, isPathWithin, normalizeScopePath, sameScopePath } from './workspace-scope.js'
 import { DEFAULT_LSP_SETTINGS, LSP_LANGUAGE_IDS } from '../host/settings-defaults.js'
 import {
-  LSP_HOST_HEALTHY_STATES, ensurePooledLspClient, lspClient, reconnectLsp as reconnectLspSession,
-  releaseLspForStore, samePoolServerFamily, setLspLanguageHint,
+  LSP_HOST_HEALTHY_STATES, clientSessionForFile, ensurePooledLspClient, lspClient,
+  reconnectLsp as reconnectLspSession, releaseLspForStore, samePoolServerFamily, setLspLanguageHint,
 } from './lsp-session.js'
 import { pathOfFileUri } from './lsp-uri.js'
 import { applyWorkspaceEdit } from './diagnostics-actions.js'
@@ -288,6 +288,7 @@ export class CodeIntelStore {
     this.bootstrapPromise = null
     this.autoStartInFlight = new Set()
     this.activeFileScope = null
+    this.primaryLspSnapshot = null
     /**
      * Whether the listener of the visibility is registered.
      *
@@ -449,6 +450,7 @@ export class CodeIntelStore {
     this.bootstrapped = false
     this.bootstrapPromise = null
     this.activeFileScope = null
+    this.primaryLspSnapshot = null
     this.set({ root: '', scopeRoot: null, contractVersion: 0 })
   }
 
@@ -474,6 +476,7 @@ export class CodeIntelStore {
     this.set({ root, scopeRoot: typeof scopeRoot === 'string' && scopeRoot !== '' ? scopeRoot : null })
     if (this.bootstrapped && !sameScopePath(prevRoot, root)) {
       this.activeFileScope = null
+      this.primaryLspSnapshot = null
       if (root !== '') {
         void (async () => {
           await this.refreshLspStatus()
@@ -645,21 +648,32 @@ export class CodeIntelStore {
       }
     }
 
-    const hostState = this.state.lsp?.state ?? 'idle'
+    const primarySnap = this.primaryLspSnapshot ?? this.state.lsp ?? {}
+    const hostState = primarySnap.state ?? 'idle'
     const primaryRunning = ['starting', 'building', 'ready', 'restarting'].includes(hostState)
-    const primaryLang = canonicalRegistryLanguage(this.state.lsp?.languageId ?? '')
-    const primaryScope = this.state.lsp?.scopeRoot || root
+    const primaryLang = canonicalRegistryLanguage(primarySnap.languageId ?? '')
+    const primaryScope = primarySnap.scopeRoot || root
     const matchesPrimary = !primaryRunning || (
       samePoolServerFamily(primaryLang || langKey, langKey)
       && (sameScopePath(primaryScope, scopeRoot) || isPathWithin(primaryScope, scopeRoot))
     )
 
     if (matchesPrimary) {
+      const wasPooled = this.activeFileScope !== null
       this.activeFileScope = null
+      if (wasPooled) {
+        const primaryClient = clientSessionForFile('')
+        this.patch('lsp', {
+          clientState: primaryClient.state,
+          clientDetail: primaryClient.detail,
+          clientSince: primaryClient.since,
+        })
+      }
       if (primaryRunning) {
         if (this.state.lsp?.clientState === 'failed' || lspClient() === null) {
           try { reconnectLspSession() } catch { /* ignore */ }
         }
+        if (wasPooled) await this.refreshLspStatus()
         return
       }
       if (this.lspIndexDecision(root) === 'conservative') return
@@ -680,7 +694,13 @@ export class CodeIntelStore {
         const resources = this.state.lsp?.resources ?? await this.#lspResources(root)
         const force = outcome === 'build-forced' || memoryDecisionOf(resources) === 'tight'
         await this.#startServer(root, force)
-        try { reconnectLspSession() } catch { /* ignore */ }
+        // Do NOT re-disconnect an already-in-flight handshake (`'starting'`):
+        // the host holds `entry.handshake` and replays it to the spawned server.
+        // Only kick `reconnectLspSession()` if there is no client or the
+        // previous handshake exhausted retries (`'failed'`).
+        if (this.state.lsp?.clientState === 'failed' || lspClient() === null) {
+          try { reconnectLspSession() } catch { /* ignore */ }
+        }
         await this.refreshLspStatus()
       } finally {
         this.autoStartInFlight.delete(flightKey)
@@ -697,6 +717,20 @@ export class CodeIntelStore {
     const force = memoryDecisionOf(resources) === 'tight'
     ensurePooledLspClient({ scopeRoot, poolLanguage: langKey, force })
     await this.refreshLspStatus()
+  }
+
+  primaryProcessId() {
+    if (this.primaryLspSnapshot !== null && Number.isFinite(this.primaryLspSnapshot.processId)) {
+      return this.primaryLspSnapshot.processId
+    }
+    return this.state.lsp?.processId
+  }
+
+  primaryLanguageId() {
+    if (this.primaryLspSnapshot !== null && typeof this.primaryLspSnapshot.languageId === 'string') {
+      return this.primaryLspSnapshot.languageId
+    }
+    return this.state.lsp?.languageId ?? ''
   }
 
   activeDocumentPath() {
@@ -1352,6 +1386,7 @@ export class CodeIntelStore {
       clearInterval(this.lspPollTimer)
       this.lspPollTimer = null
     }
+    this.primaryLspSnapshot = null
     // The mirrored status of a store that is not looked at any more would keep
     // the last state of a server that is gone: the slice goes back to its
     // initial state, and the client session starts at 'idle' - THERE IS NO
@@ -1399,9 +1434,29 @@ export class CodeIntelStore {
     // remembered in the settings document - and the old refusal of the user
     // goes with it. The two maps are two words about the same project, and
     // the host and the client read them in one order (review A4).
+    const activePool = this.activeFileScope
     await this.rememberWorkspaceDecision(root, 'build')
     this.rememberIndexDecision(root, 'build')
     this.patch('lsp', { rebuilding: true })
+    if (activePool !== null) {
+      try {
+        await call('lsp.shutdown', { root: activePool.scopeRoot, poolLanguage: activePool.poolLanguage })
+      } catch { /* ignore */ }
+      const resources = await this.#lspResources(activePool.scopeRoot)
+      const force = memoryDecisionOf(resources) === 'tight'
+      ensurePooledLspClient({ scopeRoot: activePool.scopeRoot, poolLanguage: activePool.poolLanguage, force })
+      try {
+        await call('lsp.start', {
+          root: activePool.scopeRoot,
+          languageId: activePool.poolLanguage,
+          poolLanguage: activePool.poolLanguage,
+          force,
+        })
+      } catch { /* status bar shows failure */ }
+      await this.refreshLspStatus()
+      this.patch('lsp', { rebuilding: false })
+      return
+    }
     try {
       await call('lsp.shutdown', { root })
     } catch {
@@ -1852,6 +1907,21 @@ export class CodeIntelStore {
       processId: Number.isFinite(result.processId) ? result.processId : lsp.processId,
       buildingProgram: result.buildingProgram === true,
     }
+    if (activePool === null) {
+      this.primaryLspSnapshot = {
+        state: next.state,
+        languageId: next.languageId,
+        scopeRoot: next.scopeRoot,
+        processId: next.processId,
+      }
+    } else {
+      const fileSession = clientSessionForFile(this.activeDocumentPath())
+      if (fileSession.pooled) {
+        next.clientState = fileSession.state
+        next.clientDetail = fileSession.detail
+        next.clientSince = fileSession.since
+      }
+    }
     // The progress of a finished build is gone: the build is over, and a
     // leftover progress would keep the status bar at "building" for ever.
     if (['ready', 'idle', 'suspended', 'degraded', 'failed'].includes(next.state)) {
@@ -1961,9 +2031,15 @@ export class CodeIntelStore {
       if (event === null || typeof event !== 'object') return
       const type = typeof event.type === 'string' ? event.type : ''
       if (typeof event.root === 'string' && event.root !== ''
-        && !sameScopePath(event.root, this.state.root)) return
+        && !sameScopePath(event.root, this.state.root)
+        && !(this.activeFileScope && sameScopePath(event.root, this.activeFileScope.scopeRoot))) return
+      if (type === 'suspended' || type === 'cancelled' || type === 'state') {
+        void this.refreshLspStatus()
+        return
+      }
       if (type !== 'degraded' && type !== 'crash') return
       this.#announceLspFault(type === 'crash' ? 'crashed' : 'degraded', typeof event.detail === 'string' ? event.detail : '')
+      void this.refreshLspStatus()
     } catch {
       /* a control event may never break the socket */
     }

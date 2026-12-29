@@ -165,13 +165,17 @@ export const CSS = `
 
 .iwb-lsp-status-dot { width: 6px; height: 6px; flex: 0 0 6px; border-radius: 50%; corner-shape: round; background: currentColor; }
 
-.iwb-lsp-status-ready { color: var(--iwb-success); }
+.iwb-lsp-status-ready,
+.iwb-status-item.iwb-lsp-status.iwb-lsp-status-ready { color: var(--iwb-success); }
 
-.iwb-lsp-status-warn { color: var(--iwb-warn); }
+.iwb-lsp-status-warn,
+.iwb-status-item.iwb-lsp-status.iwb-lsp-status-warn { color: var(--iwb-warn); }
 
-.iwb-lsp-status-error { color: var(--iwb-error); }
+.iwb-lsp-status-error,
+.iwb-status-item.iwb-lsp-status.iwb-lsp-status-error { color: var(--iwb-error); }
 
-.iwb-lsp-status-muted { color: var(--iwb-ink-2); }
+.iwb-lsp-status-muted,
+.iwb-status-item.iwb-lsp-status.iwb-lsp-status-muted { color: var(--iwb-ink-2); }
 
 .iwb-lsp-status-label { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
 
@@ -731,84 +735,325 @@ export const CSS = `
 
 .iwb-search-popup-text { flex: 1 1 auto; min-width: 0; white-space: pre; }
 
-/* ── completion popup (COMP-01 / COMP-02) ──────────────────────────────── */
-.iwb-codemirror .cm-tooltip.cm-tooltip-autocomplete {
-  background: var(--iwb-overlay) !important;
-  border: 1px solid var(--iwb-border-strong) !important;
-  border-radius: 6px;
+/* ── completion popup, hover documentation, signature help & references ─── */
+.iwb-codemirror .cm-tooltip {
+  background: var(--iwb-elevated, light-dark(#ffffff, #1d2129)) !important;
+  color: var(--iwb-fg) !important;
+  border: 1px solid var(--iwb-border-crisp, light-dark(#d4d9e2, #363d4a)) !important;
+  border-radius: 10px !important;
+  box-shadow: var(--iwb-popover-shadow) !important;
+  font-family: var(--iwb-font);
   overflow: hidden;
-  box-shadow: 0 8px 24px var(--iwb-shadow);
+}
+
+.iwb-codemirror .cm-tooltip-section {
+  background: transparent !important;
+  border-top: 1px solid var(--iwb-border-subtle, light-dark(#e5e8ef, #282d37)) !important;
+  padding: 0 !important;
+}
+.iwb-codemirror .cm-tooltip-section:first-child {
+  border-top: 0 !important;
+}
+
+.iwb-codemirror .cm-tooltip.cm-tooltip-autocomplete {
+  background: var(--iwb-elevated, light-dark(#ffffff, #1d2129)) !important;
+  border: 1px solid var(--iwb-border-crisp, light-dark(#d4d9e2, #363d4a)) !important;
+  border-radius: 10px !important;
+  padding: 4px !important;
+  overflow: visible !important;
+  box-shadow: var(--iwb-popover-shadow) !important;
 }
 
 .iwb-codemirror .cm-tooltip-autocomplete > ul {
-  font-family: var(--iwb-mono);
-  font-size: 12px;
-  max-height: 240px;
-  min-width: 220px;
-  background: transparent;
+  font-family: var(--iwb-mono) !important;
+  font-size: 12.5px !important;
+  max-height: 264px !important;
+  min-width: 260px !important;
+  max-width: min(520px, 78vw) !important;
+  background: transparent !important;
+  padding: 0 !important;
+  margin: 0 !important;
+  scrollbar-width: thin;
 }
 
 .iwb-codemirror .cm-tooltip-autocomplete > ul > li {
-  padding: 3px 9px;
-  line-height: 1.5;
+  display: flex !important;
+  align-items: center !important;
+  gap: 7px !important;
+  padding: 4px 9px !important;
+  min-height: 26px;
+  line-height: 1.45 !important;
   color: var(--iwb-fg) !important;
-  border-radius: 4px;
-  margin: 1px 3px;
+  border-radius: 6px !important;
+  margin: 1px 0 !important;
+  cursor: pointer;
 }
 
-/* The selected row is a solid accent bar: the text colour is the host's "on
-   brand" label, so it stays readable on a light brand colour instead of
-   forcing white text onto it. */
+.iwb-codemirror .cm-tooltip-autocomplete > ul > li:hover:not([aria-selected]) {
+  background: var(--iwb-canvas-subtle, light-dark(#f6f8fa, #15181f)) !important;
+}
+
+/* Selected completion row: soft brand tint + crisp foreground (never harsh pitch-black). */
 .iwb-codemirror .cm-tooltip-autocomplete > ul > li[aria-selected] {
-  background: var(--iwb-accent) !important;
-  color: var(--iwb-on-accent) !important;
+  background: var(--iwb-brand-soft, light-dark(rgba(37, 99, 235, .11), rgba(92, 156, 255, .18))) !important;
+  color: var(--iwb-fg) !important;
 }
-
-.iwb-codemirror .cm-tooltip-autocomplete > ul > li[aria-selected] * { color: var(--iwb-on-accent) !important; }
 
 .iwb-codemirror .cm-tooltip-autocomplete-disabled > ul > li[aria-selected] {
-  background: var(--iwb-muted) !important;
-  color: var(--iwb-bg) !important;
+  background: var(--iwb-canvas-subtle) !important;
+  color: var(--iwb-ink-2) !important;
 }
 
-.iwb-codemirror .cm-tooltip-autocomplete > ul > li[aria-selected] .cm-completionDetail { color: color-mix(in srgb, var(--iwb-on-accent) 82%, transparent) !important; }
+.iwb-codemirror .cm-tooltip-autocomplete > ul > li .cm-completionLabel {
+  flex: 0 1 auto;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-family: var(--iwb-mono) !important;
+}
 
-.iwb-codemirror .cm-tooltip-autocomplete > ul > li[aria-selected] .cm-completionMatchedText { text-decoration: underline; }
+.iwb-codemirror .cm-tooltip-autocomplete > ul > li .cm-completionMatchedText {
+  color: var(--iwb-brand, light-dark(#2563eb, #5c9cff)) !important;
+  font-weight: 700 !important;
+  text-decoration: none !important;
+}
 
-/* ── hover card and signature help (NAV-04) ────────────────────────────── */
-/* The library wraps these in .cm-lsp-hover-tooltip and
-   .cm-lsp-signature-tooltip; the -documentation class is only the inner
-   block. Styling .cm-lsp-hover - as the first version did - matched nothing
-   at all, which is why the card kept the library's colours. */
-.iwb-codemirror .cm-tooltip.cm-lsp-hover-tooltip,
-.iwb-codemirror .cm-tooltip.cm-lsp-signature-tooltip {
-  background: var(--iwb-overlay) !important;
-  color: var(--iwb-fg) !important;
-  border: 1px solid var(--iwb-border-strong) !important;
-  border-radius: 6px;
-  padding: 7px 10px;
-  max-width: 34em;
+.iwb-codemirror .cm-tooltip-autocomplete > ul > li .cm-completionDetail {
+  margin-left: auto !important;
+  padding-left: 12px;
+  color: var(--iwb-ink-3, light-dark(#6b7280, #7d8694)) !important;
+  font-family: var(--iwb-font) !important;
+  font-size: 11px !important;
+  font-style: normal !important;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 190px;
+}
+
+/* JetBrains-style compact 1-letter monospace symbol kind badges (replacing raw emoji). */
+.iwb-codemirror .cm-completionIcon {
+  flex: 0 0 17px !important;
+  width: 17px !important;
+  height: 17px !important;
+  padding: 0 !important;
+  margin: 0 !important;
+  border-radius: 4px;
+  display: inline-flex !important;
+  align-items: center;
+  justify-content: center;
+  font-family: var(--iwb-mono) !important;
+  font-size: 10px !important;
+  font-weight: 700 !important;
+  line-height: 1 !important;
+  opacity: 1 !important;
+  color: var(--iwb-ink-2, light-dark(#4b5563, #9ca3af));
+  background: color-mix(in srgb, currentColor 13%, transparent);
+}
+.iwb-codemirror .cm-completionIcon::after { content: '·' !important; font-size: 11px !important; }
+.iwb-codemirror .cm-completionIcon-function,
+.iwb-codemirror .cm-completionIcon-method { color: light-dark(#2563eb, #60a5fa); }
+.iwb-codemirror .cm-completionIcon-function::after { content: 'f' !important; font-size: 10px !important; }
+.iwb-codemirror .cm-completionIcon-method::after { content: 'm' !important; font-size: 10px !important; }
+.iwb-codemirror .cm-completionIcon-class { color: light-dark(#0d9488, #2dd4bf); }
+.iwb-codemirror .cm-completionIcon-class::after { content: 'C' !important; font-size: 10px !important; }
+.iwb-codemirror .cm-completionIcon-interface,
+.iwb-codemirror .cm-completionIcon-type { color: light-dark(#0284c7, #38bdf8); }
+.iwb-codemirror .cm-completionIcon-interface::after { content: 'I' !important; font-size: 10px !important; }
+.iwb-codemirror .cm-completionIcon-type::after { content: 'T' !important; font-size: 10px !important; }
+.iwb-codemirror .cm-completionIcon-keyword { color: light-dark(#7c3aed, #a78bfa); }
+.iwb-codemirror .cm-completionIcon-keyword::after { content: 'k' !important; font-size: 10px !important; }
+.iwb-codemirror .cm-completionIcon-variable,
+.iwb-codemirror .cm-completionIcon-constant,
+.iwb-codemirror .cm-completionIcon-enum { color: light-dark(#b45309, #fbbf24); }
+.iwb-codemirror .cm-completionIcon-variable::after { content: 'v' !important; font-size: 10px !important; }
+.iwb-codemirror .cm-completionIcon-constant::after { content: 'c' !important; font-size: 10px !important; }
+.iwb-codemirror .cm-completionIcon-enum::after { content: 'E' !important; font-size: 10px !important; }
+.iwb-codemirror .cm-completionIcon-property { color: light-dark(#4f46e5, #818cf8); }
+.iwb-codemirror .cm-completionIcon-property::after { content: 'p' !important; font-size: 10px !important; }
+.iwb-codemirror .cm-completionIcon-namespace { color: light-dark(#15803d, #4ade80); }
+.iwb-codemirror .cm-completionIcon-namespace::after { content: 'M' !important; font-size: 10px !important; }
+.iwb-codemirror .cm-completionIcon-text::after { content: 's' !important; font-size: 10px !important; }
+
+.iwb-codemirror .cm-tooltip.cm-completionInfo {
+  background: var(--iwb-elevated, light-dark(#ffffff, #1d2129)) !important;
+  color: var(--iwb-ink-2) !important;
+  border: 1px solid var(--iwb-border-crisp, light-dark(#d4d9e2, #363d4a)) !important;
+  border-radius: 10px !important;
+  padding: 10px 12px !important;
+  margin: 0 6px;
+  max-width: 380px !important;
+  max-height: 264px;
+  overflow: auto;
+  box-shadow: var(--iwb-popover-shadow) !important;
+  font-family: var(--iwb-font);
   font-size: 12px;
   line-height: 1.55;
-  box-shadow: 0 8px 24px var(--iwb-shadow);
 }
 
-/* JSDoc and signatures are rendered as highlighted code. The block is a
-   layer of the host theme - a light surface with dark text in a light theme,
-   a dark surface with light text in a dark one - so the card never carries
-   a foreign black rectangle. */
+/* ── hover card and signature help (NAV-04) ────────────────────────────── */
+/* Note: CodeMirror renders div.cm-tooltip.cm-tooltip-hover as the outer shell
+   and div.cm-lsp-hover-tooltip.cm-lsp-documentation inside .cm-tooltip-section,
+   so both outer and inner selectors are styled. */
+.iwb-codemirror .cm-tooltip.cm-tooltip-hover {
+  max-width: min(520px, 78vw);
+  max-height: 340px;
+  overflow: auto;
+  scrollbar-width: thin;
+}
+
+.iwb-codemirror .cm-lsp-hover-tooltip,
+.iwb-codemirror .cm-lsp-signature-tooltip {
+  background: transparent !important;
+  color: var(--iwb-fg) !important;
+  padding: 10px 13px !important;
+  max-width: min(520px, 78vw);
+  font-family: var(--iwb-font);
+  font-size: 12.5px;
+  line-height: 1.58;
+}
+
+.iwb-codemirror .cm-lsp-documentation {
+  padding: 0 !important;
+  color: var(--iwb-ink-2, light-dark(#4b5563, #9ca3af));
+  font-family: var(--iwb-font);
+  font-size: 12.5px;
+  line-height: 1.58;
+  word-break: break-word;
+}
+
+.iwb-codemirror .cm-lsp-documentation p {
+  margin: 5px 0 !important;
+}
+.iwb-codemirror .cm-lsp-documentation p:first-child {
+  margin-top: 0 !important;
+}
+.iwb-codemirror .cm-lsp-documentation p:last-child {
+  margin-bottom: 0 !important;
+}
+
+.iwb-codemirror .cm-lsp-documentation strong,
+.iwb-codemirror .cm-lsp-documentation h1,
+.iwb-codemirror .cm-lsp-documentation h2,
+.iwb-codemirror .cm-lsp-documentation h3,
+.iwb-codemirror .cm-lsp-documentation h4 {
+  color: var(--iwb-fg);
+  font-weight: 600;
+}
+
+.iwb-codemirror .cm-lsp-documentation hr {
+  border: 0 !important;
+  border-top: 1px solid var(--iwb-border-subtle, light-dark(#e5e8ef, #282d37)) !important;
+  margin: 8px 0 !important;
+}
+
+.iwb-codemirror .cm-lsp-documentation ul,
+.iwb-codemirror .cm-lsp-documentation ol {
+  margin: 4px 0 6px;
+  padding-left: 18px;
+}
+
 .iwb-codemirror .cm-lsp-documentation pre,
-.iwb-codemirror .cm-lsp-documentation code,
 .iwb-codemirror .cm-lsp-signature {
-  font-family: var(--iwb-mono);
-  background: var(--iwb-code-bg) !important;
-  color: var(--iwb-code-fg) !important;
-  border-radius: 4px;
+  font-family: var(--iwb-mono) !important;
+  font-size: 11.5px;
+  line-height: 1.55;
+  background: var(--iwb-canvas-subtle, light-dark(#f6f8fa, #15181f)) !important;
+  color: var(--iwb-fg) !important;
+  border: 1px solid var(--iwb-border-subtle, light-dark(#e5e8ef, #282d37));
+  border-radius: 7px;
+  padding: 7px 10px;
+  margin: 6px 0 !important;
+  overflow-x: auto;
+  scrollbar-width: thin;
+}
+.iwb-codemirror .cm-lsp-documentation pre:first-child {
+  margin-top: 0 !important;
+}
+.iwb-codemirror .cm-lsp-documentation pre:last-child {
+  margin-bottom: 0 !important;
 }
 
-.iwb-codemirror .cm-lsp-signature { padding: 4px 7px; }
+.iwb-codemirror .cm-lsp-documentation code {
+  font-family: var(--iwb-mono) !important;
+  font-size: 11.5px;
+  background: var(--iwb-canvas-subtle, light-dark(#f6f8fa, #15181f)) !important;
+  color: var(--iwb-fg) !important;
+  border: 1px solid var(--iwb-border-subtle, light-dark(#e5e8ef, #282d37));
+  border-radius: 4px;
+  padding: 1px 5px;
+}
 
-.iwb-codemirror .cm-lsp-signature-num { color: var(--iwb-code-muted) !important; }
+.iwb-codemirror .cm-lsp-documentation pre code {
+  background: transparent !important;
+  border: 0 !important;
+  padding: 0 !important;
+  border-radius: 0;
+  font-size: inherit;
+}
+
+.iwb-codemirror .cm-lsp-signature-tooltip {
+  max-height: 220px !important;
+  overflow-y: auto !important;
+}
+.iwb-codemirror .cm-lsp-signature {
+  margin: 0 !important;
+}
+.iwb-codemirror .cm-lsp-active-parameter {
+  color: var(--iwb-brand, light-dark(#2563eb, #5c9cff)) !important;
+  background: var(--iwb-brand-soft, light-dark(rgba(37, 99, 235, .1), rgba(92, 156, 255, .18)));
+  font-weight: 600;
+  text-decoration: none !important;
+  border-radius: 4px;
+  padding: 0 3px;
+}
+.iwb-codemirror .cm-lsp-signature-documentation {
+  margin-top: 7px;
+}
+.iwb-codemirror .cm-lsp-signature-num {
+  color: var(--iwb-ink-3) !important;
+  font-family: var(--iwb-mono) !important;
+}
+
+/* ── inline Find References bottom panel ───────────────────────────────── */
+.iwb-codemirror .cm-lsp-reference-panel {
+  max-height: 220px;
+  overflow-y: auto;
+  padding: 6px;
+  background: var(--iwb-elevated, light-dark(#ffffff, #1d2129));
+  border-top: 1px solid var(--iwb-border-subtle);
+  font-family: var(--iwb-mono);
+  font-size: 12px;
+}
+.iwb-codemirror .cm-lsp-reference-file {
+  font-family: var(--iwb-font);
+  font-weight: 600;
+  font-size: 11.5px;
+  color: var(--iwb-ink-2);
+  padding: 5px 8px 3px;
+}
+.iwb-codemirror .cm-lsp-reference {
+  padding: 3px 8px;
+  border-radius: 5px;
+  cursor: pointer;
+  color: var(--iwb-fg);
+  white-space: pre;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.iwb-codemirror .cm-lsp-reference:hover {
+  background: var(--iwb-canvas-subtle);
+}
+.iwb-codemirror .cm-lsp-reference[aria-selected] {
+  background: var(--iwb-brand-soft) !important;
+  color: var(--iwb-fg) !important;
+}
+.iwb-codemirror .cm-lsp-reference strong {
+  color: var(--iwb-brand);
+  font-weight: 700;
+}
+.iwb-codemirror .cm-lsp-reference-line {
+  color: var(--iwb-ink-3);
+  opacity: 1 !important;
+}
 
 /* ── the Ctrl+hover jump hint (NAV-01) ───────────────────────────────── */
 /* JetBrains promises the target before the click: holding the modifier turns

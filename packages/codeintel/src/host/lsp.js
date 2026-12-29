@@ -2886,7 +2886,7 @@ export class LspManager {
       // `#startSession` use `entry.languageId`; a payload that arrives here
       // right after a release must not freeze the language before the user
       // rebuilds the index for another file (JS-04).
-      const started = await this.#ensureSession(entry, null)
+      const started = await this.#ensureSession(entry, null, session?.force === true)
       if (this.#isRunning(started)) {
         // The wake worked: the next idle release gets a fresh first wake.
         entry.lastWakeFailureAt = null
@@ -5322,6 +5322,21 @@ export class LspManager {
     }
     const entry = victim.entry
     if (entry === undefined || entry === null) return
+    // A session that the user (or an already-approved root) explicitly forced
+    // across the tight-memory band already has `safeAvailableBytes < hardFloor`
+    // at t=0s whenever `freeBytes < ceiling - confirmed + hardFloor` (~1.87 GB).
+    // Yielding that actively focused server 1 second after startup causes an
+    // endless start -> ready -> silent-suspend loop while gigabytes of real
+    // free RAM remain. Unfocused background servers (`priority 0..2`) still
+    // yield immediately above; the sole focused forced server only yields if
+    // actual physical free memory (`freeBytes`) drops below `hardFloorBytes`.
+    const hardFloorBytes = (Number(resources?.hardFloorMB) || MEMORY_HARD_FLOOR_MB) * 1024 * 1024
+    if (victim.force === true
+      && this.#isFocused(victim)
+      && Number.isFinite(resources?.freeBytes)
+      && resources.freeBytes >= hardFloorBytes) {
+      return
+    }
     // The message says why the server was released: the margin of the
     // machine fell below the floor (this server was the one that had to go),
     // or the host gave the room to a server that was used less (the LRU

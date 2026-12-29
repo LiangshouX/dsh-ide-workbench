@@ -19,7 +19,7 @@ import React, { useEffect, useMemo } from 'react'
 import { codeintelCommands, codeintelExtensionSlots, codeintelKeymap } from './extensions.js'
 import { bindCodemirror } from './cm-runtime.js'
 import { loadLspLibrary } from './lsp-lib.js'
-import { configureLsp, lspSessionVersion } from './lsp-session.js'
+import { configureLsp, lspSessionVersion, onLspSessionChange } from './lsp-session.js'
 import { storeOf } from './registry.js'
 
 /**
@@ -56,6 +56,11 @@ export function CodeIntelBridge({ contract, t, onContract }) {
         extensions.refresh()
       }
     })
+    // Refresh editor compartments immediately whenever any primary or pooled
+    // LSPClient connects, re-handshakes, switches scope, or disconnects.
+    const offSession = onLspSessionChange(() => {
+      extensions.refresh()
+    })
     // Bootstrap settings, language server registry, and lazy file-driven LSP
     // readiness after `onDocument` seeded the initial open tab (if any).
     void store.bootstrapSession?.()
@@ -87,6 +92,7 @@ export function CodeIntelBridge({ contract, t, onContract }) {
       extensions.refresh()
     })
     return () => {
+      offSession()
       unsubscribe()
       offDocument()
       offCommands()
