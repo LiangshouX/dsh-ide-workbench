@@ -324,32 +324,37 @@ export const CSS = `/*__DSH_FONT_CSS__*/
 .iwb-iconbtn:hover:not(:disabled) { background: var(--iwb-surface-hover); color: var(--iwb-fg); }
 .iwb-iconbtn:active:not(:disabled) { background: var(--iwb-surface-active); }
 .iwb-iconbtn:disabled { opacity: .38; }
-.iwb-iconbtn.iwb-on { color: var(--iwb-accent); background: var(--iwb-surface-selected); }
+.iwb-iconbtn.iwb-on { color: var(--iwb-brand); background: var(--iwb-brand-soft); }
 
 /* The text button: refined matte surface without glossy plastic bevels. */
 .iwb-textbtn {
   height: 26px; padding: 0 10px; border-radius: var(--iwb-radius-sm); display: inline-flex; align-items: center; gap: 6px;
-  border: 1px solid var(--iwb-border); color: var(--iwb-fg);
-  background: var(--iwb-sheen), var(--iwb-panel-2);
-  box-shadow: var(--iwb-highlight), var(--iwb-shadow-sm);
+  border: 1px solid var(--iwb-border-crisp); color: var(--iwb-fg);
+  background: var(--iwb-sheen), var(--iwb-control-fill);
+  box-shadow: var(--iwb-highlight), var(--iwb-control-shadow);
 }
 .iwb-textbtn:hover:not(:disabled) {
-  border-color: var(--iwb-border-strong);
-  background: var(--iwb-sheen), color-mix(in srgb, var(--iwb-fg) 6%, var(--iwb-panel-2));
+  border-color: var(--iwb-ink-3);
+  background: var(--iwb-sheen), var(--iwb-canvas-subtle);
 }
 .iwb-textbtn:active:not(:disabled) { background: var(--iwb-surface-active); box-shadow: inset 0 1px 2px color-mix(in srgb, #000 18%, transparent); }
-/* The primary button sits on the brand colour, so its text is the host's
-   "on brand" label - a pale brand colour would make white text unreadable. */
 .iwb-textbtn.iwb-primary {
-  background: var(--iwb-sheen), var(--iwb-accent);
-  border-color: transparent; color: var(--iwb-on-accent);
-  box-shadow: var(--iwb-highlight), 0 4px 14px var(--iwb-surface-glow), var(--iwb-shadow-sm);
+  background: var(--iwb-sheen), var(--iwb-brand);
+  border-color: transparent; color: #fff; font-weight: 500;
+  box-shadow: var(--iwb-highlight), var(--iwb-control-shadow);
 }
 .iwb-textbtn.iwb-primary:hover:not(:disabled) {
-  background: var(--iwb-sheen), color-mix(in srgb, var(--iwb-fg) 10%, var(--iwb-accent));
+  background: var(--iwb-sheen), color-mix(in srgb, #000 8%, var(--iwb-brand));
   border-color: transparent;
 }
-.iwb-textbtn:disabled { opacity: .42; }
+.iwb-textbtn:disabled { opacity: .45; box-shadow: none; }
+.iwb-textbtn.iwb-primary:disabled {
+  background: var(--iwb-control-track);
+  border: 1px solid var(--iwb-border-subtle);
+  color: var(--iwb-ink-3);
+  opacity: 1;
+  box-shadow: none;
+}
 .iwb-textbtn.iwb-danger { color: var(--iwb-error); }
 .iwb-textbtn.iwb-danger-solid { background: var(--iwb-sheen), var(--iwb-error); color: #fff; border-color: transparent; }
 .iwb-textbtn.iwb-small { height: 22px; padding: 0 8px; font-size: var(--iwb-text-label); }
@@ -430,9 +435,9 @@ export const CSS = `/*__DSH_FONT_CSS__*/
 }
 .iwb-stripe-btn:hover { background: var(--iwb-surface-hover); color: var(--iwb-fg); transform: translateY(-.5px); }
 .iwb-stripe-btn:active { transform: translateY(0); background: var(--iwb-surface-active); }
-.iwb-stripe-btn.iwb-on { color: var(--iwb-accent); background: var(--iwb-surface-selected); box-shadow: 0 0 0 1px var(--iwb-surface-glow); }
+.iwb-stripe-btn.iwb-on { color: var(--iwb-brand); background: var(--iwb-brand-soft); box-shadow: inset 0 0 0 1px var(--iwb-brand-border); }
 .iwb-stripe-btn.iwb-on::before {
-  content: ''; position: absolute; left: -6px; top: 8px; bottom: 8px; width: 2px; border-radius: 2px; background: var(--iwb-accent);
+  content: ''; position: absolute; left: -6px; top: 8px; bottom: 8px; width: 2px; border-radius: 2px; background: var(--iwb-brand);
 }
 /* The badge counts something on the brand colour: its text is the colour of
    the surface underneath the badge, so the number stays readable in both
@@ -1100,47 +1105,120 @@ export const CSS = `/*__DSH_FONT_CSS__*/
   box-shadow: inset 0 1px 2px color-mix(in srgb, #000 16%, transparent), 0 0 0 3px var(--iwb-surface-glow);
 }
 
-.iwb-commit { display: flex; flex-direction: column; min-height: 0; height: 100%; }
-.iwb-commit-message { padding: 8px; border-bottom: 1px solid var(--iwb-border); }
-.iwb-commit-message textarea {
-  width: 100%; resize: vertical; min-height: 76px; max-height: 220px; padding: 8px 10px; border-radius: 6px;
-  border: 1px solid var(--iwb-border); background: var(--iwb-panel-2); outline: none; font-size: 12.5px;
-  line-height: 1.5; user-select: text;
+.iwb-commit { display: flex; flex-direction: column; min-height: 0; height: 100%; background: var(--iwb-bg); }
+.iwb-commit-branch-pill {
+  display: inline-flex; align-items: center; gap: 4px; height: 20px; padding: 0 7px;
+  border-radius: var(--iwb-radius-pill); corner-shape: round;
+  background: var(--iwb-brand-soft); border: 1px solid var(--iwb-brand-border);
+  color: var(--iwb-brand); font-family: var(--iwb-mono); font-size: 10.5px; font-weight: 500;
+  max-width: 140px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
 }
-.iwb-commit-message textarea:focus { border-color: var(--iwb-accent); }
-.iwb-commit-actions { display: flex; align-items: center; gap: 6px; margin-top: 8px; flex-wrap: wrap; }
+.iwb-commit-message {
+  flex: 0 0 auto; padding: 10px; border-top: 1px solid var(--iwb-border-subtle);
+  background: var(--iwb-canvas-subtle);
+}
+.iwb-commit-actions { display: flex; align-items: center; gap: 7px; margin-top: 8px; flex-wrap: wrap; }
 .iwb-commit-actions .iwb-spacer { flex: 1; }
-.iwb-commit-tasks { display: flex; align-items: center; gap: 14px; margin-top: 6px; flex-wrap: wrap; }
-.iwb-check { display: inline-flex; align-items: center; gap: 5px; color: var(--iwb-muted); font-size: 12px; cursor: pointer; }
-.iwb-check input { accent-color: var(--iwb-accent); }
-.iwb-groups { flex: 1; min-height: 0; overflow: auto; padding-bottom: 8px; }
-.iwb-group { border-bottom: 1px solid var(--iwb-border); }
-.iwb-group-header {
-  display: flex; align-items: center; gap: 6px; height: 27px; padding: 0 8px; color: var(--iwb-muted);
-  font-size: 11px; font-weight: 700; letter-spacing: .04em; text-transform: uppercase; position: sticky; top: 0;
-  background: var(--iwb-panel); z-index: 2;
+.iwb-commit-tasks { display: flex; align-items: center; gap: 12px; margin-top: 7px; flex-wrap: wrap; }
+.iwb-check { display: inline-flex; align-items: center; gap: 6px; color: var(--iwb-ink-2); font-size: 12px; cursor: pointer; }
+.iwb-commit-checkbox {
+  appearance: none; -webkit-appearance: none; margin: 0;
+  width: 14px; height: 14px; flex: 0 0 14px; border-radius: 4px;
+  border: 1.5px solid var(--iwb-border-crisp); background: var(--iwb-control-fill);
+  display: inline-grid; place-content: center; cursor: pointer;
+  transition: background-color 120ms ease, border-color 120ms ease;
 }
+.iwb-commit-checkbox:hover:not(:disabled) { border-color: var(--iwb-brand); }
+.iwb-commit-checkbox:checked,
+.iwb-commit-checkbox:indeterminate {
+  background: var(--iwb-brand); border-color: var(--iwb-brand);
+}
+.iwb-commit-checkbox:checked::before {
+  content: ''; width: 8px; height: 5px;
+  border-left: 1.8px solid #fff; border-bottom: 1.8px solid #fff;
+  transform: rotate(-45deg) translate(.5px, -.5px);
+}
+.iwb-commit-checkbox:indeterminate::before {
+  content: ''; width: 8px; height: 2px; border-radius: 1px; background: #fff;
+}
+.iwb-commit-checkbox:disabled { opacity: .42; cursor: not-allowed; }
+.iwb-groups { flex: 1; min-height: 0; overflow: auto; padding: 4px 0 10px; background: var(--iwb-bg); }
+.iwb-group + .iwb-group { border-top: 1px solid var(--iwb-border-subtle); margin-top: 4px; padding-top: 2px; }
+.iwb-group-header {
+  display: flex; align-items: center; gap: 7px; height: 28px; padding: 0 10px; color: var(--iwb-ink-2);
+  font-size: 11.5px; font-weight: 600; position: sticky; top: 0;
+  background: var(--iwb-bg); z-index: 2;
+}
+.iwb-group-title-text { color: var(--iwb-fg); font-weight: 600; }
 .iwb-group-header .iwb-count {
-  min-width: 16px; height: 16px; padding: 0 5px; border-radius: 999px; background: var(--iwb-surface-active);
-  color: var(--iwb-fg); font-size: 10px; display: inline-flex; align-items: center; justify-content: center;
+  min-width: 17px; height: 17px; padding: 0 5px; border-radius: 999px; corner-shape: round;
+  background: var(--iwb-control-track); color: var(--iwb-ink-2);
+  font-size: 10.5px; font-weight: 600; display: inline-flex; align-items: center; justify-content: center;
 }
 .iwb-group-header .iwb-spacer { flex: 1; }
 .iwb-file-row {
-  display: flex; align-items: center; gap: 6px; height: 23px; padding: 0 8px 0 12px; cursor: pointer; font-size: 12px;
+  display: flex; align-items: center; gap: 7px; height: 26px; margin: 1px 6px; padding: 0 8px;
+  border-radius: 6px; cursor: pointer; font-size: 12px;
 }
-.iwb-file-row:hover { background: var(--iwb-surface-hover); }
-.iwb-file-row.iwb-active { background: var(--iwb-surface-selected); }
-.iwb-file-row.iwb-selected { background: var(--iwb-surface-selected); box-shadow: inset 2px 0 0 var(--iwb-accent); }
+.iwb-file-row:hover { background: var(--iwb-canvas-subtle); }
+.iwb-file-row.iwb-active { background: var(--iwb-brand-soft); }
+.iwb-file-row.iwb-selected { background: var(--iwb-brand-soft); box-shadow: inset 2px 0 0 var(--iwb-brand); }
 .iwb-file-row.iwb-file-untracked .iwb-file-name { color: var(--iwb-git-untracked); }
 .iwb-file-row.iwb-file-conflict .iwb-file-name { color: var(--iwb-git-conflict); font-weight: 600; }
 .iwb-file-row .iwb-file-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.iwb-file-row .iwb-file-dir { color: var(--iwb-muted); font-size: 11px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.iwb-file-row .iwb-file-status { color: var(--iwb-muted); font-size: 10px; width: 12px; text-align: center; font-family: var(--iwb-mono); }
-.iwb-group-empty { padding: 8px 12px; color: var(--iwb-muted); font-size: 11.5px; font-style: italic; }
-.iwb-commit-toolbar { display: flex; align-items: center; gap: 6px; padding: 6px 8px; border-top: 1px solid var(--iwb-border); border-bottom: 1px solid var(--iwb-border); }
-.iwb-changelist-head { height: 24px; display: flex; align-items: center; gap: 6px; padding: 0 10px; color: var(--iwb-muted); font-size: 11px; background: var(--iwb-surface-hover); }
+.iwb-file-row .iwb-file-dir { color: var(--iwb-ink-3); font-size: 11px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.iwb-file-row .iwb-file-status { color: var(--iwb-ink-2); font-size: 10.5px; font-weight: 600; width: 14px; text-align: center; font-family: var(--iwb-mono); }
+.iwb-group-empty { padding: 10px 14px; color: var(--iwb-ink-3); font-size: 12px; }
+.iwb-commit-empty-state {
+  display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 8px;
+  min-height: 150px; height: 100%; padding: 28px 18px; text-align: center;
+}
+.iwb-commit-empty-badge {
+  width: 36px; height: 36px; border-radius: 50%; corner-shape: round;
+  display: inline-flex; align-items: center; justify-content: center;
+  background: var(--iwb-canvas-subtle); border: 1px solid var(--iwb-border-subtle); color: var(--iwb-ink-3);
+}
+.iwb-commit-empty-badge.iwb-clean {
+  background: color-mix(in srgb, var(--iwb-success) 10%, var(--iwb-canvas-subtle));
+  border-color: color-mix(in srgb, var(--iwb-success) 24%, var(--iwb-border-subtle));
+  color: var(--iwb-success);
+}
+.iwb-commit-empty-title { font-size: 12.5px; font-weight: 500; color: var(--iwb-ink-2); }
+.iwb-commit-empty-sub { font-size: 11.5px; color: var(--iwb-ink-3); }
+.iwb-commit-toolbar {
+  display: flex; align-items: center; gap: 5px; padding: 6px 10px;
+  border-bottom: 1px solid var(--iwb-border-subtle); background: var(--iwb-canvas-subtle);
+}
+.iwb-commit-toolbar .iwb-spacer { flex: 1; }
+.iwb-commit-cl-select.iwb-custom-select-sm {
+  height: 25px; min-width: 96px; max-width: 156px; font-size: 11.5px; font-weight: 500;
+  background: var(--iwb-card-fill);
+}
+.iwb-commit-icon-action {
+  width: 25px; height: 25px; border-radius: 6px; border: 1px solid transparent;
+}
+.iwb-commit-icon-action:hover:not(:disabled) {
+  background: var(--iwb-card-fill); border-color: var(--iwb-border-subtle);
+}
+.iwb-commit-tool-btn {
+  display: inline-flex; align-items: center; gap: 4px; height: 25px; padding: 0 8px;
+  border-radius: 6px; border: 1px solid var(--iwb-border-subtle); background: var(--iwb-card-fill);
+  color: var(--iwb-ink-2); font-size: 11.5px; font-weight: 500; white-space: nowrap;
+}
+.iwb-commit-tool-btn:hover:not(:disabled) {
+  color: var(--iwb-fg); border-color: var(--iwb-border-crisp); background: var(--iwb-elevated);
+}
+.iwb-commit-rollback-btn:hover:not(:disabled) {
+  color: var(--iwb-error);
+  border-color: color-mix(in srgb, var(--iwb-error) 35%, var(--iwb-border-subtle));
+  background: color-mix(in srgb, var(--iwb-error) 9%, var(--iwb-card-fill));
+}
+.iwb-commit-tool-btn:disabled {
+  opacity: .44; background: transparent; border-color: transparent;
+}
+.iwb-changelist-head { height: 24px; display: flex; align-items: center; gap: 6px; padding: 0 10px; color: var(--iwb-ink-2); font-size: 11px; background: var(--iwb-canvas-subtle); }
 .iwb-changelist-head .iwb-count { font-size: 10px; }
-.iwb-dir-heading { height: 22px; display: flex; align-items: center; padding: 0 10px 0 22px; color: var(--iwb-muted); font-size: 11px; }
+.iwb-dir-heading { height: 23px; display: flex; align-items: center; padding: 0 10px 0 28px; color: var(--iwb-ink-3); font-size: 11px; font-family: var(--iwb-mono); }
 .iwb-file-row .iwb-file-stat { margin-left: auto; display: flex; gap: 5px; font-size: 10.5px; font-variant-numeric: tabular-nums; }
 .iwb-additions { color: var(--iwb-add); }
 .iwb-deletions { color: var(--iwb-del); }
@@ -2617,49 +2695,70 @@ label.iwb-settings-title { cursor: pointer; }
 
 .iwb-commit-composer {
   display: flex; flex-direction: column;
-  border: 1px solid var(--iwb-border); border-radius: var(--iwb-radius-md);
-  background: var(--iwb-panel-2); overflow: hidden;
+  border: 1px solid var(--iwb-border-crisp); border-radius: 8px;
+  background: var(--iwb-card-fill); overflow: hidden;
+  box-shadow: var(--iwb-control-shadow);
   transition: border-color var(--iwb-dur-fast) var(--iwb-ease), box-shadow var(--iwb-dur-fast) var(--iwb-ease);
 }
 .iwb-commit-composer:focus-within {
-  border-color: var(--iwb-accent); box-shadow: 0 0 0 2px var(--iwb-surface-glow);
+  border-color: var(--iwb-brand); box-shadow: 0 0 0 3px var(--iwb-brand-soft);
 }
 .iwb-commit-composer textarea {
+  width: 100%; resize: vertical; min-height: 72px; max-height: 200px;
+  padding: 9px 11px 6px; font-size: 12.5px; line-height: 1.5; color: var(--iwb-fg);
   border: 0 !important; border-radius: 0 !important; background: transparent !important;
-  min-height: 68px; padding: 8px 10px 4px;
+  outline: none !important; box-shadow: none !important; user-select: text;
 }
+.iwb-commit-composer textarea::placeholder { color: var(--iwb-ink-3); }
 .iwb-commit-composer-bar {
-  display: flex; align-items: center; gap: 4px; padding: 4px 6px;
-  border-top: 1px solid color-mix(in srgb, var(--iwb-border) 60%, transparent);
-  background: color-mix(in srgb, var(--iwb-panel) 55%, transparent);
+  display: flex; align-items: center; gap: 5px; padding: 5px 8px;
+  border-top: 1px solid var(--iwb-border-subtle);
+  background: var(--iwb-canvas-subtle);
 }
 .iwb-commit-composer-bar .iwb-spacer { flex: 1 1 auto; }
 .iwb-commit-amend-pill {
-  display: inline-flex; align-items: center; gap: 4px; height: 20px; padding: 0 7px;
-  border-radius: var(--iwb-radius-xs); border: 1px solid var(--iwb-border);
-  font-size: 11px; color: var(--iwb-muted); cursor: pointer; user-select: none;
+  display: inline-flex; align-items: center; gap: 4px; height: 22px; padding: 0 8px;
+  border-radius: 5px; border: 1px solid var(--iwb-border-subtle); background: var(--iwb-card-fill);
+  font-size: 11px; font-weight: 500; color: var(--iwb-ink-2); cursor: pointer; user-select: none;
 }
 .iwb-commit-amend-pill input { display: none; }
-.iwb-commit-amend-pill:hover:not(.iwb-disabled) { color: var(--iwb-fg); background: var(--iwb-surface-hover); }
+.iwb-commit-amend-pill:hover:not(.iwb-disabled) { color: var(--iwb-fg); border-color: var(--iwb-border-crisp); }
 .iwb-commit-amend-pill.iwb-on {
-  color: var(--iwb-accent); border-color: var(--iwb-accent); background: var(--iwb-surface-selected-soft); font-weight: 500;
+  color: var(--iwb-brand); border-color: var(--iwb-brand-border); background: var(--iwb-brand-soft); font-weight: 600;
 }
-.iwb-commit-amend-pill.iwb-disabled { opacity: .4; cursor: not-allowed; }
-.iwb-commit-history-select { height: 20px; min-width: 72px; font-size: 11px; padding: 0 6px; }
+.iwb-commit-amend-pill.iwb-disabled { opacity: .42; cursor: not-allowed; }
+.iwb-commit-history-select.iwb-custom-select-sm {
+  height: 22px; min-width: 76px; font-size: 11px; padding: 0 7px; border-radius: 5px;
+  border-color: var(--iwb-border-subtle); background: var(--iwb-card-fill); color: var(--iwb-ink-2);
+}
+.iwb-commit-history-select.iwb-custom-select-sm:hover:not(:disabled) {
+  color: var(--iwb-fg); border-color: var(--iwb-border-crisp);
+}
 .iwb-composer-ai-btn {
-  display: inline-flex; align-items: center; gap: 4px; height: 20px; padding: 0 6px;
-  border-radius: var(--iwb-radius-xs); color: var(--iwb-muted); font-size: 11px;
+  display: inline-flex; align-items: center; gap: 4px; height: 22px; padding: 0 7px;
+  border-radius: 5px; color: var(--iwb-ink-2); font-size: 11px; font-weight: 500;
 }
-.iwb-composer-ai-btn:hover:not(:disabled) { color: var(--iwb-accent); background: var(--iwb-surface-selected-soft); }
+.iwb-composer-ai-btn:hover:not(:disabled) { color: var(--iwb-brand); background: var(--iwb-brand-soft); }
 .iwb-composer-ai-btn:disabled { opacity: .38; }
 
 .iwb-split-btn { display: inline-flex; align-items: stretch; }
 .iwb-split-btn .iwb-split-main {
-  border-top-right-radius: 0; border-bottom-right-radius: 0; padding: 0 12px;
+  border-top-right-radius: 0; border-bottom-right-radius: 0; padding: 0 13px;
 }
 .iwb-split-btn .iwb-split-caret {
-  border-top-left-radius: 0; border-bottom-left-radius: 0; padding: 0 6px;
-  border-left: 1px solid color-mix(in srgb, var(--iwb-on-accent) 22%, transparent);
+  border-top-left-radius: 0; border-bottom-left-radius: 0; padding: 0 7px;
+  border-left: 1px solid color-mix(in srgb, #fff 24%, transparent);
+}
+.iwb-split-btn .iwb-split-caret:disabled {
+  border-left-color: var(--iwb-border-subtle);
+}
+.iwb-commit-submit { height: 28px; font-size: 12px; font-weight: 550; }
+.iwb-commit-secondary-btn {
+  height: 28px; padding: 0 12px; font-size: 12px; font-weight: 500;
+  background: var(--iwb-card-fill); border-color: var(--iwb-border-crisp);
+}
+.iwb-commit-push-ahead {
+  color: var(--iwb-brand); border-color: var(--iwb-brand-border); background: var(--iwb-brand-soft); font-weight: 600;
 }
 
 .iwb-git-action-cluster {
@@ -2913,23 +3012,33 @@ label.iwb-settings-title { cursor: pointer; }
 
 /* Phase 6: Commit / Git Shelf Sub-Tabs */
 .iwb-commit-subtabs {
-  display: flex; align-items: center; gap: 2px; padding: 0 8px;
-  border-bottom: 1px solid var(--iwb-border); background: var(--iwb-panel);
+  display: flex; align-items: center; gap: 4px; padding: 0 10px;
+  border-bottom: 1px solid var(--iwb-border-subtle); background: var(--iwb-canvas-subtle);
 }
 .iwb-commit-subtab {
-  height: 26px; padding: 0 10px; font-size: 11.5px; font-weight: 500;
-  color: var(--iwb-muted); border-bottom: 2px solid transparent; margin-bottom: -1px; cursor: pointer;
+  display: inline-flex; align-items: center; gap: 6px;
+  height: 30px; padding: 0 10px; font-size: 12px; font-weight: 500;
+  color: var(--iwb-ink-2); border-bottom: 2px solid transparent; margin-bottom: -1px; cursor: pointer;
 }
 .iwb-commit-subtab:hover { color: var(--iwb-fg); }
-.iwb-commit-subtab.iwb-on { color: var(--iwb-accent); border-bottom-color: var(--iwb-accent); font-weight: 600; }
-.iwb-shelf-list { padding: 6px; display: flex; flex-direction: column; gap: 6px; }
+.iwb-commit-subtab.iwb-on { color: var(--iwb-brand); border-bottom-color: var(--iwb-brand); font-weight: 600; }
+.iwb-commit-subtab-count {
+  display: inline-flex; align-items: center; justify-content: center;
+  min-width: 16px; height: 15px; padding: 0 5px;
+  border-radius: var(--iwb-radius-pill); corner-shape: round;
+  background: var(--iwb-control-track); color: var(--iwb-ink-2); font-size: 10px; font-weight: 600;
+}
+.iwb-commit-subtab.iwb-on .iwb-commit-subtab-count {
+  background: var(--iwb-brand-soft); color: var(--iwb-brand);
+}
+.iwb-shelf-list { padding: 8px; display: flex; flex-direction: column; gap: 8px; }
 .iwb-shelf-card {
-  border: 1px solid var(--iwb-border); border-radius: var(--iwb-radius-sm);
-  background: var(--iwb-surface-raised); overflow: hidden;
+  border: 1px solid var(--iwb-border-subtle); border-radius: 8px;
+  background: var(--iwb-card-fill); box-shadow: var(--iwb-control-shadow); overflow: hidden;
 }
 .iwb-shelf-head {
-  display: flex; align-items: center; gap: 6px; padding: 5px 8px;
-  border-bottom: 1px solid var(--iwb-border); background: var(--iwb-panel);
+  display: flex; align-items: center; gap: 6px; padding: 6px 10px;
+  border-bottom: 1px solid var(--iwb-border-subtle); background: var(--iwb-canvas-subtle);
 }
 .iwb-shelf-head .iwb-spacer { flex: 1 1 auto; }
 .iwb-shelf-title { font-size: 12px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

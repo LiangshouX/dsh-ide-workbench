@@ -57,6 +57,7 @@ async function loadBundle() {
           export { Workbench } from './src/client/Workbench.jsx'
           export { QuickOpen } from './src/client/QuickOpen.jsx'
           export { GitPanel } from './src/client/GitPanel.jsx'
+          export { CommitPanel } from './src/client/CommitPanel.jsx'
         `,
         resolveDir: pkgRoot,
         loader: 'js',
@@ -213,3 +214,52 @@ test('UI-R2-03: Welcome screen is minimalist, TopBar shows Run button without ra
   assert.match(gitHtml, /暂存 Stash/)
   assert.match(CSS, /\.iwb-git-drawer-body\s*\{[^}]*user-select:\s*text/, 'CommitDrawer allows free text selection & copy')
 })
+
+test('UI-R2-04: CommitPanel uses JetBrains files-top/composer-bottom layout, clean empty state, full-height Shelf tab, and zero double focus ring', async () => {
+  const { CommitPanel } = await loadBundle()
+
+  assert.match(CSS, /\.iwb-commit-composer textarea\s*\{[^}]*outline:\s*none\s*!important/, 'composer textarea suppresses host focus outline ring')
+  assert.match(CSS, /\.iwb-textbtn\.iwb-primary:disabled\s*\{[^}]*box-shadow:\s*none/, 'disabled primary button casts no dark smudge shadow')
+
+  const makeCommitStore = (entries, subTab = 'commit') => {
+    const state = {
+      workspaceRoot: '/repo',
+      status: { isRepo: true, branch: 'main', detached: false, oid: 'abc1234', ahead: 1, upstream: 'origin/main', entries },
+      commit: { subTab, shelves: [], message: '', amend: false, committing: false, pushing: false, messages: ['feat: init'], checked: new Set(), unchecked: new Set(), buckets: {}, selectedPath: '', tasks: {}, error: null },
+      settings: { commit: { groupByDirectory: false }, git: {}, changelists: {} },
+    }
+    const store = {
+      state,
+      t: k => zh[k] ?? k,
+      subscribe: () => () => {},
+      getSnapshot: () => state,
+      changedEntries: entries,
+      commitGroups: { changes: entries, unversioned: [] },
+      checkedCommitPaths: new Set(entries.map(e => e.path)),
+      changelists: { active: 'Default', lists: {} },
+    }
+    return { store, state }
+  }
+
+  // 1. Clean working tree shows single calm empty state instead of 2 disabled checkbox 0 groups
+  const clean = makeCommitStore([])
+  const cleanHtml = renderToStaticMarkup(React.createElement(CommitPanel, clean))
+  assert.match(cleanHtml, /iwb-commit-empty-state/)
+  assert.match(cleanHtml, /没有可提交的改动/)
+  assert.doesNotMatch(cleanHtml, /没有未版本控制的文件/)
+
+  // 2. Active changes put file tree above docked composer
+  const dirty = makeCommitStore([{ path: 'src/app.ts', xy: ' M', untracked: false, staged: true, stagedLines: { additions: 4, deletions: 1 } }])
+  const dirtyHtml = renderToStaticMarkup(React.createElement(CommitPanel, dirty))
+  assert.ok(dirtyHtml.indexOf('iwb-groups') < dirtyHtml.indexOf('iwb-commit-message'), 'changed files tree renders above docked commit composer')
+  assert.match(dirtyHtml, /iwb-commit-checkbox/)
+  assert.match(dirtyHtml, /iwb-commit-branch-pill/)
+
+  // 3. Shelf subtab hides commit composer and changelist toolbar so Shelf gets full height
+  const shelfView = makeCommitStore([], 'shelf')
+  const shelfHtml = renderToStaticMarkup(React.createElement(CommitPanel, shelfView))
+  assert.doesNotMatch(shelfHtml, /iwb-commit-composer/)
+  assert.doesNotMatch(shelfHtml, /iwb-commit-toolbar/)
+  assert.match(shelfHtml, /搁置箱暂无补丁记录/)
+})
+

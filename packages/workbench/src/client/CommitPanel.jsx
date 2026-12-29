@@ -9,8 +9,11 @@
  */
 import React, { useEffect, useMemo, useRef, useState } from 'react'
 import { ChevronDown, ContextMenu, SelectPopover } from './ui.jsx'
-import { FileTypeIcon, IconClose, IconFolderTree, IconPlus, IconRefresh, IconSparkles } from './icons.jsx'
-import { headerState, groupByChangelist, groupByDirectory, changelistOf, DEFAULT_CHANGELIST } from './commit-model.js'
+import {
+  FileTypeIcon, IconBranch, IconCheck, IconClose, IconFolderTree,
+  IconPlus, IconRefresh, IconRestore, IconSparkles, IconStash,
+} from './icons.jsx'
+import { headerState, groupByDirectory, changelistOf, DEFAULT_CHANGELIST } from './commit-model.js'
 import { dirName } from './util.js'
 import { shallowEqual, useStoreSlice } from './hooks.js'
 import { formatTemplate as interpolate } from './i18n.js'
@@ -71,10 +74,10 @@ function FileRow({ store, selected, entry, checked, onOpen, onMenu }) {
   },
     React.createElement('input', {
       type: 'checkbox',
+      className: 'iwb-commit-checkbox',
       checked,
       disabled: entry.conflict === true,
       title: store.t('commit.check'),
-      style: { accentColor: 'var(--iwb-accent)', margin: 0 },
       onClick: event => event.stopPropagation(),
       onChange: () => { void store.toggleCommitEntry(entry) },
     }),
@@ -108,13 +111,13 @@ function GroupHeader({ store, title, entries, checkedPaths }) {
     React.createElement('input', {
       ref,
       type: 'checkbox',
+      className: 'iwb-commit-checkbox',
       checked: tri === 'all',
       disabled: entries.length === 0,
       title: tri === 'all' ? store.t('commit.uncheckAll') : store.t('commit.checkAll'),
-      style: { accentColor: 'var(--iwb-accent)', margin: 0 },
       onChange: () => { void store.setCommitChecked(entries, tri !== 'all') },
     }),
-    React.createElement('span', null, title),
+    React.createElement('span', { className: 'iwb-group-title-text' }, title),
     React.createElement('span', { className: 'iwb-count' }, entries.length),
   )
 }
@@ -275,12 +278,18 @@ export function CommitPanel({ store, state }) {
 
   const activeSubTab = commit.subTab === 'shelf' ? 'shelf' : 'commit'
   const shelves = commit.shelves ?? []
+  const totalVisibleFiles = visibleChanges.length + groups.unversioned.length
+  const totalRepoChanges = store.changedEntries.length
+  const isCleanDefault = visibleChanges.length === 0 && groups.unversioned.length === 0 && activeList === DEFAULT_CHANGELIST
 
   return React.createElement('div', { className: 'iwb-commit' },
     React.createElement('div', { className: 'iwb-panel-header' },
       React.createElement('span', { className: 'iwb-panel-title' }, t('commit.title')),
       slice.isRepo === true
-        ? React.createElement('span', { className: 'iwb-panel-sub' }, slice.detached === true ? t('git.detached') : (slice.branch ?? ''))
+        ? React.createElement('span', { className: 'iwb-commit-branch-pill' },
+            React.createElement(IconBranch, { width: 11, height: 11 }),
+            React.createElement('span', null, slice.detached === true ? t('git.detached') : (slice.branch ?? 'HEAD')),
+          )
         : React.createElement('span', { className: 'iwb-panel-sub' }, t('welcome.noRepo')),
       React.createElement('span', { className: 'iwb-spacer' }),
       React.createElement('button', {
@@ -300,12 +309,22 @@ export function CommitPanel({ store, state }) {
             type: 'button',
             className: `iwb-commit-subtab ${activeSubTab === 'commit' ? 'iwb-on' : ''}`,
             onClick: () => store.setCommitSubTab?.('commit'),
-          }, t('commit.title')),
+          },
+            React.createElement('span', null, t('commit.title')),
+            totalRepoChanges > 0
+              ? React.createElement('span', { className: 'iwb-commit-subtab-count' }, String(totalRepoChanges))
+              : null,
+          ),
           React.createElement('button', {
             type: 'button',
             className: `iwb-commit-subtab ${activeSubTab === 'shelf' ? 'iwb-on' : ''}`,
             onClick: () => store.setCommitSubTab?.('shelf'),
-          }, shelves.length > 0 ? `${t('shelf.tab')} (${shelves.length})` : t('shelf.tab')),
+          },
+            React.createElement('span', null, t('shelf.tab')),
+            shelves.length > 0
+              ? React.createElement('span', { className: 'iwb-commit-subtab-count' }, String(shelves.length))
+              : null,
+          ),
         )
       : null,
     slice.isRepo !== true
@@ -317,211 +336,14 @@ export function CommitPanel({ store, state }) {
           }, t('project.chooseRepo')),
         )
       : null,
-    React.createElement('div', { className: 'iwb-commit-message' },
-      React.createElement('div', { className: 'iwb-commit-composer' },
-        React.createElement('textarea', {
-          ref: textareaRef,
-          placeholder: slice.settings?.git?.commitTemplate || t('commit.messagePlaceholder'),
-          value: commit.message,
-          spellCheck: false,
-          onChange: event => store.setCommitMessage(event.target.value),
-          onKeyDown: event => {
-            if ((event.ctrlKey || event.metaKey) && event.key === 'Enter' && canCommit) {
-              event.preventDefault()
-              void store.commit(commit.message, commit.amend, false)
-            }
-          },
-        }),
-        React.createElement('div', { className: 'iwb-commit-composer-bar' },
-          React.createElement('label', {
-            className: `iwb-commit-amend-pill ${commit.amend ? 'iwb-on' : ''} ${initial ? 'iwb-disabled' : ''}`,
-            title: initial ? t('commit.amendDisabled') : t('commit.amend'),
-          },
-            React.createElement('input', {
-              type: 'checkbox', checked: commit.amend, disabled: initial,
-              onChange: event => store.setAmend(event.target.checked),
-            }),
-            React.createElement('span', null, t('commit.amend')),
-          ),
-          history.length > 0
-            ? React.createElement(SelectPopover, {
-                compact: true,
-                value: '',
-                options: history,
-                placeholder: t('commit.history'),
-                title: t('commit.history'),
-                className: 'iwb-commit-history-select',
-                renderTriggerLabel: () => t('commit.history'),
-                onChange: val => { if (val !== '') store.setCommitMessage(val) },
-              })
-            : null,
-          React.createElement('span', { className: 'iwb-spacer' }),
-          React.createElement('button', {
-            type: 'button',
-            className: 'iwb-composer-ai-btn',
-            title: t('ai.generateCommitMsg'),
-            disabled: store.changedEntries.length === 0,
-            onClick: () => { void store.sendCommitChangesToChat?.('message') },
-          }, React.createElement(IconSparkles, { width: 12, height: 12 }), React.createElement('span', null, 'AI')),
-          React.createElement('button', {
-            type: 'button',
-            className: 'iwb-composer-ai-btn',
-            title: t('ai.reviewChanges'),
-            disabled: store.changedEntries.length === 0,
-            onClick: () => { void store.sendCommitChangesToChat?.('review') },
-          }, t('ai.reviewChanges')),
-        ),
-      ),
-      React.createElement('div', { className: 'iwb-commit-actions' },
-        React.createElement('div', { className: 'iwb-split-btn' },
-          React.createElement('button', {
-            type: 'button',
-            className: 'iwb-textbtn iwb-primary iwb-small iwb-split-main',
-            disabled: !canCommit,
-            onClick: () => { void store.commit(commit.message, commit.amend, false) },
-          }, commit.committing ? t('common.loading') : t('commit.commit')),
-          React.createElement('button', {
-            type: 'button',
-            className: 'iwb-textbtn iwb-primary iwb-small iwb-split-caret',
-            disabled: !canCommit,
-            title: t('commit.moreActions'),
-            'aria-label': t('commit.moreActions'),
-            onClick: (event) => {
-              const rect = event.currentTarget.getBoundingClientRect()
-              setCommitMenu({ x: rect.left, y: rect.bottom + 4 })
-            },
-          }, React.createElement(ChevronDown, { size: 11 })),
-        ),
-        !hasUpstream && slice.isRepo === true && slice.detached !== true && typeof slice.branch === 'string' && slice.branch !== ''
-          ? React.createElement('button', {
-              type: 'button',
-              className: 'iwb-textbtn iwb-small',
-              disabled: !canPush,
-              title: t('git.publish'),
-              onClick: () => { void store.publishBranch?.(slice.branch) },
-            }, t('git.publish'))
-          : null,
-        React.createElement('button', {
-          type: 'button',
-          className: 'iwb-textbtn iwb-small',
-          disabled: !canPush,
-          title: pushHint,
-          onClick: () => { void store.push() },
-        },
-          commit.pushing === true ? t('commit.pushing') : t('commit.push'),
-          typeof slice.ahead === 'number' && slice.ahead > 0 ? ` (${slice.ahead})` : '',
-        ),
-        React.createElement('span', { className: 'iwb-spacer' }),
-      ),
-      commitMenu !== null
-        ? React.createElement(ContextMenu, {
-            x: commitMenu.x,
-            y: commitMenu.y,
-            onClose: () => setCommitMenu(null),
-            items: [
-              {
-                key: 'commit-push',
-                text: t('commit.commitAndPush'),
-                disabled: !canCommit,
-                action: () => { void store.commit(commit.message, commit.amend, true) },
-              },
-              {
-                key: 'toggle-amend',
-                text: t('commit.amend'),
-                checked: commit.amend === true,
-                disabled: initial,
-                action: () => store.setAmend(!commit.amend),
-              },
-            ],
-          })
-        : null,
-      taskDefs.length > 0
-        ? React.createElement('div', { className: 'iwb-commit-tasks' },
-            taskDefs.map(([key, label, command]) => React.createElement('label', {
-              key, className: 'iwb-check', title: command,
-            },
-              React.createElement('input', {
-                type: 'checkbox',
-                checked: commit.tasks?.[key] === true,
-                onChange: event => store.setCommitTask(key, event.target.checked),
-              }),
-              label,
-            )),
-          )
-        : null,
-      commit.error !== null && commit.error !== undefined
-        ? React.createElement('div', { className: 'iwb-error-box', style: { margin: '8px 0 0' } },
-            React.createElement('div', null, commit.error),
-            commit.lastTaskFailure !== null && commit.lastTaskFailure !== undefined
-              ? React.createElement('button', {
-                  type: 'button',
-                  className: 'iwb-textbtn iwb-small',
-                  style: { marginTop: 6 },
-                  onClick: () => {
-                    store.sendDiagnosticToChat?.({
-                      title: `${t('ai.askTaskFailure')}: ${commit.lastTaskFailure.command}`,
-                      body: commit.lastTaskFailure.output,
-                    })
-                  },
-                }, React.createElement(IconSparkles, { width: 12, height: 12 }), t('ai.askTaskFailure'))
-              : null,
-          )
-        : null,
-    ),
-    React.createElement('div', { className: 'iwb-commit-toolbar' },
-      React.createElement(SelectPopover, {
-        compact: true,
-        value: changelists.active,
-        title: t('commit.changelist'),
-        options: [
-          { value: DEFAULT_CHANGELIST, label: DEFAULT_CHANGELIST },
-          ...customLists.map(name => ({ value: name, label: name })),
-        ],
-        onChange: val => { void store.setActiveChangelist(val) },
-      }),
-      React.createElement('button', {
-        type: 'button', className: 'iwb-textbtn iwb-small', title: t('commit.newChangelist'),
-        onClick: () => setDialog({ kind: 'changelist', name: '', paths: [] }),
-      }, React.createElement(IconPlus, { width: 12, height: 12 })),
-      activeList !== DEFAULT_CHANGELIST
-        ? React.createElement('button', {
-            type: 'button', className: 'iwb-textbtn iwb-small iwb-danger', title: t('commit.deleteChangelist'),
-            onClick: () => store.askChoice(
-              t('commit.deleteChangelist'),
-              t('commit.deleteChangelistBody'),
-              [
-                { key: 'cancel', label: t('common.cancel'), action: () => {} },
-                {
-                  key: 'delete', label: t('commit.deleteChangelist'), danger: true,
-                  action: () => { void store.deleteChangelist(activeList) },
-                },
-              ],
-            ),
-          }, React.createElement(IconClose, { width: 12, height: 12 }))
-        : null,
-      React.createElement('span', { className: 'iwb-spacer' }),
-      React.createElement('button', {
-        type: 'button',
-        className: 'iwb-textbtn iwb-small',
-        title: t('shelf.shelveChanges'),
-        disabled: checkedPaths.size === 0 && commit.selectedPath === '',
-        onClick: () => {
-          const targetPaths = checkedPaths.size > 0
-            ? [...checkedPaths]
-            : (commit.selectedPath !== '' ? [commit.selectedPath] : [])
-          if (targetPaths.length > 0) setDialog({ kind: 'shelve', name: '', paths: targetPaths })
-        },
-      }, t('shelf.shelve')),
-      React.createElement('button', {
-        type: 'button', className: 'iwb-textbtn iwb-small iwb-danger', title: t('commit.rollback'),
-        disabled: checkedPaths.size === 0 && commit.selectedPath === '',
-        onClick: rollback,
-      }, t('commit.rollback')),
-    ),
     activeSubTab === 'shelf'
       ? React.createElement('div', { className: 'iwb-groups iwb-shelf-list' },
           shelves.length === 0
-            ? React.createElement('div', { className: 'iwb-group-empty' }, t('shelf.empty'))
+            ? React.createElement('div', { className: 'iwb-commit-empty-state' },
+                React.createElement('span', { className: 'iwb-commit-empty-badge' },
+                  React.createElement(IconStash, { width: 18, height: 18 })),
+                React.createElement('span', { className: 'iwb-commit-empty-title' }, t('shelf.empty')),
+              )
             : shelves.map(shelf => React.createElement('div', { key: shelf.id, className: 'iwb-shelf-card' },
                 React.createElement('div', { className: 'iwb-shelf-head' },
                   React.createElement('span', { className: 'iwb-shelf-title', title: shelf.name }, shelf.name),
@@ -559,25 +381,263 @@ export function CommitPanel({ store, state }) {
                 ),
               )),
         )
-      : React.createElement('div', { className: 'iwb-groups' },
-          React.createElement('div', { className: 'iwb-group' },
-            React.createElement(GroupHeader, { store, title: t('commit.changes'), entries: visibleChanges, checkedPaths }),
-            changesBody,
+      : React.createElement(React.Fragment, null,
+          React.createElement('div', { className: 'iwb-commit-toolbar' },
+            React.createElement(SelectPopover, {
+              compact: true,
+              value: changelists.active,
+              title: t('commit.changelist'),
+              className: 'iwb-commit-cl-select',
+              options: [
+                { value: DEFAULT_CHANGELIST, label: DEFAULT_CHANGELIST },
+                ...customLists.map(name => ({ value: name, label: name })),
+              ],
+              onChange: val => { void store.setActiveChangelist(val) },
+            }),
+            React.createElement('button', {
+              type: 'button',
+              className: 'iwb-iconbtn iwb-commit-icon-action',
+              title: t('commit.newChangelist'),
+              onClick: () => setDialog({ kind: 'changelist', name: '', paths: [] }),
+            }, React.createElement(IconPlus, { width: 13, height: 13 })),
+            activeList !== DEFAULT_CHANGELIST
+              ? React.createElement('button', {
+                  type: 'button',
+                  className: 'iwb-iconbtn iwb-commit-icon-action',
+                  title: t('commit.deleteChangelist'),
+                  onClick: () => store.askChoice(
+                    t('commit.deleteChangelist'),
+                    t('commit.deleteChangelistBody'),
+                    [
+                      { key: 'cancel', label: t('common.cancel'), action: () => {} },
+                      {
+                        key: 'delete', label: t('commit.deleteChangelist'), danger: true,
+                        action: () => { void store.deleteChangelist(activeList) },
+                      },
+                    ],
+                  ),
+                }, React.createElement(IconClose, { width: 12, height: 12 }))
+              : null,
+            React.createElement('span', { className: 'iwb-spacer' }),
+            React.createElement('button', {
+              type: 'button',
+              className: 'iwb-commit-tool-btn',
+              title: t('shelf.shelveChanges'),
+              disabled: checkedPaths.size === 0 && commit.selectedPath === '',
+              onClick: () => {
+                const targetPaths = checkedPaths.size > 0
+                  ? [...checkedPaths]
+                  : (commit.selectedPath !== '' ? [commit.selectedPath] : [])
+                if (targetPaths.length > 0) setDialog({ kind: 'shelve', name: '', paths: targetPaths })
+              },
+            },
+              React.createElement(IconStash, { width: 12, height: 12 }),
+              React.createElement('span', null, t('shelf.shelve')),
+            ),
+            React.createElement('button', {
+              type: 'button',
+              className: 'iwb-commit-tool-btn iwb-commit-rollback-btn',
+              title: t('commit.rollback'),
+              disabled: checkedPaths.size === 0 && commit.selectedPath === '',
+              onClick: rollback,
+            },
+              React.createElement(IconRestore, { width: 12, height: 12 }),
+              React.createElement('span', null, t('commit.rollback')),
+            ),
           ),
-          React.createElement('div', { className: 'iwb-group' },
-            React.createElement(GroupHeader, { store, title: t('commit.unversioned'), entries: groups.unversioned, checkedPaths }),
-            groups.unversioned.length === 0
-              ? React.createElement('div', { className: 'iwb-group-empty' }, t('commit.noUnversioned'))
-              : renderEntries(groups.unversioned),
+          React.createElement('div', { className: 'iwb-groups' },
+            isCleanDefault
+              ? React.createElement('div', { className: 'iwb-commit-empty-state' },
+                  React.createElement('span', { className: 'iwb-commit-empty-badge iwb-clean' },
+                    React.createElement(IconCheck, { width: 17, height: 17 })),
+                  React.createElement('span', { className: 'iwb-commit-empty-title' }, t('commit.noChanges')),
+                  typeof slice.ahead === 'number' && slice.ahead > 0
+                    ? React.createElement('span', { className: 'iwb-commit-empty-sub' },
+                        interpolate(t('git.aheadTitle'), {
+                          upstream: typeof slice.upstream === 'string' && slice.upstream !== '' ? slice.upstream : t('common.branch'),
+                          count: slice.ahead,
+                        }))
+                    : null,
+                )
+              : React.createElement(React.Fragment, null,
+                  (visibleChanges.length > 0 || activeList !== DEFAULT_CHANGELIST)
+                    ? React.createElement('div', { className: 'iwb-group' },
+                        React.createElement(GroupHeader, { store, title: t('commit.changes'), entries: visibleChanges, checkedPaths }),
+                        changesBody,
+                      )
+                    : null,
+                  (groups.unversioned.length > 0 || totalVisibleFiles === 0)
+                    ? React.createElement('div', { className: 'iwb-group' },
+                        React.createElement(GroupHeader, { store, title: t('commit.unversioned'), entries: groups.unversioned, checkedPaths }),
+                        groups.unversioned.length === 0
+                          ? React.createElement('div', { className: 'iwb-group-empty' }, t('commit.noUnversioned'))
+                          : renderEntries(groups.unversioned),
+                      )
+                    : null,
+                ),
+          ),
+          // The host cuts the file list short when the repository has more entries
+          // than the status accepts. The user has to know that the list above is
+          // not the whole truth (R17).
+          slice.statusTruncated
+            ? React.createElement('div', { className: 'iwb-commit-hint' },
+                interpolate(t('commit.statusTruncated'), { count: slice.statusLimit ?? 0 }))
+            : null,
+          React.createElement('div', { className: 'iwb-commit-message' },
+            React.createElement('div', { className: 'iwb-commit-composer' },
+              React.createElement('textarea', {
+                ref: textareaRef,
+                placeholder: slice.settings?.git?.commitTemplate || t('commit.messagePlaceholder'),
+                value: commit.message,
+                spellCheck: false,
+                onChange: event => store.setCommitMessage(event.target.value),
+                onKeyDown: event => {
+                  if ((event.ctrlKey || event.metaKey) && event.key === 'Enter' && canCommit) {
+                    event.preventDefault()
+                    void store.commit(commit.message, commit.amend, false)
+                  }
+                },
+              }),
+              React.createElement('div', { className: 'iwb-commit-composer-bar' },
+                React.createElement('label', {
+                  className: `iwb-commit-amend-pill ${commit.amend ? 'iwb-on' : ''} ${initial ? 'iwb-disabled' : ''}`,
+                  title: initial ? t('commit.amendDisabled') : t('commit.amend'),
+                },
+                  React.createElement('input', {
+                    type: 'checkbox', checked: commit.amend, disabled: initial,
+                    onChange: event => store.setAmend(event.target.checked),
+                  }),
+                  React.createElement('span', null, t('commit.amend')),
+                ),
+                history.length > 0
+                  ? React.createElement(SelectPopover, {
+                      compact: true,
+                      value: '',
+                      options: history,
+                      placeholder: t('commit.history'),
+                      title: t('commit.history'),
+                      className: 'iwb-commit-history-select',
+                      renderTriggerLabel: () => t('commit.history'),
+                      onChange: val => { if (val !== '') store.setCommitMessage(val) },
+                    })
+                  : null,
+                React.createElement('span', { className: 'iwb-spacer' }),
+                React.createElement('button', {
+                  type: 'button',
+                  className: 'iwb-composer-ai-btn',
+                  title: t('ai.generateCommitMsg'),
+                  disabled: store.changedEntries.length === 0,
+                  onClick: () => { void store.sendCommitChangesToChat?.('message') },
+                }, React.createElement(IconSparkles, { width: 11, height: 11 }), React.createElement('span', null, 'AI')),
+                React.createElement('button', {
+                  type: 'button',
+                  className: 'iwb-composer-ai-btn',
+                  title: t('ai.reviewChanges'),
+                  disabled: store.changedEntries.length === 0,
+                  onClick: () => { void store.sendCommitChangesToChat?.('review') },
+                }, t('ai.reviewChanges')),
+              ),
+            ),
+            taskDefs.length > 0
+              ? React.createElement('div', { className: 'iwb-commit-tasks' },
+                  taskDefs.map(([key, label, command]) => React.createElement('label', {
+                    key, className: 'iwb-check', title: command,
+                  },
+                    React.createElement('input', {
+                      type: 'checkbox',
+                      className: 'iwb-commit-checkbox',
+                      checked: commit.tasks?.[key] === true,
+                      onChange: event => store.setCommitTask(key, event.target.checked),
+                    }),
+                    label,
+                  )),
+                )
+              : null,
+            commit.error !== null && commit.error !== undefined
+              ? React.createElement('div', { className: 'iwb-error-box', style: { margin: '8px 0 0' } },
+                  React.createElement('div', null, commit.error),
+                  commit.lastTaskFailure !== null && commit.lastTaskFailure !== undefined
+                    ? React.createElement('button', {
+                        type: 'button',
+                        className: 'iwb-textbtn iwb-small',
+                        style: { marginTop: 6 },
+                        onClick: () => {
+                          store.sendDiagnosticToChat?.({
+                            title: `${t('ai.askTaskFailure')}: ${commit.lastTaskFailure.command}`,
+                            body: commit.lastTaskFailure.output,
+                          })
+                        },
+                      }, React.createElement(IconSparkles, { width: 12, height: 12 }), t('ai.askTaskFailure'))
+                    : null,
+                )
+              : null,
+            React.createElement('div', { className: 'iwb-commit-actions' },
+              React.createElement('div', { className: 'iwb-split-btn iwb-commit-split-btn' },
+                React.createElement('button', {
+                  type: 'button',
+                  className: 'iwb-textbtn iwb-primary iwb-commit-submit iwb-split-main',
+                  disabled: !canCommit,
+                  onClick: () => { void store.commit(commit.message, commit.amend, false) },
+                }, commit.committing ? t('common.loading') : t('commit.commit')),
+                React.createElement('button', {
+                  type: 'button',
+                  className: 'iwb-textbtn iwb-primary iwb-commit-submit iwb-split-caret',
+                  disabled: !canCommit,
+                  title: t('commit.moreActions'),
+                  'aria-label': t('commit.moreActions'),
+                  onClick: (event) => {
+                    const rect = event.currentTarget.getBoundingClientRect()
+                    const vh = typeof window !== 'undefined' ? window.innerHeight : 800
+                    const y = rect.bottom + 90 <= vh ? rect.bottom + 4 : Math.max(8, rect.top - 82)
+                    setCommitMenu({ x: rect.left, y })
+                  },
+                }, React.createElement(ChevronDown, { size: 11 })),
+              ),
+              !hasUpstream && slice.isRepo === true && slice.detached !== true && typeof slice.branch === 'string' && slice.branch !== ''
+                ? React.createElement('button', {
+                    type: 'button',
+                    className: 'iwb-textbtn iwb-commit-secondary-btn',
+                    disabled: !canPush,
+                    title: t('git.publish'),
+                    onClick: () => { void store.publishBranch?.(slice.branch) },
+                  }, t('git.publish'))
+                : null,
+              React.createElement('button', {
+                type: 'button',
+                className: `iwb-textbtn iwb-commit-secondary-btn ${typeof slice.ahead === 'number' && slice.ahead > 0 ? 'iwb-commit-push-ahead' : ''}`.trim(),
+                disabled: !canPush,
+                title: pushHint,
+                onClick: () => { void store.push() },
+              },
+                commit.pushing === true ? t('commit.pushing') : t('commit.push'),
+                typeof slice.ahead === 'number' && slice.ahead > 0 ? ` (${slice.ahead})` : '',
+              ),
+              React.createElement('span', { className: 'iwb-spacer' }),
+            ),
+            commitMenu !== null
+              ? React.createElement(ContextMenu, {
+                  x: commitMenu.x,
+                  y: commitMenu.y,
+                  onClose: () => setCommitMenu(null),
+                  items: [
+                    {
+                      key: 'commit-push',
+                      text: t('commit.commitAndPush'),
+                      disabled: !canCommit,
+                      action: () => { void store.commit(commit.message, commit.amend, true) },
+                    },
+                    {
+                      key: 'toggle-amend',
+                      text: t('commit.amend'),
+                      checked: commit.amend === true,
+                      disabled: initial,
+                      action: () => store.setAmend(!commit.amend),
+                    },
+                  ],
+                })
+              : null,
           ),
         ),
-    // The host cuts the file list short when the repository has more entries
-    // than the status accepts. The user has to know that the list above is
-    // not the whole truth (R17).
-    slice.statusTruncated
-      ? React.createElement('div', { className: 'iwb-commit-hint' },
-          interpolate(t('commit.statusTruncated'), { count: slice.statusLimit ?? 0 }))
-      : null,
     menu !== null ? React.createElement(ContextMenu, { x: menu.x, y: menu.y, items: menuItems, onClose: () => setMenu(null) }) : null,
     dialog !== null
       ? React.createElement('div', { className: 'iwb-modal-backdrop', onMouseDown: event => { if (event.target === event.currentTarget) setDialog(null) } },
