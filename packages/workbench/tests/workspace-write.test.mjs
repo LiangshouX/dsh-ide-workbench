@@ -55,9 +55,13 @@ test('an expected mtime turns a concurrent external edit into stale-file', async
   const file = join(root, 'a.txt')
   await writeFile(file, 'old\n', 'utf8')
   const before = await readFile(file)
-  const { stat } = await import('node:fs/promises')
+  const { stat, utimes } = await import('node:fs/promises')
   const mtimeMs = (await stat(file)).mtimeMs
   await writeFile(file, 'external\n', 'utf8')
+  // Advance mtime explicitly past Windows Server's 15.6ms system clock quantum
+  // so two back-to-back writes in the same tick cannot share an identical mtimeMs.
+  const bumped = new Date(mtimeMs + 2000)
+  await utimes(file, bumped, bumped)
   await assert.rejects(
     () => writeFileText(root, file, 'mine\n', 'utf-8', { expectedMtimeMs: mtimeMs }),
     error => error.code === 'stale-file',
