@@ -55,11 +55,11 @@ git tag codeintel-v0.1.0-alpha && git push --follow-tags   # 发布 dsh-ide-code
 - 发布说明取自对应包的 `CHANGELOG.md`。
 - 契约版本 `CONTRACT_VERSION` 独立于两者：**只有 major 变更**才要求另一方一起升。
 
-## 规格
+## 架构与文档
 
-- [`docs/prd/v6/PRD-v6-插件拆分.md`](docs/prd/v6/PRD-v6-插件拆分.md) —— 拆分规格（归属与装载方式）
-- [`docs/prd/v6/PRD-v6-实施契约.md`](docs/prd/v6/PRD-v6-实施契约.md) —— 两包之间的接口写死件
-- [`docs/prd/v6/PRD-v6-实施进展.md`](docs/prd/v6/PRD-v6-实施进展.md) —— 落地记录
+- [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) —— 宿主/客户端分层、安全围栏与双包契约规范
+- [`docs/HOST-INTEGRATION.md`](docs/HOST-INTEGRATION.md) —— DSH 宿主插槽、准入协议与服务集成参考
+- [`docs/ROADMAP.md`](docs/ROADMAP.md) —— 产品化演进路线图（早期 PRD v1–v8 历史归档见标签 `archive/docs-v1-v8`）
 
 ## 许可
 

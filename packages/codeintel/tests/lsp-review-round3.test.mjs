@@ -186,13 +186,13 @@ test('the host does not promise a protection that does not exist', async () => {
   assert.ok(source.includes('the CONFIRMED margin'), 'the valve says what it watches')
 })
 
-test('the implementation record does not describe a mechanism that does not exist', async () => {
-  // The documents live in the repository, not in the package (the monorepo
-  // moved the package into `packages/codeintel`).
-  const record = await readFile(join(root, '..', '..', 'docs', 'prd', 'v5.1', 'PRD-v5.1-实施进展.md'), 'utf8')
+test('the architecture document does not describe a mechanism that does not exist', async () => {
+  // The canonical architecture document lives in `docs/ARCHITECTURE.md`
+  // (historical PRD-v5.1 records are archived at tag `archive/docs-v1-v8`).
+  const record = await readFile(join(root, '..', '..', 'docs', 'ARCHITECTURE.md'), 'utf8')
   assert.ok(
     !record.includes('同时**盯 `availableBytes` 与**裸 `freeBytes`**'),
-    'the record does not promise the valve watches the raw free memory',
+    'the document does not promise the valve watches the raw free memory',
   )
-  assert.ok(record.includes('确认口径'), 'the record says what the valve counts')
+  assert.ok(record.includes('确认口径'), 'the document says what the valve counts')
 })

@@ -125,11 +125,13 @@ test('the refusal of the budget is not told to the user as a lack of memory', ()
 
 // ── N4: the record must not carry a mangled character ──────────────────────
 
-test('the documents of the round do not carry a mangled character', async () => {
+test('the canonical documents of the repository do not carry a mangled character', async () => {
   const files = [
-    join(root, '..', '..', 'docs', 'prd', 'v5.1', 'PRD-v5.1-实施进展.md'),
-    join(root, '..', '..', 'docs', 'prd', 'v5.1', 'PRD-v5.1-实施契约.md'),
-    join(root, '..', '..', 'docs', 'prd', 'v5.1', 'PRD-v5.1.md'),
+    join(root, '..', '..', 'README.md'),
+    join(root, '..', '..', 'AGENTS.md'),
+    join(root, '..', '..', 'docs', 'ARCHITECTURE.md'),
+    join(root, '..', '..', 'docs', 'HOST-INTEGRATION.md'),
+    join(root, '..', '..', 'docs', 'ROADMAP.md'),
   ]
   for (const file of files) {
     const text = await readFile(file, 'utf8')
