@@ -13,7 +13,7 @@ import { compactLabel, compactLabelFitted, compactTree, isCompactable, isMergedN
 import { shallowEqual, useStoreSlice } from './hooks.js'
 import { ChevronDown, ChevronRight, ContextMenu, SelectPopover } from './ui.jsx'
 import {
-  IconBranch, IconCheck, IconClose, IconCopy, IconGitPull, IconPlus, IconRefresh, IconStash,
+  IconBranch, IconCheck, IconClose, IconCopy, IconGitPull, IconPlus, IconRefresh, IconSparkles, IconStash,
 } from './icons.jsx'
 import { formatGitDate } from './util.js'
 import { gitLayout, DRAWER_MIN, filterGitLog, hasActiveFilters } from './git-layout.js'
@@ -244,6 +244,7 @@ export function commitMenuItems(commit, tools) {
       ],
     },
     { key: 'compare-head', text: t('git.compareWithHead'), action: () => store.openCompare(commit.hash, 'HEAD') },
+    { key: 'ai-review', text: t('ai.reviewCommit'), action: () => { void store.reviewCommitInChat?.(commit.hash) } },
     null,
     {
       key: 'checkout', text: t('git.checkout'), action: () => store.requestCheckout(commit.hash),
@@ -992,6 +993,17 @@ function CommitDrawer({ store, git, narrow, width, onResizeStart, onClose }) {
             )
           : null,
         React.createElement('span', { className: 'iwb-spacer' }),
+        detail !== null
+          ? React.createElement('button', {
+              type: 'button',
+              className: 'iwb-textbtn iwb-small',
+              title: t('ai.reviewCommitHint'),
+              onClick: () => { void store.reviewCommitInChat?.(detail.hash) },
+            },
+              React.createElement(IconSparkles, { width: 11, height: 11 }),
+              React.createElement('span', null, t('ai.reviewChanges')),
+            )
+          : null,
         detail !== null
           ? React.createElement('button', {
               type: 'button',

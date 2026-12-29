@@ -17,7 +17,7 @@ import {
 } from './file-address.js'
 import { openInDefaultSidebar } from './file-link.js'
 import {
-  composeCodeReference, formatFileMention, insertChatText,
+  composeAiReviewComposerPrompt, composeCodeReference, formatFileMention, hasChatInput, insertChatText,
 } from './chat-bridge.js'
 import { isPathWithin, relativePathWithin, sameScopePath, sessionCwdOf } from './workspace-scope.js'
 import { pasteRefusal } from './tree-clipboard.js'
@@ -4860,35 +4860,142 @@ export class WorkbenchStore {
     return ok
   }
 
-  /** Send staged / checked diff summary of Commit panel to Chat for AI commit message or review. */
-  async sendCommitChangesToChat(mode = 'message') {
-    const entries = this.changedEntries
-    if (entries.length === 0) return false
-    const checked = this.checkedCommitPaths
-    const targets = (checked.length > 0 ? checked : entries.map(e => e.path)).slice(0, 12)
-    const chunks = []
-    for (const rel of targets) {
-      try {
-        const entry = entries.find(e => e.path === rel)
-        const res = await call('git.diff', {
-          root: this.gitRoot,
-          path: rel,
-          staged: entry?.staged === true && entry?.unstaged !== true,
-          untracked: entry?.untracked === true,
-        })
-        const body = res?.untracked === true ? (res.content ?? '').slice(0, 1200) : (res?.diff ?? '').slice(0, 1800)
-        if (body !== '') chunks.push(`### ${rel}\n${body}`)
-      } catch {
-        chunks.push(`### ${rel}`)
+  /** Collect static error/warning diagnostics from active and recently cached editor buffers. */
+  collectEditorDiagnostics() {
+    const out = []
+    const seen = new Set()
+    const pushItem = (item) => {
+      if (!item || typeof item.path !== 'string' || item.path === '') return
+      const rel = (this.relOf(item.path) || item.path).replace(/\\/g, '/')
+      const key = `${rel}:${item.line}:${item.message}`
+      if (seen.has(key)) return
+      seen.add(key)
+      out.push({ ...item, path: rel })
+    }
+    try {
+      for (const item of (this.activeEditorApi?.getDiagnostics?.() ?? [])) pushItem(item)
+    } catch { /* ignore */ }
+    for (const snap of this.sessionPool.sessions.values()) {
+      if (Array.isArray(snap?.diagnostics)) {
+        for (const item of snap.diagnostics) pushItem(item)
       }
     }
-    const prompt = mode === 'review'
-      ? this.t('ai.reviewPrompt')
-      : this.t('ai.commitMsgPrompt')
-    return this.sendDiagnosticToChat({
-      title: prompt,
-      body: chunks.join('\n\n'),
-    })
+    return out
+  }
+
+  /**
+   * Prepare a deterministic host review / commit-digest snapshot for the
+   * checked Commit panel files (or active Changelist) and insert a concise
+   * 2-line review brief into the DSH chat composer.
+   */
+  async sendCommitChangesToChat(mode = 'message') {
+    if (this.state.commit?.preparingAi === true) return false
+    const entries = this.changedEntries
+    if (entries.length === 0) return false
+    const sessionId = this.ctx.sidebarRight?.mounted?.getSnapshot?.()
+    if (typeof sessionId !== 'string' || sessionId === '' || !hasChatInput(sessionId)) {
+      this.toast('error', this.t('chat.unavailable'))
+      return false
+    }
+
+    const checkedList = [...this.checkedCommitPaths]
+    let targets
+    if (checkedList.length > 0) {
+      targets = checkedList
+    } else {
+      const changelists = this.state.changelists ?? { active: DEFAULT_CHANGELIST, lists: {} }
+      const activeList = changelists.active ?? DEFAULT_CHANGELIST
+      if (activeList !== DEFAULT_CHANGELIST) {
+        const scoped = entries.filter(e => !e.untracked && changelistOf(e.path, changelists.lists) === activeList)
+        targets = (scoped.length > 0 ? scoped : entries).map(e => e.path)
+      } else {
+        targets = entries.map(e => e.path)
+      }
+    }
+
+    const purpose = mode === 'review' ? 'review' : 'commit_message'
+    this.set({ commit: { ...this.state.commit, preparingAi: true } })
+    try {
+      const prepared = await call('review.prepare', {
+        root: this.gitRoot,
+        mode: 'workspace',
+        purpose,
+        paths: targets,
+        diagnostics: this.collectEditorDiagnostics(),
+      })
+      if (purpose === 'review' && (Number(prepared?.reviewableCount) || 0) === 0) {
+        this.toast('info', this.t('ai.reviewNoSourceChanges'))
+        return false
+      }
+      const prompt = composeAiReviewComposerPrompt(prepared, this.t, formatTemplate)
+      const ok = insertChatText(sessionId, prompt)
+      if (ok) {
+        const filesCount = Number(prepared?.reviewableCount) || targets.length
+        const groupsCount = Math.max(1, Number(prepared?.groupCount) || 1)
+        this.toast(
+          'success',
+          purpose === 'review'
+            ? formatTemplate(this.t('ai.reviewPreparedToast'), { files: filesCount, groups: groupsCount })
+            : this.t('chat.sent'),
+        )
+      } else {
+        this.toast('error', this.t('chat.unavailable'))
+      }
+      return ok
+    } catch (error) {
+      this.toast('error', errorMessage(error))
+      return false
+    } finally {
+      this.set({ commit: { ...this.state.commit, preparingAi: false } })
+    }
+  }
+
+  /**
+   * Prepare a deterministic host review snapshot for a historical commit in
+   * the Git log / CommitDrawer and insert a concise 2-line review brief into Chat.
+   * @param {string} hash commit SHA
+   */
+  async reviewCommitInChat(hash) {
+    if (typeof hash !== 'string' || hash.trim() === '') return false
+    if (this.state.commit?.preparingAi === true) return false
+    const sessionId = this.ctx.sidebarRight?.mounted?.getSnapshot?.()
+    if (typeof sessionId !== 'string' || sessionId === '' || !hasChatInput(sessionId)) {
+      this.toast('error', this.t('chat.unavailable'))
+      return false
+    }
+
+    this.set({ commit: { ...this.state.commit, preparingAi: true } })
+    try {
+      const prepared = await call('review.prepare', {
+        root: this.gitRoot,
+        mode: 'commit',
+        purpose: 'review',
+        commit: hash.trim(),
+      })
+      if ((Number(prepared?.reviewableCount) || 0) === 0) {
+        this.toast('info', this.t('ai.reviewNoSourceChanges'))
+        return false
+      }
+      const prompt = composeAiReviewComposerPrompt(prepared, this.t, formatTemplate)
+      const ok = insertChatText(sessionId, prompt)
+      if (ok) {
+        this.toast(
+          'success',
+          formatTemplate(this.t('ai.reviewPreparedToast'), {
+            files: Number(prepared?.reviewableCount) || 0,
+            groups: Math.max(1, Number(prepared?.groupCount) || 1),
+          }),
+        )
+      } else {
+        this.toast('error', this.t('chat.unavailable'))
+      }
+      return ok
+    } catch (error) {
+      this.toast('error', errorMessage(error))
+      return false
+    } finally {
+      this.set({ commit: { ...this.state.commit, preparingAi: false } })
+    }
   }
 
   /** Compare any two files selected in the Project tree side-by-side in DiffView. */

@@ -141,3 +141,64 @@ export function composeCodeReference({ mention, text, fromLine, toLine, path = '
   const body = capCode(text)
   return `${mention} (${range})\n\n\`\`\`${language}\n${body}\n\`\`\`\n`
 }
+
+/**
+ * Compose the concise 2-line review / commit-digest instruction inserted into
+ * the DSH chat composer from a host `review.prepare` summary.
+ *
+ * When the native DSH tool (`ide_workbench_review`) is available on the host,
+ * the composer stays free of raw git diff dumps regardless of diff size; when
+ * unavailable, it degrades cleanly to the host-prepared compact fallback text.
+ *
+ * @param {object} prepared answer from `review.prepare`
+ * @param {(key: string) => string} t translator
+ * @param {(tpl: string, vars: Record<string, unknown>) => string} interpolate template formatter
+ * @returns {string}
+ */
+export function composeAiReviewComposerPrompt(prepared, t, interpolate) {
+  if (!prepared || typeof prepared !== 'object') return ''
+  const purpose = prepared.purpose === 'commit_message' ? 'commit_message' : 'review'
+
+  if (prepared.toolAvailable !== true) {
+    const header = purpose === 'commit_message' ? t('ai.commitMsgPrompt') : t('ai.reviewPrompt')
+    const fallback = String(prepared.fallbackText ?? '').trim()
+    return fallback !== '' ? `${header}\n\n${fallback}\n` : `${header}\n`
+  }
+
+  const groupCount = Number(prepared.groupCount) || 0
+  const excludedCount = Array.isArray(prepared.excluded) ? prepared.excluded.length : 0
+  const deletedCount = Array.isArray(prepared.deletedFiles) ? prepared.deletedFiles.length : 0
+  const groupNote = groupCount > 1 ? interpolate(t('ai.reviewGroupNote'), { groups: groupCount }) : ''
+  const skipNote = excludedCount > 0 ? interpolate(t('ai.reviewSkipNote'), { skipped: excludedCount }) : ''
+  const extra = `${groupNote}${skipNote}`
+
+  if (purpose === 'commit_message') {
+    const totalFiles = (Number(prepared.reviewableCount) || 0) + deletedCount + excludedCount
+    return `${interpolate(t('ai.commitDigestBrief'), {
+      id: prepared.snapshotId,
+      files: Math.max(1, totalFiles),
+      additions: Number(prepared.totalAdditions) || 0,
+      deletions: Number(prepared.totalDeletions) || 0,
+      extra,
+    })}\n`
+  }
+
+  if (prepared.mode === 'commit' && prepared.commitMeta?.shortHash) {
+    return `${interpolate(t('ai.reviewCommitBrief'), {
+      sha: prepared.commitMeta.shortHash,
+      id: prepared.snapshotId,
+      files: Number(prepared.reviewableCount) || 0,
+      additions: Number(prepared.totalAdditions) || 0,
+      deletions: Number(prepared.totalDeletions) || 0,
+      extra,
+    })}\n`
+  }
+
+  return `${interpolate(t('ai.reviewWorkspaceBrief'), {
+    id: prepared.snapshotId,
+    files: Number(prepared.reviewableCount) || 0,
+    additions: Number(prepared.totalAdditions) || 0,
+    deletions: Number(prepared.totalDeletions) || 0,
+    extra,
+  })}\n`
+}

@@ -53,6 +53,10 @@ import {
   createScratch, createShelf, deleteScratch, deleteShelf, ensureScratchRoot,
   getShelfDetail, isScratchPathCandidate, listScratches, listShelves, unshelveChanges,
 } from './host/shelf-scratch.js'
+import {
+  ReviewSnapshotStore, prepareReviewSnapshot, queryReviewSnapshot,
+} from './host/review-snapshot.js'
+import { mountReviewTools } from './host/review-tools.js'
 import { StatusCache } from './host/status-cache.js'
 import { guardEmitter } from './host/guard.js'
 import {
@@ -184,6 +188,9 @@ export function apply(ctx) {
    * the answer changed.
    */
   const statusCache = new StatusCache()
+  /** Bounded LRU+TTL snapshot pool for pull-based AI Code Review & Commit Digests. */
+  const reviewSnapshots = new ReviewSnapshotStore()
+  const reviewTools = mountReviewTools(ctx, reviewSnapshots)
 
   /**
    * Mark cached Git status snapshots dirty whenever a mutating `fs.*` or `git.*`
@@ -1258,6 +1265,43 @@ export function apply(ctx) {
       content: typeof payload?.content === 'string' ? payload.content : '',
     }),
 
+    // ── Deterministic AI Review & Commit Digest Snapshots ────────────────
+    'review.prepare': async (payload) => {
+      const env = await repoEnv(payload)
+      const mode = ['workspace', 'commit', 'range'].includes(payload?.mode) ? payload.mode : 'workspace'
+      const purpose = payload?.purpose === 'commit_message' ? 'commit_message' : 'review'
+      return prepareReviewSnapshot({
+        env,
+        toRepoPath,
+        fromRepoPath,
+        store: reviewSnapshots,
+        mode,
+        purpose,
+        paths: stringArray(payload, 'paths'),
+        commit: typeof payload?.commit === 'string' ? payload.commit : '',
+        from: typeof payload?.from === 'string' ? payload.from : '',
+        to: typeof payload?.to === 'string' ? payload.to : '',
+        diagnostics: Array.isArray(payload?.diagnostics) ? payload.diagnostics : [],
+        toolAvailable: reviewTools.isAvailable(),
+      })
+    },
+
+    'review.query': async (payload) => {
+      const rootHint = typeof payload?.root === 'string' && payload.root.trim() !== ''
+        ? await authorizedRoot(payload.root)
+        : ''
+      const text = queryReviewSnapshot(reviewSnapshots, {
+        snapshotId: typeof payload?.snapshotId === 'string' ? payload.snapshotId : '',
+        action: typeof payload?.action === 'string' ? payload.action : '',
+        groupId: payload?.groupId !== undefined ? Number(payload.groupId) : undefined,
+        path: typeof payload?.path === 'string' ? payload.path : '',
+        hunkOffset: payload?.hunkOffset !== undefined ? Number(payload.hunkOffset) : undefined,
+        hunkLimit: payload?.hunkLimit !== undefined ? Number(payload.hunkLimit) : undefined,
+        rootHint,
+      })
+      return { text }
+    },
+
     'scratch.delete': async (payload) => deleteScratch(requireString(payload, 'name')),
 
   }
@@ -1988,6 +2032,8 @@ export function apply(ctx) {
       void handle.terminate().catch(() => {})
     }
     projectListeners.clear()
+    reviewTools.dispose()
+    reviewSnapshots.clear()
     // The watch on the work trees belongs to the plugin: it closes with it,
     // and no handle of the host process outlives the plugin.
     statusCache.clear()

@@ -43,6 +43,7 @@ import {
   drawSelection, dropCursor, rectangularSelection, crosshairCursor, highlightSpecialChars,
 } from '@codemirror/view'
 import { defaultKeymap, history, historyField, historyKeymap, indentWithTab, insertNewline } from '@codemirror/commands'
+import { forEachDiagnostic } from '@codemirror/lint'
 import { SearchQuery, setSearchQuery, search, selectNextOccurrence } from '@codemirror/search'
 import {
   bracketMatching, codeFolding, foldEffect, foldGutter, foldKeymap, foldAll, foldedRanges, unfoldAll,
@@ -72,6 +73,28 @@ import { SLOT_KEYS } from '../contract/index.js'
  * takes the grammar in place. A file that changes its language gets the
  * grammar of the new language - the old one is taken away first.
  */
+/** Extract bounded error/warning diagnostics from a CodeMirror EditorState. */
+function extractStateDiagnostics(editorState, filePath) {
+  if (!editorState || typeof filePath !== 'string' || filePath === '') return []
+  const out = []
+  try {
+    forEachDiagnostic(editorState, (diag, from) => {
+      if (out.length >= 20) return
+      const sev = String(diag?.severity ?? '')
+      if (sev !== 'error' && sev !== 'warning') return
+      const line = editorState.doc.lineAt(Math.max(0, Math.min(from, editorState.doc.length))).number
+      out.push({
+        path: filePath,
+        line,
+        severity: sev,
+        message: String(diag.message ?? '').trim().slice(0, 240),
+        source: String(diag.source ?? '').trim().slice(0, 40),
+      })
+    })
+  } catch { /* ignore when lint field is absent */ }
+  return out
+}
+
 const languageCompartment = new Compartment()
 
 /**
@@ -948,6 +971,7 @@ export function CodeEditor({
       focusFind: () => view.focus(),
       openGoToLine: () => onGoToLineRef.current?.(),
       getSymbols: () => extractFileSymbols(view.state.doc.toString(), pathRef.current, view.state),
+      getDiagnostics: () => extractStateDiagnostics(view.state, pathRef.current),
     }
     onReadyRef.current?.(api)
     onScrollDomRef.current?.(view.scrollDOM ?? null, view)
@@ -985,6 +1009,7 @@ export function CodeEditor({
           saveSessionRef.current(sessionKey, {
             json: view.state.toJSON({ history: historyField }),
             folds,
+            diagnostics: extractStateDiagnostics(view.state, pathRef.current),
             scrollTop: view.scrollDOM?.scrollTop ?? 0,
             scrollLeft: view.scrollDOM?.scrollLeft ?? 0,
           })

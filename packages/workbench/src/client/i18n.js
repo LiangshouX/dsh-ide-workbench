@@ -621,6 +621,15 @@ export const en = {
   'ai.commitMsgPrompt': 'Please draft a concise Conventional Commit message for these changes:',
   'ai.reviewPrompt': 'Please review these changes for bugs, security risks, or regressions:',
   'ai.terminalPrompt': 'Please diagnose this terminal output:',
+  'ai.reviewCommit': 'AI Review Commit',
+  'ai.reviewCommitHint': 'Send this commit snapshot to AI Chat for structured code review',
+  'ai.reviewNoSourceChanges': 'No reviewable source hunks remained after filtering lockfiles and build artifacts',
+  'ai.reviewPreparedToast': 'Review snapshot ready ({files} file(s), {groups} group(s))',
+  'ai.reviewGroupNote': ', {groups} semantic groups',
+  'ai.reviewSkipNote': '; skipped {skipped} build/lock/binary file(s)',
+  'ai.commitDigestBrief': 'Please draft a concise Conventional Commit message for the selected IDE Workbench changes (snapshot `{id}`: {files} file(s) +{additions}/-{deletions}{extra}).\nCall `ide_workbench_review` (`snapshotId: "{id}", action: "commit_digest"`) to read the complete change digest and output the commit subject and key points.',
+  'ai.reviewWorkspaceBrief': 'Please review the selected IDE Workbench changes (snapshot `{id}`: {files} reviewable file(s) +{additions}/-{deletions}{extra}).\nCall `ide_workbench_review` (`snapshotId: "{id}"`) to fetch line-numbered diffs by semantic group (inspect surrounding callers if needed); report only real bugs, security risks, or regressions with exact file-line links.',
+  'ai.reviewCommitBrief': 'Please review commit `{sha}` (snapshot `{id}`: {files} reviewable file(s) +{additions}/-{deletions}{extra}).\nCall `ide_workbench_review` (`snapshotId: "{id}"`) to fetch line-numbered diffs by semantic group (inspect surrounding callers if needed); report only real bugs, security risks, or regressions with exact file-line links.',
 
   // Phase 4 UI & UX polish
   'common.closeRight': 'Close Tabs to the Right',
@@ -1322,6 +1331,15 @@ export const zh = {
   'ai.commitMsgPrompt': '请为以下改动生成简洁规范的 Conventional Commit 提交说明：',
   'ai.reviewPrompt': '请审查以下改动是否存在潜在缺陷、安全风险或回归问题：',
   'ai.terminalPrompt': '请帮忙诊断以下终端报错输出：',
+  'ai.reviewCommit': 'AI 审查此提交',
+  'ai.reviewCommitHint': '将该提交的结构化审查快照发送至 AI 对话',
+  'ai.reviewNoSourceChanges': '过滤构建产物与锁文件后，当前无可逐行审查的源码改动',
+  'ai.reviewPreparedToast': '已写入审查快照（{files} 个文件，{groups} 个语义组）',
+  'ai.reviewGroupNote': '，共 {groups} 个语义组',
+  'ai.reviewSkipNote': '；已跳过 {skipped} 个构建/锁/二进制文件',
+  'ai.commitDigestBrief': '请为 IDE 工作台选定的变更生成简洁规范的 Conventional Commit 提交说明（快照 `{id}`：{files} 个文件 +{additions}/-{deletions}{extra}）。\n请调用 `ide_workbench_review`（`snapshotId: "{id}", action: "commit_digest"`）读取完整变更摘要后直接给出提交标题与要点。',
+  'ai.reviewWorkspaceBrief': '请对 IDE 工作台选定的代码变更执行深度审查（快照 `{id}`：{files} 个待审文件 +{additions}/-{deletions}{extra}）。\n请调用 `ide_workbench_review`（`snapshotId: "{id}"`）按分组拉取带行号 Diff（必要时结合文件读取核实调用链），仅报告真实逻辑缺陷、安全隐患或回归风险，并附带精确文件行号链接。',
+  'ai.reviewCommitBrief': '请对历史提交 `{sha}` 执行代码审查（快照 `{id}`：{files} 个待审文件 +{additions}/-{deletions}{extra}）。\n请调用 `ide_workbench_review`（`snapshotId: "{id}"`）按分组拉取带行号 Diff（必要时结合文件读取核实调用链），仅报告真实逻辑缺陷、安全隐患或回归风险，并附带精确文件行号链接。',
 
   // Phase 4 UI & UX 全面升级
   'common.closeRight': '关闭右侧标签页',
