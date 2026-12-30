@@ -25,7 +25,12 @@ import { autocompletion, closeBrackets, closeBracketsKeymap, startCompletion } f
 // core), so the wrapping lives in the same CodeMirror instance as the editor.
 import { keymap } from '@codemirror/view'
 import { lspLibrary } from './lsp-lib.js'
-import { findUsagesText as runTextUsageSearch, keymapKeyFor, lspExtensions } from './lsp-session.js'
+import { ctrlHoverExtensions } from './ctrl-hover.js'
+import {
+  hybridFindUsages, hybridGoToDefinition,
+  sqliteColdCompletionExtension, sqliteColdHoverExtension,
+} from './cold-intel.js'
+import { findUsagesText as runTextUsageSearch, keymapKeyFor, lspClient, lspExtensions, pooledSessionSnapshot } from './lsp-session.js'
 import {
   activeLiveEditorView, formatDocumentCommand, nextDiagnosticCommand,
   prevDiagnosticCommand, quickFixCommand, renameSymbolCommand,
@@ -53,7 +58,17 @@ import {
  *
  * @returns {Array<{key: string, priority: number, extensions: unknown[]}>} the slots
  */
-export function codeintelExtensionSlots(activePath = '') {
+export function codeintelExtensionSlots(activePath = '', store = null) {
+  const hotLsp = lspExtensions(activePath, store ? (view => hybridGoToDefinition(view, store)) : null)
+  const coldExtensions = (store !== null && activePath !== '')
+    ? [
+        sqliteColdHoverExtension(store),
+        sqliteColdCompletionExtension(store),
+        ...(lspClient() === null && pooledSessionSnapshot().length === 0
+          ? ctrlHoverExtensions(view => hybridGoToDefinition(view, store))
+          : []),
+      ]
+    : []
   return [
     {
       key: 'closeBrackets',
@@ -68,7 +83,7 @@ export function codeintelExtensionSlots(activePath = '') {
     {
       key: 'lsp',
       priority: CODEINTEL_PRIORITY,
-      extensions: lspExtensions(activePath),
+      extensions: [...hotLsp, ...coldExtensions],
     },
   ]
 }
@@ -125,12 +140,20 @@ export function codeintelKeymap(store = null) {
   // `lsp-lib.js`): the semantic commands are bound as soon as it is there.
   const library = lspLibrary()
   const goToDefinition = keymapKeyFor('goToDefinition')
-  if (goToDefinition !== '' && library !== null) {
-    entries.push({ key: goToDefinition, run: library.jumpToDefinition, preventDefault: true })
+  if (goToDefinition !== '') {
+    if (store !== null) {
+      entries.push({ key: goToDefinition, run: view => hybridGoToDefinition(view, store), preventDefault: true })
+    } else if (library !== null) {
+      entries.push({ key: goToDefinition, run: library.jumpToDefinition, preventDefault: true })
+    }
   }
   const findUsages = keymapKeyFor('findUsages')
-  if (findUsages !== '' && library !== null) {
-    entries.push({ key: findUsages, run: library.findReferences, preventDefault: true })
+  if (findUsages !== '') {
+    if (store !== null) {
+      entries.push({ key: findUsages, run: view => hybridFindUsages(view, store), preventDefault: true })
+    } else if (library !== null) {
+      entries.push({ key: findUsages, run: library.findReferences, preventDefault: true })
+    }
   }
   const findUsagesText = keymapKeyFor('findUsagesText')
   if (findUsagesText !== '') entries.push({ key: findUsagesText, run: findUsagesTextCommand, preventDefault: true })
@@ -162,6 +185,7 @@ export function codeintelKeymap(store = null) {
  */
 export function codeintelCommands(store) {
   const isReady = () => store.semanticNavigation().findUsages.enabled
+  const isNavReady = () => isReady() || store.sqliteFallbackAvailable?.() === true
   return [
     {
       key: 'codeintel.quickFix',
@@ -179,10 +203,9 @@ export function codeintelCommands(store) {
       shortcut: keymapKeyFor('goToDefinition'),
       run: () => {
         const view = activeLiveEditorView()
-        const library = lspLibrary()
-        if (view && library) library.jumpToDefinition(view)
+        if (view) hybridGoToDefinition(view, store)
       },
-      enabled: isReady,
+      enabled: isNavReady,
     },
     {
       key: 'codeintel.findUsages',
@@ -190,10 +213,9 @@ export function codeintelCommands(store) {
       shortcut: keymapKeyFor('findUsages'),
       run: () => {
         const view = activeLiveEditorView()
-        const library = lspLibrary()
-        if (view && library) library.findReferences(view)
+        if (view) hybridFindUsages(view, store)
       },
-      enabled: isReady,
+      enabled: isNavReady,
     },
     {
       key: 'codeintel.findUsagesText',

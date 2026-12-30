@@ -208,11 +208,15 @@ export function handleCtrlClick(event, view, options = {}) {
   const pos = view.posAtCoords({ x: event.clientX, y: event.clientY })
   if (typeof pos !== 'number') return false
   if (identifierAt(view.state, pos) === null) return false
-  // Without a language server there is nothing to jump to; the click keeps
-  // its normal meaning (a selection), so the modifier drag still works.
   const library = lspLibrary()
-  if (options.requirePlugin !== false) {
-    if (library === null || library.LSPPlugin.get(view) === null) return false
+  const hasLspPlugin = library !== null && library.LSPPlugin.get(view) !== null
+  if (options.requirePlugin !== false && !hasLspPlugin) {
+    if (typeof options.coldFallback === 'function') {
+      event.preventDefault()
+      view.dispatch({ selection: { anchor: pos } })
+      return options.coldFallback(view) !== false
+    }
+    return false
   }
   event.preventDefault()
   view.dispatch({ selection: { anchor: pos } })
@@ -227,9 +231,10 @@ export function handleCtrlClick(event, view, options = {}) {
  * The handler of the mouse is a CodeMirror extension: the seam of the core
  * installs the extensions of the contributors, and the editor of the core
  * knows nothing about the plugin.
+ * @param {((view: any) => boolean) | null} [coldFallback] optional SQLite cold jump fallback
  * @returns {Array<any>} the extensions
  */
-export function ctrlHoverExtensions() {
+export function ctrlHoverExtensions(coldFallback = null) {
   /** The last pointer position over the editor. */
   let pointer = null
   return [
@@ -240,7 +245,7 @@ export function ctrlHoverExtensions() {
         highlightCtrlHover(view, (event.ctrlKey || event.metaKey) ? ctrlHoverRangeAt(view, pointer) : null)
         return false
       },
-      mousedown: (event, view) => handleCtrlClick(event, view),
+      mousedown: (event, view) => handleCtrlClick(event, view, coldFallback ? { coldFallback } : {}),
     }),
   ]
 }

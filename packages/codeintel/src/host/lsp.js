@@ -432,7 +432,20 @@ const MAX_PENDING_PAYLOADS = 64
  * per root is enough - the user frees some memory and the next payload
  * tries again.
  */
-const WAKE_BACKOFF_MS = 60000
+const WAKE_BACKOFF_MS = 8000
+
+/**
+ * Consecutive Red-Zone pressure ticks (`freeBytes < hardFloorMB`) required
+ * before yielding the user's actively focused editor session. Prevents 1s GC
+ * or build spikes from interrupting active coding.
+ */
+const FOCUSED_RED_ZONE_HYSTERESIS_TICKS = 3
+
+/**
+ * Healthy `ready` uptime (ms) after which a recovered session earns back its
+ * automatic crash-restart budget (`session.restarts = 0`).
+ */
+const HEALTHY_UPTIME_RESTART_RESET_MS = 60_000
 
 /**
  * The reasons why a session may be degraded.
@@ -1337,6 +1350,8 @@ export function ceilingMBOfSize(sourceFiles) {
  * @param {object} lsp the `lsp` section of the settings
  * @returns {number} the ceiling in megabytes
  */
+const TIERED_NON_JS_LANGUAGES = new Set(['go', 'rust', 'clangd'])
+
 export function ceilingMBOf(languageId, scopeRoot, lsp) {
   const section = isPlainObject(lsp) ? lsp : DEFAULT_LSP_SETTINGS
   const servers = isPlainObject(section.servers) ? section.servers : {}
@@ -1347,7 +1362,16 @@ export function ceilingMBOf(languageId, scopeRoot, lsp) {
     : LARGE_CEILING_MB
   // The override of the user wins over everything.
   if (Number.isFinite(override.memoryLimitMB) && override.memoryLimitMB > 0) return override.memoryLimitMB
-  const tierMB = Math.min(ceilingMBOfSize(projectSizeOf(scopeRoot)), registryMB)
+  let measuredFiles = projectSizeOf(scopeRoot)
+  if (measuredFiles <= 0
+    && typeof languageId === 'string'
+    && TIERED_NON_JS_LANGUAGES.has(languageId)
+    && typeof scopeRoot === 'string'
+    && scopeRoot.trim() !== ''
+    && existsSync(scopeRoot)) {
+    measuredFiles = sourceCountOf(scopeRoot, languageId)
+  }
+  const tierMB = Math.min(ceilingMBOfSize(measuredFiles), registryMB)
   const globalMB = Number.isFinite(section.memoryLimitMB) && section.memoryLimitMB > 0
     ? section.memoryLimitMB
     : tierMB
@@ -2550,6 +2574,27 @@ export class LspManager {
   }
 
   /**
+   * Gracefully hibernate (`suspended`) one language server slot without
+   * clearing open document state, allowing Focus-Slot Governor to reclaim
+   * warm/background language RAM while supporting seamless auto-wake on return.
+   * @param {{ root: string, poolLanguage?: string, reason?: string }} payload
+   */
+  async suspend({ root, poolLanguage, reason } = {}) {
+    const target = this.#requireRoot(root)
+    const entry = this.#peek(target, poolLanguage ?? null)
+    const session = entry?.session ?? null
+    if (entry === null || session === null) {
+      return { ok: true, suspended: false, state: 'idle' }
+    }
+    if ((session.state !== 'ready' && session.state !== 'building') || isBuildingProgram(session)) {
+      return { ok: true, suspended: false, state: session.state }
+    }
+    const detail = typeof reason === 'string' && reason.trim() !== '' ? reason : IDLE_EXIT_DETAIL
+    const outcome = await this.#exitIdle(entry, session, detail)
+    return { ok: true, suspended: outcome.released === true, state: session.state }
+  }
+
+  /**
    * The stderr lines of one root's language server.
    * @param {{ root?: string }} [payload]
    * @returns {Promise<{ lines: string[] }>}
@@ -2786,7 +2831,10 @@ export class LspManager {
     // The newest handshake is the one the next server process is initialized
     // with. The host owns it: the worker cannot report it (see the note
     // above).
-    if (isInitializeRequest(text)) entry.handshake = text
+    if (isInitializeRequest(text)) {
+      entry.handshakeAnswered = false
+      entry.handshake = text
+    }
     session.worker.postMessage({ type: 'send', text, origin: 'client' })
     this.#touch(entry, session)
     return true
@@ -2993,6 +3041,7 @@ export class LspManager {
     // NOW. Without this the scope would silently revert to the old one on
     // the next restart.
     if (isInitializeRequest(text)) {
+      entry.handshakeAnswered = false
       if (entry.handshake === '') {
         entry.handshake = text
         return
@@ -3068,6 +3117,12 @@ export class LspManager {
          * started later - or restarted after a crash - can be initialized.
          */
         handshake: '',
+        /**
+         * True once the initial browser `initialize` handshake has already
+         * been answered by a previous process generation, so any replacement
+         * process (`wake` / `restart`) runs the LSP 3.17 re-handshake gate.
+         */
+        handshakeAnswered: false,
         /**
          * The wake that is currently running (IDLE-02).
          *
@@ -4226,6 +4281,7 @@ export class LspManager {
       // as `-Xmx`. A Java resolution sets `injectMemoryLimit` to false: jdtls
       // does not know the `maxTsServerMemory` option (PRD-v5.1 JS-05).
       injectMemoryLimit: resolution.injectMemoryLimit ?? session.supportsMemoryLimit,
+      rehandshake: entry.handshakeAnswered === true && entry.handshake !== '',
     })
     session.worker = worker
     worker.on?.('message', (message) => {
@@ -4745,6 +4801,12 @@ export class LspManager {
    * @param {number} timeout the request timeout
    */
   #tick(entry, session, timeout) {
+    if (session.state === 'ready'
+      && session.restarts > 0
+      && Number.isFinite(session.startedAt)
+      && this.#now() - session.startedAt >= HEALTHY_UPTIME_RESTART_RESET_MS) {
+      session.restarts = 0
+    }
     this.#remeasure()
     this.#checkMemoryPressure(entry, session)
     this.#checkTimeouts(entry, session, timeout)
@@ -4836,6 +4898,15 @@ export class LspManager {
     }
     if (message.type === 'document') {
       this.#trackDocument(entry, message)
+      return
+    }
+    if (message.type === 'handshake-answered') {
+      entry.handshakeAnswered = true
+      if (message.internal === true) {
+        session.timeouts = 0
+        this.#scheduleReady(entry, session)
+        this.#touch(entry, session)
+      }
       return
     }
     if (message.type === 'handshake') {
@@ -5265,6 +5336,7 @@ export class LspManager {
       if (resources.safeAvailableBytes >= hardFloorBytes) {
         // The machine is out of the pressure again: the next episode may be
         // reported again (the check runs every second).
+        session.focusedRedTicks = 0
         this.#pressureReported = false
         return
       }
@@ -5322,20 +5394,29 @@ export class LspManager {
     }
     const entry = victim.entry
     if (entry === undefined || entry === null) return
-    // A session that the user (or an already-approved root) explicitly forced
-    // across the tight-memory band already has `safeAvailableBytes < hardFloor`
-    // at t=0s whenever `freeBytes < ceiling - confirmed + hardFloor` (~1.87 GB).
-    // Yielding that actively focused server 1 second after startup causes an
-    // endless start -> ready -> silent-suspend loop while gigabytes of real
-    // free RAM remain. Unfocused background servers (`priority 0..2`) still
-    // yield immediately above; the sole focused forced server only yields if
-    // actual physical free memory (`freeBytes`) drops below `hardFloorBytes`.
+    // 3-Zone Hysteresis Memory Governor:
+    //   - Unfocused background/warm language servers (`priority 0..2`) yield
+    //     immediately in the Yellow Zone (`safeAvailableBytes < hardFloor`)
+    //     so background languages release memory first.
+    //   - The user's actively focused editor session (`this.#isFocused(victim)`
+    //     — whether started with `force: false` or `force: true`) is NEVER
+    //     killed by imaginary `ceiling - confirmed` reservations while real
+    //     physical `freeBytes >= hardFloorBytes`.
+    //   - Even when real physical `freeBytes < hardFloorBytes` (Red Zone),
+    //     the focused session requires `FOCUSED_RED_ZONE_HYSTERESIS_TICKS`
+    //     (3 consecutive ticks ≈ 3s) before yielding, filtering out transient
+    //     1-second GC or build memory spikes.
     const hardFloorBytes = (Number(resources?.hardFloorMB) || MEMORY_HARD_FLOOR_MB) * 1024 * 1024
-    if (victim.force === true
-      && this.#isFocused(victim)
-      && Number.isFinite(resources?.freeBytes)
-      && resources.freeBytes >= hardFloorBytes) {
-      return
+    if (this.#isFocused(victim)) {
+      if (Number.isFinite(resources?.freeBytes) && resources.freeBytes >= hardFloorBytes) {
+        victim.focusedRedTicks = 0
+        return
+      }
+      victim.focusedRedTicks = (victim.focusedRedTicks ?? 0) + 1
+      if (victim.focusedRedTicks < FOCUSED_RED_ZONE_HYSTERESIS_TICKS) {
+        return
+      }
+      victim.focusedRedTicks = 0
     }
     // The message says why the server was released: the margin of the
     // machine fell below the floor (this server was the one that had to go),

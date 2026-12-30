@@ -26,8 +26,10 @@ import { call } from './api.js'
 import { baseName, isPathWithin, normalizeScopePath, sameScopePath } from './workspace-scope.js'
 import { DEFAULT_LSP_SETTINGS, LSP_LANGUAGE_IDS } from '../host/settings-defaults.js'
 import {
-  LSP_HOST_HEALTHY_STATES, clientSessionForFile, ensurePooledLspClient, lspClient,
-  reconnectLsp as reconnectLspSession, releaseLspForStore, samePoolServerFamily, setLspLanguageHint,
+  LSP_HOST_HEALTHY_STATES, clientSessionForFile, ensurePooledLspClient,
+  healClientForFile, lspClient, reconnectLsp as reconnectLspSession,
+  refreshLspSession, releaseLspForStore, samePoolServerFamily,
+  scheduleFocusSwitchHibernation, setLspLanguageHint,
 } from './lsp-session.js'
 import { pathOfFileUri } from './lsp-uri.js'
 import { applyWorkspaceEdit } from './diagnostics-actions.js'
@@ -51,6 +53,10 @@ export function canonicalRegistryLanguage(languageId) {
     ? REGISTRY_LANGUAGE_ALIASES[languageId]
     : languageId
 }
+
+const DWELL_ACTIVATE_MS = 450
+const AUTO_HEAL_COOLDOWN_MS = 10_000
+const COMPACT_RAM_YAML_BYTES = 2.5 * 1024 ** 3
 
 export const DEFAULT_SHORTCUTS = Object.freeze({
   goToDefinition: 'F12',
@@ -161,6 +167,7 @@ function initialState() {
     toolchainJobs: {},
     missingToolchainPrompt: null,
     importToolchainPopup: null,
+    sqliteIndex: { available: false, backend: 'none', fileCount: 0, symbolCount: 0 },
   }
 }
 
@@ -289,6 +296,9 @@ export class CodeIntelStore {
     this.autoStartInFlight = new Set()
     this.activeFileScope = null
     this.primaryLspSnapshot = null
+    this.dwellTimer = null
+    this.codeIntentActive = false
+    this.lastAutoHealAt = 0
     /**
      * Whether the listener of the visibility is registered.
      *
@@ -446,6 +456,11 @@ export class CodeIntelStore {
     } catch (error) {
       console.warn('[codeintel] the session could not be released:', error instanceof Error ? error.message : error)
     }
+    if (this.dwellTimer !== null) {
+      clearTimeout(this.dwellTimer)
+      this.dwellTimer = null
+    }
+    this.codeIntentActive = false
     this.contract = null
     this.bootstrapped = false
     this.bootstrapPromise = null
@@ -475,12 +490,22 @@ export class CodeIntelStore {
     const prevRoot = this.state.root
     this.set({ root, scopeRoot: typeof scopeRoot === 'string' && scopeRoot !== '' ? scopeRoot : null })
     if (this.bootstrapped && !sameScopePath(prevRoot, root)) {
+      if (this.dwellTimer !== null) {
+        clearTimeout(this.dwellTimer)
+        this.dwellTimer = null
+      }
+      this.codeIntentActive = false
       this.activeFileScope = null
       this.primaryLspSnapshot = null
       if (root !== '') {
         void (async () => {
-          await this.refreshLspStatus()
-          await this.ensureActiveFileLsp()
+          await Promise.all([
+            this.refreshLspStatus(),
+            this.refreshSqliteIndexStatus(),
+          ])
+          if (this.languageOnScreen() !== '') {
+            this.#scheduleCodeDwell(false)
+          }
         })()
       }
     }
@@ -559,13 +584,17 @@ export class CodeIntelStore {
     if (uri === '') return
     const absPath = typeof document.absolutePath === 'string' ? document.absolutePath : ''
     const docLang = typeof document.languageId === 'string' ? document.languageId : ''
+    const nextContent = typeof document.content === 'string' ? document.content : ''
     const documents = this.state.documents ?? []
+    const prevEntry = documents.find(entry => entry.uri === uri)
+    const isEdit = document.dirty === true
+      || (prevEntry !== undefined && this.state.activeDocumentUri === uri && prevEntry.content !== nextContent)
     const next = documents.filter(entry => entry.uri !== uri)
     next.push({
       uri,
       absolutePath: absPath,
       languageId: docLang,
-      content: typeof document.content === 'string' ? document.content : '',
+      content: nextContent,
       dirty: document.dirty === true,
     })
     this.set({ documents: next, activeDocumentUri: uri })
@@ -578,15 +607,203 @@ export class CodeIntelStore {
       this.set({ lsp: { ...this.state.lsp, languageId } })
       setLspLanguageHint(this.state.root, languageId)
       this.#maybePromptMissingToolchain(languageId)
-      if (this.bootstrapped) {
-        void this.ensureActiveFileLsp()
-      } else {
-        void this.#syncPooledFileScope(absPath, languageId)
+      this.#scheduleCodeDwell(isEdit)
+    } else {
+      if (this.dwellTimer !== null) {
+        clearTimeout(this.dwellTimer)
+        this.dwellTimer = null
       }
-    } else if (this.activeFileScope !== null) {
-      this.activeFileScope = null
-      if (this.bootstrapped) void this.refreshLspStatus()
+      if (this.activeFileScope !== null) {
+        this.activeFileScope = null
+        if (this.bootstrapped) void this.refreshLspStatus()
+      }
     }
+  }
+
+  /**
+   * True once the user has either lingered >= 450 ms on a supported code file
+   * or interacted with it (edit / semantic jump / completion), gating eager
+   * primary WebSocket boot on Welcome / Markdown / rapid tree browsing.
+   */
+  hasActiveCodeIntent() {
+    return this.codeIntentActive === true && this.languageOnScreen() !== ''
+  }
+
+  /**
+   * Confirm active coding/navigation intent on the current document and
+   * immediately wake or connect the target language server.
+   */
+  confirmCodeIntent() {
+    if (this.dwellTimer !== null) {
+      clearTimeout(this.dwellTimer)
+      this.dwellTimer = null
+    }
+    const wasActive = this.codeIntentActive
+    this.codeIntentActive = this.languageOnScreen() !== ''
+    if (!this.codeIntentActive) return
+    if (!wasActive) {
+      refreshLspSession()
+    }
+    this.#maybeAutoHealActiveSession()
+    if (this.bootstrapped) {
+      void this.ensureActiveFileLsp()
+    } else {
+      const absPath = this.activeDocumentPath()
+      const lang = this.languageOnScreen()
+      if (absPath !== '' && lang !== '') void this.#syncPooledFileScope(absPath, lang)
+    }
+  }
+
+  #scheduleCodeDwell(immediate = false) {
+    if (this.dwellTimer !== null) {
+      clearTimeout(this.dwellTimer)
+      this.dwellTimer = null
+    }
+    void this.refreshSqliteIndexStatus()
+    if (immediate) {
+      this.confirmCodeIntent()
+      return
+    }
+    this.dwellTimer = setTimeout(() => {
+      this.dwellTimer = null
+      this.confirmCodeIntent()
+    }, DWELL_ACTIVATE_MS)
+    if (typeof this.dwellTimer?.unref === 'function') this.dwellTimer.unref()
+  }
+
+  #hasReachableHost() {
+    const injected = globalThis.__DSH_TRANSPORT__?.streamBaseUrl
+    return (typeof injected === 'string' && injected !== '')
+      || (typeof document !== 'undefined' && typeof document.baseURI === 'string' && document.baseURI !== '')
+  }
+
+  #maybeAutoHealActiveSession() {
+    const now = Date.now()
+    if (now - this.lastAutoHealAt < AUTO_HEAL_COOLDOWN_MS) return false
+    const root = this.state.root
+    if (!root || this.state.settings?.lsp?.enabled === false) return false
+    if (this.languageOnScreen() === '') return false
+    if (this.lspIndexDecision(root) === 'conservative') return false
+    const healed = healClientForFile(this.activeDocumentPath())
+    if (healed) this.lastAutoHealAt = now
+    return healed
+  }
+
+  sqliteFallbackAvailable() {
+    return Boolean(this.state.sqliteIndex?.available && this.state.root && this.activeDocumentPath())
+  }
+
+  async refreshSqliteIndexStatus() {
+    const root = this.state.root
+    if (!root || !this.#hasReachableHost()) return
+    try {
+      const res = await call('index.status', { root, filePath: this.activeDocumentPath() })
+      if (res && typeof res === 'object' && typeof res.available === 'boolean') {
+        this.set({
+          sqliteIndex: {
+            available: res.available === true,
+            backend: typeof res.backend === 'string' ? res.backend : 'none',
+            fileCount: Number(res.fileCount) || 0,
+            symbolCount: Number(res.symbolCount) || 0,
+          },
+        })
+      }
+    } catch {
+      /* host without sqlite-index routes or offline unit test stub */
+    }
+  }
+
+  async jumpViaSqliteIndex(symbol, line = 0) {
+    const root = this.state.root
+    const clean = typeof symbol === 'string' ? symbol.trim() : ''
+    if (!root || clean === '') return false
+    const activePath = this.activeDocumentPath()
+    try {
+      const res = await call('index.definition', {
+        root,
+        filePath: activePath,
+        symbol: clean,
+        line: Number(line) || 0,
+      })
+      const locations = Array.isArray(res?.locations) ? res.locations : []
+      if (locations.length === 0) return false
+      let target = locations[0]
+      const targetPath = target.absPath || target.path
+      if (activePath !== ''
+        && sameScopePath(targetPath, activePath)
+        && Number(line) > 0
+        && Number(target.line) === Number(line)) {
+        if (locations.length > 1) {
+          target = locations[1]
+        } else {
+          await this.findReferencesViaSqliteIndex(clean)
+          return true
+        }
+      }
+      this.openFile(target.absPath || target.path, {
+        line: Math.max(1, Number(target.line) || 1),
+        column: Number.isInteger(target.column) ? target.column : undefined,
+      })
+      return true
+    } catch {
+      return false
+    }
+  }
+
+  async findReferencesViaSqliteIndex(symbol) {
+    const root = this.state.root
+    const clean = typeof symbol === 'string' ? symbol.trim() : ''
+    if (!root || clean === '') return false
+    const started = Date.now()
+    try {
+      const res = await call('index.references', {
+        root,
+        filePath: this.activeDocumentPath(),
+        symbol: clean,
+      })
+      const refs = Array.isArray(res?.references) ? res.references : []
+      if (refs.length > 0) {
+        const grouped = new Map()
+        for (const item of refs) {
+          const relPath = typeof item?.path === 'string' ? item.path : ''
+          if (relPath === '') continue
+          let entry = grouped.get(relPath)
+          if (!entry) {
+            entry = { path: relPath, matches: [] }
+            grouped.set(relPath, entry)
+          }
+          entry.matches.push({
+            line: Math.max(1, Number(item.line) || 1),
+            column: Math.max(0, Number(item.column) || 0),
+            preview: typeof item.preview === 'string' ? item.preview : '',
+            lineText: typeof item.preview === 'string' ? item.preview : '',
+            matchText: clean,
+          })
+        }
+        const files = [...grouped.values()]
+        if (files.length > 0) {
+          const popup = this.state.searchPopup ?? { open: false, index: 0, generation: 0 }
+          this.set({ searchPopup: { ...popup, open: true, index: 0, generation: (popup.generation ?? 0) + 1 } })
+          this.patch('search', {
+            query: clean,
+            wholeWord: true,
+            caseSensitive: false,
+            regexp: false,
+            textMatch: false,
+            loading: false,
+            error: null,
+            results: files,
+            tookMs: Math.max(1, Date.now() - started),
+            truncated: refs.length >= 150,
+          })
+          return true
+        }
+      }
+    } catch {
+      /* fallback to text search below */
+    }
+    await this.findUsagesText(clean)
+    return true
   }
 
   /**
@@ -600,9 +817,14 @@ export class CodeIntelStore {
       await Promise.all([
         this.loadLspServers(),
         this.refreshLspStatus(),
+        this.refreshSqliteIndexStatus(),
       ])
       this.bootstrapped = true
-      await this.ensureActiveFileLsp()
+      if (this.languageOnScreen() !== '') {
+        this.codeIntentActive = true
+        refreshLspSession()
+        await this.ensureActiveFileLsp()
+      }
     })()
     this.bootstrapPromise = run.finally(() => {
       if (this.bootstrapPromise === run) this.bootstrapPromise = null
@@ -625,6 +847,13 @@ export class CodeIntelStore {
     const langKey = canonicalRegistryLanguage(screenLang)
     if (langKey === '') return
     if (lsp.servers?.[langKey]?.enabled === false) return
+    // Under compact RAM (< 2.5 GB free), passively reading a clean YAML file
+    // does not evict or preempt the primary programming language slot.
+    const freeBytes = Number(this.state.lsp?.resources?.freeBytes ?? 0)
+    const activeDoc = (this.state.documents ?? []).find(d => d.uri === this.state.activeDocumentUri)
+    if (langKey === 'yaml' && !activeDoc?.dirty && freeBytes > 0 && freeBytes < COMPACT_RAM_YAML_BYTES) {
+      return
+    }
     const missing = this.state.lsp?.servers?.missing ?? []
     if (missing.some(item => item?.languageId === langKey && item?.enabled !== false)) {
       this.#maybePromptMissingToolchain(screenLang)
@@ -661,6 +890,7 @@ export class CodeIntelStore {
     if (matchesPrimary) {
       const wasPooled = this.activeFileScope !== null
       this.activeFileScope = null
+      scheduleFocusSwitchHibernation({ pooledKey: null })
       if (wasPooled) {
         const primaryClient = clientSessionForFile('')
         this.patch('lsp', {
@@ -1859,6 +2089,7 @@ export class CodeIntelStore {
   #onVisibilityChange = () => {
     if (typeof document === 'undefined' || document.visibilityState !== 'visible') return
     void this.refreshLspStatus()
+    this.#maybeAutoHealActiveSession()
   }
 
   /**
@@ -2276,6 +2507,10 @@ export class CodeIntelStore {
       } catch {
         /* an unsubscription that fails must not break the teardown */
       }
+    }
+    if (this.dwellTimer !== null) {
+      clearTimeout(this.dwellTimer)
+      this.dwellTimer = null
     }
     if (this.toastTimer !== null) {
       clearTimeout(this.toastTimer)

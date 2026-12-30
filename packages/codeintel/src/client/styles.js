@@ -982,6 +982,41 @@ export const CSS = `
   padding: 1px 5px;
 }
 
+.iwb-codemirror .cm-sqlite-hover-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 6px;
+}
+
+.iwb-codemirror .cm-sqlite-hover-loc {
+  font-family: var(--iwb-mono);
+  font-size: 11px;
+  color: var(--iwb-muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.iwb-codemirror .cm-sqlite-hover-badge {
+  flex-shrink: 0;
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: light-dark(rgba(37, 99, 235, 0.09), rgba(96, 165, 250, 0.14));
+  color: light-dark(#1d4ed8, #93c5fd);
+  border: 1px solid light-dark(rgba(37, 99, 235, 0.2), rgba(96, 165, 250, 0.25));
+}
+
+.iwb-codemirror .cm-sqlite-hover-doc {
+  margin: 6px 0 0 !important;
+  white-space: pre-wrap;
+  color: var(--iwb-ink-2);
+}
+
 .iwb-codemirror .cm-lsp-documentation pre code {
   background: transparent !important;
   border: 0 !important;

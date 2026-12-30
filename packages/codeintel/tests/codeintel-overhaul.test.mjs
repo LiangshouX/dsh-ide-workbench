@@ -328,7 +328,7 @@ test('CI-03: lazy code-file LSP startup, tight-RAM approved start, and O(1) intr
       dirty: false,
     }
     store.setDocument(currentDoc)
-    await new Promise(r => setTimeout(r, 60))
+    await new Promise(r => setTimeout(r, 520))
     const starts = apiCalls.filter(c => c.method === 'lsp.start')
     assert.equal(starts.length, 1, 'Code file open triggers exactly 1 lsp.start')
     assert.equal(starts[0].body.force, true, 'Approved root passes force:true across tight-memory band')

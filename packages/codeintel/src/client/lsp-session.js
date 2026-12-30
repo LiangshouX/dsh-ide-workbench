@@ -222,12 +222,21 @@ let sessionVersion = 0
 /** The editors of the workbench, by document URI. */
 const editorViews = new Map()
 /**
- * Bounded LRU pool of secondary `(scopeRoot, poolLanguage)` LSPClient sessions
- * for multi-project & polyglot DSH workspaces (max 3 concurrent warm clients).
+ * Bounded Focus-Slot pool of secondary `(scopeRoot, poolLanguage)` LSPClient
+ * sessions (`1 Hot + 1 Warm` max, down from 4 concurrent servers; hibernates
+ * unfocused language slots to `suspended` under tight RAM while SQLite cold
+ * index serves instant cross-language navigation).
  * @type {Map<string, { key: string, scopeRoot: string, poolLanguage: string, client: any, transport: any, workspace: any, touchedAt: number }>}
  */
 const pooledClients = new Map()
-const MAX_CLIENT_POOL = 3
+const MAX_CLIENT_POOL = 1
+const COMPACT_RAM_FREE_BYTES = 2.5 * 1024 ** 3
+const COMPACT_HIBERNATE_GRACE_MS = 45_000
+const WARM_HIBERNATE_GRACE_MS = 180_000
+/** Whether primary client waits for explicit code-file intent before booting. */
+let sessionLazyActivation = false
+/** Active timer that hibernates unfocused background language slots. */
+let focusHibernateTimer = null
 /** The listeners that want to know when the session changed. */
 const sessionListeners = new Set()
 /** The unsubscribe function of the store subscription. */
@@ -1383,7 +1392,14 @@ function sessionWanted(store, root) {
   const lspSettings = store.state?.settings?.lsp ?? null
   if (!sessionEnabled || lspSettings?.enabled === false) return false
   if (typeof root !== 'string' || root === '') return false
-  return indexDecisionOf(store, root) !== 'conservative'
+  if (indexDecisionOf(store, root) === 'conservative') return false
+  if (sessionLazyActivation && typeof store.hasActiveCodeIntent === 'function') {
+    const hostAlive = LSP_HOST_HEALTHY_STATES.includes(store.state?.lsp?.state ?? '')
+    if (!store.hasActiveCodeIntent() && currentClient === null && !hostAlive) {
+      return false
+    }
+  }
+  return true
 }
 
 /**
@@ -2152,7 +2168,8 @@ function refreshLsp() {
  * store. Calling it again replaces the previous binding.
  * @param {any} store the workbench store
  */
-export function configureLsp(store) {
+export function configureLsp(store, options = {}) {
+  sessionLazyActivation = options?.lazyActivation === true
   const previousStore = sessionStore
   if (previousStore !== null && previousStore !== undefined && previousStore !== store) {
     try {
@@ -2338,7 +2355,7 @@ export function lspClient() {
  * `signatureKeymap` (Ctrl-Shift-Space) is not wanted either.
  * @returns {Array<any>} the extensions
  */
-export function lspExtensions(activePath = '') {
+export function lspExtensions(activePath = '', coldJumpFallback = null) {
   const hasAnyClient = currentClient !== null || pooledClients.size > 0
   if (!hasAnyClient) return []
   // The library is loaded lazily; without it there are no semantic
@@ -2352,12 +2369,81 @@ export function lspExtensions(activePath = '') {
     ...faithfulServerCompletionExtensions(library.serverCompletionSource),
     library.hoverTooltips({ hoverTime: 300 }),
     library.signatureHelp({ keymap: false }),
-    ...ctrlHoverExtensions(),
+    ...ctrlHoverExtensions(coldJumpFallback),
     ...pluginExt,
   ]
 }
 
+function clearFocusHibernateTimer() {
+  if (focusHibernateTimer !== null) {
+    clearTimeout(focusHibernateTimer)
+    focusHibernateTimer = null
+  }
+}
+
+/**
+ * Schedule background hibernation (`lsp.suspend`) for whichever language slots
+ * are NOT the currently focused editor slot, keeping `1 Hot` under `< 2.5 GB`
+ * free RAM (45s switchover grace) and `1 Hot + 1 Warm` under abundant RAM
+ * (3m warm TTL).
+ *
+ * @param {{ pooledKey?: string | null }} [focus]
+ */
+export function scheduleFocusSwitchHibernation(focus = {}) {
+  clearFocusHibernateTimer()
+  if (!hostIsReachable()) return
+  const store = sessionStore
+  const freeBytes = Number(store?.state?.lsp?.resources?.freeBytes ?? 0)
+  const compactRam = freeBytes > 0 && freeBytes < COMPACT_RAM_FREE_BYTES
+  const delayMs = compactRam ? COMPACT_HIBERNATE_GRACE_MS : WARM_HIBERNATE_GRACE_MS
+  const activePooledKey = typeof focus?.pooledKey === 'string' ? focus.pooledKey : null
+
+  focusHibernateTimer = setTimeout(() => {
+    focusHibernateTimer = null
+    if (!hostIsReachable()) return
+    // If user is working in a pooled secondary language under compact RAM,
+    // hibernate the unfocused primary root server into `suspended` (keeping its
+    // WS & document table ready for seamless auto-wake on return).
+    if (activePooledKey !== null && compactRam && sessionRoot !== '') {
+      void call('lsp.suspend', { root: sessionRoot }).catch(() => {})
+    }
+    // Hibernate any pooled slot that is not the active pooled focus.
+    for (const [key, entry] of pooledClients.entries()) {
+      if (key === activePooledKey) continue
+      void call('lsp.suspend', {
+        root: entry.scopeRoot,
+        poolLanguage: entry.poolLanguage,
+      }).catch(() => {})
+    }
+  }, delayMs)
+  focusHibernateTimer.unref?.()
+}
+
+/**
+ * Silently heal a failed client session for `activePath` (pooled or primary)
+ * when the user returns focus to the editor tab or window.
+ * @param {string} [activePath]
+ * @returns {boolean}
+ */
+export function healClientForFile(activePath = '') {
+  const pooled = findPooledEntryForFile(activePath)
+  if (pooled !== null) {
+    if (pooled.handshakeState === 'failed' || pooled.client?.connected !== true) {
+      pooled.retries = 0
+      reinitializePooledEntry(pooled)
+      return true
+    }
+    return false
+  }
+  if (clientSessionState === 'failed' || (currentClient !== null && currentClient.connected !== true)) {
+    reconnectLsp()
+    return true
+  }
+  return false
+}
+
 function clearPooledClients() {
+  clearFocusHibernateTimer()
   for (const entry of pooledClients.values()) {
     if (entry.retryTimer !== null && entry.retryTimer !== undefined) {
       clearTimeout(entry.retryTimer)
@@ -2407,6 +2493,7 @@ export function ensurePooledLspClient({ scopeRoot, poolLanguage, force = false }
   if (currentClient !== null
     && (normalizeScopePath(primaryScope) === normalizeScopePath(scopeRoot) || isPathWithin(primaryScope, scopeRoot))
     && (primaryLang === '' || samePoolServerFamily(primaryLang, lang))) {
+    scheduleFocusSwitchHibernation({ pooledKey: null })
     return currentClient
   }
 
@@ -2417,6 +2504,7 @@ export function ensurePooledLspClient({ scopeRoot, poolLanguage, force = false }
       if (existingEntry.handshakeState === 'failed') {
         reinitializePooledEntry(existingEntry)
       }
+      scheduleFocusSwitchHibernation({ pooledKey: existingEntry.key })
       return existingEntry.client
     }
   }
@@ -2533,6 +2621,7 @@ export function ensurePooledLspClient({ scopeRoot, poolLanguage, force = false }
   applyRequestBudget(client)
   watchPooled()
   pooledClients.set(key, entry)
+  scheduleFocusSwitchHibernation({ pooledKey: key })
   if (hostIsReachable()) {
     void call('lsp.start', {
       root: scopeRoot,

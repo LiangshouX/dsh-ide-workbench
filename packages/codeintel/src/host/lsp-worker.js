@@ -355,38 +355,69 @@ export class Handshake {
 }
 
 /**
- * Start the worker loop.
- * @param {{ memoryLimitMB?: number, injectMemoryLimit?: boolean }} options
+ * Build a stateful frame-worker message processor.
+ *
+ * When `options.rehandshake === true` (a replacement child process spawned
+ * after `suspended` wake or crash recovery while the browser WebSocket stayed
+ * open), the worker enforces strict LSP 3.17 §3.16 ordering:
+ *
+ *   1. Forward `initialize` to the new server process;
+ *   2. Hold subsequent `didOpen` / `didChange` / semantic request frames in
+ *      `rehandshakeQueue` instead of blasting them before `InitializeResult`
+ *      (which caused `-32002 ServerNotInitialized`);
+ *   3. Absorb the duplicate `InitializeResult` (so the browser `LSPClient`
+ *      never receives a rogue duplicate `id: 1` response), synthesize the
+ *      required `initialized` notification, and flush `rehandshakeQueue` in
+ *      arrival order.
+ *
+ * @param {{ memoryLimitMB?: number, injectMemoryLimit?: boolean, rehandshake?: boolean }} options
+ * @param {(msg: object) => void} post
+ * @param {() => void} [onShutdown]
+ * @returns {(message: any) => void}
  */
-function run(options) {
+export function createWorkerProcessor(options, post, onShutdown = () => {}) {
   const decoder = new FrameDecoder()
   const injectMemoryLimit = options.injectMemoryLimit === true
   const memoryLimitMB = Number.isFinite(options.memoryLimitMB) ? options.memoryLimitMB : null
+  const rehandshake = options.rehandshake === true
   const handshake = new Handshake()
+  let awaitingRehandshake = false
+  /** @type {string[]} */
+  const rehandshakeQueue = []
 
-  // A message of the host that could not be deserialized: the port emits
-  // 'messageerror' for it, and without a listener the error is an uncaught
-  // exception in this thread - which would kill the frame worker (and with
-  // it the language server of the project).
-  parentPort.on('messageerror', (error) => {
-    console.warn('[lsp] the frame worker could not read a message:', error instanceof Error ? error.message : error)
-  })
-
-  parentPort.on('message', (message) => {
+  return (message) => {
     if (message === null || typeof message !== 'object') return
     if (message.type === 'stdout') {
       for (const payload of decoder.push(toBuffer(message.data))) {
-        handshake.noteServerPayload(payload)
+        const isInitAnswer = handshake.noteServerPayload(payload)
         // The host counts the requests the server did not answer. It cannot
         // know which payloads are requests and which are responses - only
         // this thread may parse them - so the ids are reported here.
         const answered = answeredIdOf(payload)
-        if (answered !== null) parentPort.postMessage({ type: 'answered', id: answered })
-        parentPort.postMessage({ type: 'message', text: payload })
+        if (answered !== null) post({ type: 'answered', id: answered })
+        if (isInitAnswer) {
+          if (awaitingRehandshake) {
+            awaitingRehandshake = false
+            post({ type: 'handshake-answered', internal: true })
+            post({
+              type: 'stdin',
+              data: encodeFrame(JSON.stringify({ jsonrpc: '2.0', method: 'initialized', params: {} })),
+            })
+            for (const queued of rehandshakeQueue.splice(0, rehandshakeQueue.length)) {
+              post({ type: 'stdin', data: encodeFrame(queued) })
+            }
+            for (const answer of handshake.takePendingAnswers()) {
+              post({ type: 'message', text: answer })
+            }
+            continue
+          }
+          post({ type: 'handshake-answered', internal: false })
+        }
+        post({ type: 'message', text: payload })
         // A client that asked for a handshake twice is waiting for the second
         // answer; it comes from the cached capabilities.
         for (const answer of handshake.takePendingAnswers()) {
-          parentPort.postMessage({ type: 'message', text: answer })
+          post({ type: 'message', text: answer })
         }
       }
       return
@@ -398,37 +429,25 @@ function run(options) {
       // must not be mistaken for client traffic.
       if (message.origin !== 'host') {
         if (!isJsonPayload(text)) {
-          parentPort.postMessage({ type: 'dropped', reason: 'not a JSON object' })
+          post({ type: 'dropped', reason: 'not a JSON object' })
           return
         }
         const event = documentEvent(text)
-        if (event !== null) parentPort.postMessage(event)
+        if (event !== null) post(event)
         // A second handshake is answered from the cache: the server has been
         // initialized once and must not see a second `initialize`.
         const answer = handshake.answerFor(text)
         if (answer !== null) {
-          parentPort.postMessage({ type: 'message', text: answer })
+          post({ type: 'message', text: answer })
           // The host is waiting for an answer to that request: the cache
           // answered it, so the request is not outstanding any more.
           const answered = requestIdOf(text)
-          if (answered !== null) parentPort.postMessage({ type: 'answered', id: answered })
+          if (answered !== null) post({ type: 'answered', id: answered })
           return
         }
-        // A request the server has to answer. The host counts the ones that
-        // never get an answer - a notification is not one of them.
-        //
-        // The flag tells the host that this request is the handshake: the
-        // `initialize` is answered in milliseconds, while the first
-        // *semantic* request waits for the program build of the project (up
-        // to ten minutes on a large project). The watchdog is patient until
-        // the server has answered a request that is not the handshake.
-        //
-        // The method travels with the request: the host counts only the
-        // answers to the semantic requests (see `semantic-methods.js`), so
-        // the two sides of the plugin use one definition of "an answer".
         const request = requestOf(text)
         if (request !== null) {
-          parentPort.postMessage({
+          post({
             type: 'request',
             id: request.id,
             method: request.method,
@@ -439,20 +458,8 @@ function run(options) {
       const payload = message.origin === 'host' ? text : withMemoryLimit(text, injectMemoryLimit ? memoryLimitMB : null)
       if (message.origin !== 'host' && handshake.isInitialize(payload)) {
         if (!handshake.noteForwarded(payload)) {
-          // A second handshake: the server has been initialized already (or
-          // is being initialized right now). Forwarding it would be a
-          // protocol violation - `typescript-language-server` tolerates it,
-          // but `jdtls`, `gopls` or `rust-analyzer` may not - so the
-          // request is absorbed and answered from the cached capabilities
-          // as soon as the server has replied.
-          //
-          // When the server has NOT replied yet there is no answer to give:
-          // the client waits for a handshake that will never come, and its
-          // session stays dead until the server is started again. That is
-          // the one moment where the "ready" of the status bar becomes a
-          // lie, so it gets a line in the host log.
           if (handshake.result === null) {
-            parentPort.postMessage({
+            post({
               type: 'dropped',
               reason: 'a second handshake before the language server answered the first one',
             })
@@ -462,20 +469,57 @@ function run(options) {
         // The host keeps the handshake: a language server that is restarted
         // after a crash has to be initialized again, and the browser sends its
         // handshake only once.
-        parentPort.postMessage({ type: 'handshake', text: payload })
+        post({ type: 'handshake', text: payload })
+        if (rehandshake) {
+          awaitingRehandshake = true
+        }
+        post({ type: 'stdin', data: encodeFrame(payload) })
+        return
       }
-      parentPort.postMessage({ type: 'stdin', data: encodeFrame(payload) })
+      if (awaitingRehandshake) {
+        // Drop any duplicate client `initialized` notification while gating:
+        // we synthesize `initialized` right after the new server's
+        // `InitializeResult` arrives.
+        if (/"method"\s*:\s*"initialized"/.test(payload) && methodOf(Handshake.parse(payload)) === 'initialized') {
+          return
+        }
+        rehandshakeQueue.push(payload)
+        return
+      }
+      post({ type: 'stdin', data: encodeFrame(payload) })
       return
     }
     if (message.type === 'shutdown') {
-      parentPort.close()
+      onShutdown()
     }
+  }
+}
+
+/**
+ * Start the worker loop.
+ * @param {{ memoryLimitMB?: number, injectMemoryLimit?: boolean, rehandshake?: boolean }} options
+ */
+function run(options) {
+  // A message of the host that could not be deserialized: the port emits
+  // 'messageerror' for it, and without a listener the error is an uncaught
+  // exception in this thread - which would kill the frame worker (and with
+  // it the language server of the project).
+  parentPort.on('messageerror', (error) => {
+    console.warn('[lsp] the frame worker could not read a message:', error instanceof Error ? error.message : error)
   })
+
+  const processMessage = createWorkerProcessor(
+    options,
+    msg => parentPort.postMessage(msg),
+    () => parentPort.close(),
+  )
+  parentPort.on('message', processMessage)
 }
 
 if (!isMainThread && parentPort !== null) {
   run({
     memoryLimitMB: workerData?.memoryLimitMB,
     injectMemoryLimit: workerData?.injectMemoryLimit === true,
+    rehandshake: workerData?.rehandshake === true,
   })
 }

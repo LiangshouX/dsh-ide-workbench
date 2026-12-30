@@ -22,6 +22,7 @@ import { fileURLToPath } from 'node:url'
 import { LspManager, shutdownAll } from './host/lsp.js'
 import { registerLspWebSocket, shutdownLspWebSocket } from './host/lsp-ws.js'
 import { SettingsStore, knownRootsOfSettings, setProfileBase, settingsFile } from './host/settings-store.js'
+import { SqliteCodeIndex } from './host/sqlite-index.js'
 import { ToolchainInstaller, managedKeyOf } from './host/toolchain-installer.js'
 import { ApiError, readJsonBody, writeError, writeOk } from './host/wire.js'
 import { installPluginFaultBoundary } from './contract/fault-registry.js'
@@ -225,6 +226,8 @@ export function apply(ctx) {
       getSettings: async () => settings.get(),
     })
 
+    const sqliteIndex = new SqliteCodeIndex()
+
     /**
      * The root of the project the user is working in.
      *
@@ -362,6 +365,44 @@ export function apply(ctx) {
         poolLanguage: typeof payload?.poolLanguage === 'string' ? payload.poolLanguage : undefined,
       }),
 
+      'lsp.suspend': async (payload) => manager.suspend({
+        root: requiredRootOf(payload),
+        poolLanguage: typeof payload?.poolLanguage === 'string' ? payload.poolLanguage : undefined,
+      }),
+
+      // ── Dual-source SQLite cold index (CodeGraph + native node:sqlite) ───
+      'index.status': async (payload) => sqliteIndex.status({
+        root: rootOf(payload) || '',
+        filePath: typeof payload?.filePath === 'string' ? payload.filePath : '',
+      }),
+
+      'index.definition': async (payload) => sqliteIndex.definition({
+        root: requiredRootOf(payload),
+        filePath: typeof payload?.filePath === 'string' ? payload.filePath : '',
+        symbol: typeof payload?.symbol === 'string' ? payload.symbol : '',
+        line: Number.isFinite(Number(payload?.line)) ? Number(payload.line) : 0,
+      }),
+
+      'index.references': async (payload) => sqliteIndex.references({
+        root: requiredRootOf(payload),
+        filePath: typeof payload?.filePath === 'string' ? payload.filePath : '',
+        symbol: typeof payload?.symbol === 'string' ? payload.symbol : '',
+      }),
+
+      'index.hover': async (payload) => sqliteIndex.hover({
+        root: requiredRootOf(payload),
+        filePath: typeof payload?.filePath === 'string' ? payload.filePath : '',
+        symbol: typeof payload?.symbol === 'string' ? payload.symbol : '',
+        line: Number.isFinite(Number(payload?.line)) ? Number(payload.line) : 0,
+      }),
+
+      'index.completions': async (payload) => sqliteIndex.completions({
+        root: requiredRootOf(payload),
+        filePath: typeof payload?.filePath === 'string' ? payload.filePath : '',
+        prefix: typeof payload?.prefix === 'string' ? payload.prefix : '',
+        limit: Number.isFinite(Number(payload?.limit)) ? Number(payload.limit) : 50,
+      }),
+
       /**
        * The root the user is looking at (PRD-v5.1 §4.4, CONC-03).
        *
@@ -462,7 +503,7 @@ export function apply(ctx) {
       return () => relay.close()
     }, 'dsh-ide-codeintel: LSP WebSocket')
 
-    return { manager }
+    return { manager, sqliteIndex }
   }
 
   const core = coreOf(ctx)
@@ -502,6 +543,7 @@ export function apply(ctx) {
   ctx.effect(() => () => {
     shutdownLspWebSocket()
     if (surface !== null) {
+      surface.sqliteIndex?.close?.()
       shutdownAll({ knownRoots: knownRootsOfSettings(settings) })
       surface = null
     }
