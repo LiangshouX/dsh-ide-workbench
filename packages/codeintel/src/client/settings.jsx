@@ -71,12 +71,31 @@ function ChevronGlyph() {
   }, React.createElement('path', { d: 'M6 4l4 4-4 4' }))
 }
 
-function Row({ label, hint, compact = false, children }) {
+const LANGUAGE_BRAND_NAMES = {
+  typescript: 'TypeScript',
+  javascript: 'JavaScript',
+  python: 'Python',
+  yaml: 'YAML',
+  java: 'Java',
+  go: 'Go',
+  rust: 'Rust',
+  cpp: 'C / C++',
+  c: 'C',
+}
+
+function Row({ label, hint, showHint = true, compact = false, children }) {
+  const hasPopupHint = showHint && typeof hint === 'string' && hint !== ''
   return React.createElement('div', {
     className: `iwb-settings-row${compact ? ' iwb-settings-row-compact' : ''}`,
+    'data-has-hint': hasPopupHint ? 'true' : undefined,
   },
     React.createElement('div', { className: 'iwb-settings-label' },
-      React.createElement('div', { className: 'iwb-settings-title' }, label),
+      React.createElement('div', { className: 'iwb-settings-title-line' },
+        React.createElement('span', { className: 'iwb-settings-title' }, label),
+        hasPopupHint
+          ? React.createElement('span', { className: 'iwb-settings-info-dot', 'aria-hidden': true }, 'i')
+          : null,
+      ),
       hint === undefined || hint === ''
         ? null
         : React.createElement('div', { className: 'iwb-settings-hint' }, hint),
@@ -279,22 +298,20 @@ export function SettingsForm({ store, state }) {
     SectionCard({
       icon: 'semantic',
       title: t('settings.lspGroup'),
-      hint: t('settings.lspGroupHint'),
       children: [
         resources === null
           ? null
-          : React.createElement('div', { className: `iwb-settings-note iwb-settings-mem-banner${memToneClass}` },
+          : React.createElement('div', {
+              className: `iwb-settings-note iwb-settings-mem-banner${memToneClass}`,
+              title: [
+                reservedMB(resources) > 0 ? interpolate(t('settings.lspMemoryReserved'), { reserved: reservedMB(resources) }) : '',
+                worstCaseText(store, resources),
+              ].filter(Boolean).join('\n') || undefined,
+            },
               React.createElement('div', { className: 'iwb-settings-mem-primary' },
                 React.createElement('span', { className: 'iwb-settings-mem-dot', 'aria-hidden': true }),
                 React.createElement('span', { className: 'iwb-settings-note-body' }, memoryNowText(store, resources)),
-              ),
-              reservedMB(resources) > 0
-                ? React.createElement('div', { className: 'iwb-settings-note-body iwb-settings-mem-sub' },
-                    interpolate(t('settings.lspMemoryReserved'), { reserved: reservedMB(resources) }))
-                : null,
-              worstCaseText(store, resources) === ''
-                ? null
-                : React.createElement('div', { className: 'iwb-settings-note-body iwb-settings-mem-sub' }, worstCaseText(store, resources))),
+              )),
 
         Row({
           label: t('settings.lspEnabled'),
@@ -331,10 +348,10 @@ export function SettingsForm({ store, state }) {
         workspaceRules.length > 0
           ? React.createElement('div', { className: 'iwb-settings-ws-rules' },
               React.createElement('div', { className: 'iwb-settings-ws-rules-head' },
-                React.createElement('div', { className: 'iwb-settings-title' },
-                  labelOrFallback(t, 'settings.lspWorkspaceRules', '项目目录索引策略')),
-                React.createElement('div', { className: 'iwb-settings-hint' },
-                  labelOrFallback(t, 'settings.lspWorkspaceRulesHint', '已记住选择的目录在切换时不再重复弹窗询问，可随时在此切换或恢复为询问。')),
+                React.createElement('div', {
+                  className: 'iwb-settings-title',
+                  title: labelOrFallback(t, 'settings.lspWorkspaceRulesHint', '已记住选择的目录在切换时不再重复弹窗询问，可随时在此切换或恢复为询问。'),
+                }, labelOrFallback(t, 'settings.lspWorkspaceRules', '项目目录索引策略')),
               ),
               React.createElement('div', { className: 'iwb-settings-ws-rules-list' },
                 ...workspaceRules.map((rule) => {
@@ -390,7 +407,6 @@ export function SettingsForm({ store, state }) {
       : React.createElement(SectionCard, {
           icon: 'servers',
           title: t('settings.lspServersGroup'),
-          hint: t('settings.lspServersGroupHint'),
           badge: serversCountBadge,
         },
           ...languages.map(language => {
@@ -446,7 +462,10 @@ export function SettingsForm({ store, state }) {
                 }),
                 React.createElement('div', { className: 'iwb-settings-language-meta' },
                   React.createElement('div', { className: 'iwb-settings-language-title-line' },
-                    React.createElement('span', { className: 'iwb-settings-language-name' }, languageId),
+                    React.createElement('span', {
+                      className: 'iwb-settings-language-name',
+                      'data-brand': LANGUAGE_BRAND_NAMES[languageId],
+                    }, languageId),
                     React.createElement('span', { className: badgeClass, title: language.resolvedPath || language.hint || '' }, badgeLabel),
                   ),
                   typeof language.command === 'string' && language.command !== ''
@@ -467,13 +486,17 @@ export function SettingsForm({ store, state }) {
                             }, t('common.cancel')))
                         : (!isAvailable
                             ? React.createElement(React.Fragment, null,
-                                React.createElement('button', {
-                                  type: 'button',
-                                  className: 'iwb-textbtn iwb-small iwb-primary',
-                                  disabled: languageId === 'go' && toolchain.prerequisiteOk === false,
-                                  title: toolchain.prerequisiteHint || '',
-                                  onClick: () => { void store.installToolchain?.(languageId) },
-                                }, t('lsp.toolchain.installBtn')),
+                                languageId === 'go' && toolchain.prerequisiteOk === false
+                                  ? React.createElement('span', {
+                                      className: 'iwb-settings-lang-badge',
+                                      title: toolchain.prerequisiteHint || '',
+                                    }, labelOrFallback(t, 'lsp.toolchain.needGoSdk', '需 Go 环境'))
+                                  : React.createElement('button', {
+                                      type: 'button',
+                                      className: 'iwb-textbtn iwb-small iwb-primary',
+                                      title: toolchain.prerequisiteHint || '',
+                                      onClick: () => { void store.installToolchain?.(languageId) },
+                                    }, t('lsp.toolchain.installBtn')),
                                 React.createElement('button', {
                                   type: 'button',
                                   className: 'iwb-textbtn iwb-small',
@@ -523,7 +546,6 @@ export function SettingsForm({ store, state }) {
     React.createElement(SectionCard, {
       icon: 'shortcuts',
       title: labelOrFallback(t, 'settings.shortcuts', 'Shortcuts'),
-      hint: labelOrFallback(t, 'settings.shortcutsHint', ''),
     },
       React.createElement('div', { className: 'iwb-settings-shortcuts-grid' },
         ...[
@@ -531,7 +553,7 @@ export function SettingsForm({ store, state }) {
           ['findUsages', t('settings.findUsagesShortcut'), t('settings.findUsagesShortcutHint')],
           ['findUsagesText', t('settings.findUsagesTextShortcut'), t('settings.findUsagesTextShortcutHint')],
           ['complete', t('settings.completeShortcut'), t('settings.completeShortcutHint')],
-        ].map(([name, label, hint]) => React.createElement(Row, { key: name, label, hint, compact: true },
+        ].map(([name, label, hint]) => React.createElement(Row, { key: name, label, hint, showHint: false, compact: true },
           React.createElement('input', {
             type: 'text',
             className: 'iwb-settings-shortcut-input',

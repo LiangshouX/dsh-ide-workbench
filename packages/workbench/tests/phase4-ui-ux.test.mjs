@@ -118,7 +118,7 @@ test('P4-01: Settings redesign uses two-column grid, elevated cards, keycap shor
 
   // CSS rules enforce two-column grid in workbench modal, transparent header (no dark patch),
   // single scroll container, and proper typography hierarchy (14px group title > 13px row title).
-  assert.match(CSS, /\.iwb-root \.iwb-settings \{[^}]*grid-template-columns:\s*196px minmax\(0, 1fr\)/)
+  assert.match(CSS, /\.iwb-root \.iwb-settings \{[^}]*grid-template-columns:\s*(?:196|204)px minmax\(0, 1fr\)/)
   assert.match(CSS, /\.iwb-modal\.iwb-settings-modal \.iwb-modal-body \{[^}]*overflow:\s*hidden/)
   assert.match(CSS, /\.iwb-settings-group-title \{[^}]*font-size:\s*14px/)
   assert.match(CSS, /\.iwb-root\[data-density='compact'\] \.iwb-topbar/)

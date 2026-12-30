@@ -654,8 +654,8 @@ test('the file list does not repeat the hits under every file', async () => {
 
 test('the popup floats above the modals', async () => {
   const source = await readFile(join(root, 'src/client/styles.js'), 'utf8')
-  const quick = /\.iwb-quick-backdrop\s*\{[^}]*z-index:\s*(\d+)/.exec(source)
-  const modal = /\.iwb-modal-backdrop\s*\{[^}]*z-index:\s*(\d+)/.exec(source)
+  const quick = /(?::where\()?\.iwb-quick-backdrop\)?\s*\{[^}]*z-index:\s*(\d+)/.exec(source)
+  const modal = /(?::where\()?\.iwb-modal-backdrop\)?\s*\{[^}]*z-index:\s*(\d+)/.exec(source)
   assert.ok(quick !== null, 'the Quick Open backdrop has a z-index')
   assert.ok(modal !== null, 'the modal backdrop has a z-index')
   assert.ok(

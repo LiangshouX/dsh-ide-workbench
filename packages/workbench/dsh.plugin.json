@@ -1,8 +1,8 @@
 {
   "name": "dsh-ide-workbench",
   "displayName": "IDE Workbench",
-  "version": "0.8.3",
-  "description": "JetBrains-style Project, Commit, Terminal and Git tool windows around an embedded editor, with chat file links, send-to-chat @references, a Git repository picker that leaves the file tree alone, a file-locate button and a faster session switch. The code intelligence lives in the separate plugin dsh-ide-codeintel.",
+  "version": "0.9.0",
+  "description": "JetBrains-style AI-Native IDE workbench: Project, Commit, Terminal and Git tool windows around a split-capable editor, with Search Everywhere, Local History, multi-project Run Bar, Git Shelf, 3-way merge resolver, and pull-based AI Code Review. Pair with dsh-ide-codeintel for semantic LSP & SQLite code intelligence.",
   "author": "LiangshouX",
   "homepage": "https://github.com/LiangshouX/dsh-ide-workbench",
   "license": "MIT",

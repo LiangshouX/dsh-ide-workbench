@@ -39,7 +39,9 @@ A DSH conversation is a good place to think and change code, but the actual edit
 | ![Terminal](https://raw.githubusercontent.com/LiangshouX/dsh-ide-workbench/main/docs/readme/terminal.png) | **Terminal.** Real PTY (WebSocket + xterm.js), several sessions, rename and close; shell profiles (PowerShell / Git Bash / cmd / …). Docked or full screen; after a resize the panel refits and sends the new size to the PTY. Select to copy, `Ctrl+Shift+V` to paste; the working directory follows the project root or the current file. **Follows the host light/dark theme**: background, foreground, cursor, selection and all 16 ANSI colours switch live (and stay readable in a light theme); switching the theme neither reconnects nor drops the scrollback nor interrupts a running command. The IME composition box is themed too. |
 | ![Send to chat from the editor](https://raw.githubusercontent.com/LiangshouX/dsh-ide-workbench/main/docs/readme/send-chat.png) | **Working with the chat.** Chat file links open in the workbench and land on `#L24` — **clicking the same link again and again always lands in the workbench**, and the right sidebar keeps no leftover tab; files outside the workspace fall back to the DSH sidebar. **The change preview at the end of a conversation turn opens in the workbench too**, with the list of changed files and a unified / side-by-side diff. The project tree and the editor send files, folders or selected code to the composer: files become `@path` references, code brings its line range and a code block. HTML can be previewed in the DSH sidebar or in the **system default browser** (an unsaved file asks you to save it first, and a failed open says so instead of failing silently); the chat input keeps its focus. |
 | ![Workbench settings](https://raw.githubusercontent.com/LiangshouX/dsh-ide-workbench/main/docs/readme/settings.png) | **Settings and shortcuts.** Tool-window and command shortcuts, which side the entries sit on, default shell, terminal font size, open mode, Markdown preview, hidden/ignored files, chat link behaviour, external IDE paths, git path and commit commands. Changes are written about 300 ms after the last keystroke and confirmed with "saved"; closing the panel never loses the last edit. |
-| **Code intelligence (optional)** | Completion, go-to-definition, find usages, hover and signature help come from the separate [**dsh-ide-codeintel**](https://github.com/LiangshouX/dsh-ide-workbench/blob/main/packages/codeintel/README_EN.md) plugin. Core alone has **no completion**; it keeps automatic bracket closing only. With both installed the editor merges the capabilities of the two packages. |
+| **JetBrains navigation & Run Bar** | **Search Everywhere (`Shift, Shift`)** across All / Files / Symbols / Actions; **`Ctrl+E` Recent Files** switcher; **`Ctrl+F12` AST File Structure** popup; **`Ctrl+G` Go to Line:Column**; multi-project **Run Bar** auto-detecting `npm/pnpm/yarn/bun`, `pyproject.toml`, `Cargo.toml`, `go.mod` and `Makefile` targets (two-step select → run UX); **Local History** snapshots and `Ctrl+Alt+Shift+Insert` **Scratch Files**. |
+| **Pull-based AI Review & Follow Agent** | **Deterministic AI Code Review** builds a secret-filtered, semantically grouped review snapshot and exposes the native `ide_workbench_review` tool (`overview` / `group` / `file` / `search`) so even huge diffs keep a crisp 2-line chat prompt; **Follow Agent** tracks live AI disk edits; `Ctrl+L` sends editor selections with line ranges to chat, and terminal stack traces jump straight to source lines. |
+| **Code intelligence (optional)** | Completion, go-to-definition, 3-source semantic find usages, live diagnostics, quick fixes, cross-file rename and 1-click toolchain installation come from [**dsh-ide-codeintel**](https://github.com/LiangshouX/dsh-ide-workbench/blob/main/packages/codeintel/README_EN.md). Core alone has **no completion** (bracket auto-close only); with both installed, capabilities merge seamlessly and Code Intelligence settings embed directly inside IDE Workbench settings. |
 
 ## Install
 
@@ -48,7 +50,7 @@ A DSH conversation is a good place to think and change code, but the actual edit
 ### Option 1: DSH Desktop (recommended)
 
 1. Open **Settings → Plugins**.
-2. Choose **Add plugin** and enter `dsh-ide-workbench` (optionally with a version, e.g. `dsh-ide-workbench@0.8.3`); a `.tgz` URL from a Release also works (see option 4).
+2. Choose **Add plugin** and enter `dsh-ide-workbench` (optionally with a version, e.g. `dsh-ide-workbench@0.9.0`); a `.tgz` URL from a Release also works (see option 4).
 3. After installing, open the workbench from the session header button (or the persistent entry at the bottom of the sidebar).
 
 > The Desktop profile belongs to the Electron application: `dsh plugin --profile desktop ...` is refused. Use the plugin page there — it installs into the profile the Desktop itself serves.
@@ -60,7 +62,7 @@ A DSH conversation is a good place to think and change code, but the actual edit
 dsh plugin --profile web add dsh-ide-workbench
 
 # Pin a version
-dsh plugin --profile web add dsh-ide-workbench@0.8.3
+dsh plugin --profile web add dsh-ide-workbench@0.9.0
 ```
 
 Restart that profile afterwards; if the bundle is not enabled yet, turn on **IDE Workbench** in **Settings → Plugins**.
@@ -82,7 +84,7 @@ Every [Release](https://github.com/LiangshouX/dsh-ide-workbench/releases) ships 
 
 | Package | Use it when | How |
 |:--|:--|:--|
-| `dsh-ide-workbench-<version>.tgz` | the profile can reach the npm registry (or an internal mirror) | `dsh plugin --profile web add ./dsh-ide-workbench-0.8.3.tgz` |
+| `dsh-ide-workbench-<version>.tgz` | the profile can reach the npm registry (or an internal mirror) | `dsh plugin --profile web add ./dsh-ide-workbench-0.9.0.tgz` |
 | `dsh-ide-workbench-<version>-offline.zip` | the machine is **fully offline** | unpack it and run `install-offline.ps1` (Windows) or `install-offline.sh` (macOS / Linux); see `README-OFFLINE.md` inside |
 
 The offline zip carries the runtime `node_modules` and an install script: the script copies the plugin into
@@ -107,8 +109,10 @@ needs neither network access nor pnpm. Restart DSH afterwards.
 |:--|:--|
 | Switch tool window | `Alt+1` Project · `Alt+0` Commit · `Alt+9` Git · `Alt+F12` Terminal |
 | Focus commit message / push | `Ctrl+K` / `Ctrl+Shift+K` |
-| Find in Files / fallback | `Ctrl+Shift+R` / `Ctrl+Alt+F` |
-| Quick open a file | `Ctrl+P` or `Ctrl+Shift+N` |
+| Search Everywhere / Command Palette | `Shift, Shift` / `Ctrl+Shift+P` |
+| Recent Files / File Structure | `Ctrl+E` / `Ctrl+F12` |
+| Find in Files / Replace in Files | `Ctrl+Shift+R` (`Ctrl+Alt+F` fallback) / `Ctrl+Shift+H` |
+| Quick open a file / Go to line | `Ctrl+P` (or `Ctrl+Shift+N`) / `Ctrl+G` |
 | Full screen / dock | `F11` |
 | Hide every tool window | `Ctrl+Shift+F12` |
 | In-file find | `Ctrl+F`, `F3` |
@@ -162,7 +166,7 @@ in the process tree.
 - The host sidebar icon has no numeric badge (the plugin draws its own stripe badge).
 - The Markdown preview does not rewrite relative images / links to local paths (http(s) works).
 - The PDF preview paints into a canvas: text selection, in-document find and form filling are not available yet; files over 32 MB use the sidebar or the default app.
-- Not done: interactive rebase, three-way merge editing, stash, fetch/pull, split terminals.
+- Interactive rebase has no dedicated visual GUI yet; run `git rebase -i` directly in the embedded PTY terminal when needed.
 - `Ctrl+Shift+R` is Chromium's **hard reload** in the plain browser form (DSH Web); the page cannot intercept it, so it reloads the whole page and loses unsaved buffers. **Use `Ctrl+Alt+F` in the browser**; DSH Desktop is unaffected.
 - `Ctrl+Shift+-` / `Ctrl+Shift+=` (fold all / unfold all) may be taken by the browser's or Electron's **zoom** shortcut in some hosts — the folding shortcuts only act while the editor has focus, and they are not configurable.
 - **Send to chat** relies on the chat composer action the host publishes to the session slot; when it is missing the plugin says so instead of dropping the input. Code references are `@file (Lx-Ly)` plus a code block (`@` syntax has no line suffix of its own).

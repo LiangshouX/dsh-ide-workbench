@@ -1,6 +1,6 @@
 # DSH 宿主集成参考 (Host Integration Reference)
 
-> 本文档汇总 `dsh-ide-workbench` 与 DeepSeek Harness (DSH Desktop / Web Profile) 宿主交互的底层契约与实机验证事实（演进自早期 `M0-api-findings.md` 与 DSH 0.2.x ~ 0.3.x 适配记录）。
+> 本文档汇总 `dsh-ide-workbench` / `dsh-ide-codeintel` 与 DeepSeek Harness (DSH Desktop / Web Profile) 宿主交互的底层契约与实机验证事实（覆盖 DSH 0.2.x ~ 0.4.x 适配记录）。
 
 ---
 
@@ -33,7 +33,9 @@
 
 | 能力域 | 宿主接口 | 集成约束与已知边界 |
 |---|---|---|
-| **工作区列表** | `ctx.workspaceRegistry.list()` | 返回 `{ id, path, title, updatedAt }[]`；容器型工作区下由插件扫描一级子目录识别嵌套 Git 仓库 |
-| **真实 PTY 终端** | `ctx.subprocess.spawnTerminal(spec)` | 支持 `argv/cwd/env/rows/cols/terminalType/graceMs`，Windows 底层走 ConPTY；必须在异步创建前绑定连接早断清理 |
+| **工作区列表与会话根授权** | `ctx.workspaceRegistry.list()` | 返回 `{ id, path, title, updatedAt }[]`；DSH 0.4+ 下同时接纳活跃会话工作目录与已持久化 `projectRoots` 子工程根通过 `fs.realpath` 真实路径核验 |
+| **原生 Agent 工具注册** | `ctx.tools.register(spec)` | `workbench` 注册只读拉取工具 `ide_workbench_review`，供 Agent 按语义分组分页检视本地变更快照，避免超大 Diff 撑爆上下文窗口 |
+| **内置 SQLite 运行时** | `node:sqlite` (`DatabaseSync`) | DSH Desktop 0.4+ (Electron Node 22/24) 原生内置 `node:sqlite`，供 `codeintel` 构建无外部原生编译依赖的持久化冷索引与只读 CodeGraph 桥接 |
+| **真实 PTY 终端** | `ctx.subprocess.spawnTerminal(spec)` | 支持 `argv/cwd/env/rows/cols/terminalType/graceMs`，Windows 底层走 ConPTY；必须在异步创建前绑定连接早断清理与高低水位背压 |
 | **主题与样式** | `--dsw-alias-*` / `--dsw-focus-ring-*` | 所有配色必须派生自宿主别名令牌（由 `styles-theme.test.mjs` 守护）；完全圆形元素需配对 `corner-shape: round` 抵消宿主 `superellipse(1.5)` |
-| **配置目录定位** | `DSH_PROFILE_DIR` / `~/.dsh` | Desktop 与 CLI profile 相互独立；插件不可假定源码目录可写，一律持久化至 profile 下的 `ide-workbench/` 目录 |
+| **配置与托管工具链目录** | `DSH_PROFILE_DIR` / `~/.dsh` | Desktop 与 CLI profile 相互独立；状态与托管语言服务器统一持久化至 profile 下的 `ide-workbench/` 与 `dsh-codeintel/` 目录 |

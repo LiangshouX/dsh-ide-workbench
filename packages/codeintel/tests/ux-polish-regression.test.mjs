@@ -8,7 +8,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { build } from 'esbuild'
-import { mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises'
+import { mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
@@ -358,4 +358,45 @@ test('UX-CI-03: LspDiagnosticsModal renders structured diagnostic card, suppress
 
   store.dispose()
 })
+
+test('UX-CI-04: codeintel stylesheet never clobbers workbench .iwb-settings / .iwb-settings-modal, prevents black-on-black primary buttons, and formats language brand names', async () => {
+  const mod = await loadClientBundle()
+  const stylesSrc = await readFile(join(pkgRoot, 'src/client/styles.js'), 'utf8')
+
+  assert.doesNotMatch(stylesSrc, /\.iwb-codeintel,\s*\.iwb-settings\s*\{/, 'never overwrites workbench .iwb-settings token scope')
+  assert.doesNotMatch(stylesSrc, /\.iwb-modal\.iwb-settings-modal/, 'never shrinks workbench .iwb-settings-modal width')
+  assert.doesNotMatch(stylesSrc, /^\.(?:iwb-modal|iwb-quick|iwb-textbtn|iwb-toast)\s*\{/m, 'shared standalone fallback rules use zero-specificity :where() so codeintel never clobbers workbench buttons or modal widths')
+  assert.doesNotMatch(stylesSrc, /--iwb-on-accent:[^;]*#0d1117/, 'eliminates dark #0d1117 fallback that caused black-on-black primary buttons in light mode')
+  assert.match(stylesSrc, /:where\(\.iwb-textbtn\.iwb-primary\)\s*\{[^}]*var\(--iwb-primary-bg/, 'uses unified brand primary button fill and white foreground')
+  assert.match(stylesSrc, /\.iwb-settings-lang-badge-managed\s*\{[^}]*color:\s*var\(--iwb-brand\)/, 'managed language badge uses brand blue instead of monochrome host accent')
+
+  const t = key => mod.zh[key] ?? key
+  const store = new mod.CodeIntelStore({ t })
+  store.set({
+    settings: { lsp: { enabled: true } },
+    lsp: {
+      state: 'idle',
+      servers: {
+        available: [{ languageId: 'typescript', command: 'typescript-language-server', source: 'bundled' }],
+        missing: [
+          { languageId: 'cpp', command: 'clangd', toolchain: { installable: true, prerequisiteOk: true } },
+          { languageId: 'go', command: 'gopls', toolchain: { installable: true, prerequisiteOk: false, prerequisiteHint: 'Install Go' } },
+        ],
+      },
+    },
+  })
+
+  const html = renderToStaticMarkup(React.createElement(mod.CodeIntelSettings, {
+    contract: null,
+    t,
+    store,
+  }))
+
+  assert.match(html, /data-brand="TypeScript"/, 'renders canonical TypeScript brand casing')
+  assert.match(html, /data-brand="C \/ C\+\+"/, 'renders canonical C / C++ brand casing instead of Cpp')
+  assert.match(html, /需 Go 环境/, 'replaces confusing disabled Go install button with explicit Go SDK prerequisite badge')
+
+  store.dispose()
+})
+
 

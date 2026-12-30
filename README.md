@@ -4,8 +4,8 @@ DeepSeek Harness 的 IDE 工作台，**拆成两个可独立安装 / 更新 / �
 
 | 包 | 插件 ID | 做什么 | 文档 |
 |---|---|---|---|
-| [`packages/workbench`](packages/workbench) | `dsh-ide-workbench` | **core**：Project / Commit / Terminal / Git 四窗 + 内置编辑器 + 文件定位 + 仓库选择器。**没有任何补全**（但保留自动闭合括号） | [中文](packages/workbench/README.md) · [English](packages/workbench/README_EN.md) |
-| [`packages/codeintel`](packages/codeintel) | `dsh-ide-codeintel` | **代码智能**：本地与语义补全、跳转定义、查找用法、悬浮与签名、语言服务器与记忆预算 | [中文](packages/codeintel/README.md) · [English](packages/codeintel/README_EN.md) |
+| [`packages/workbench`](packages/workbench) | `dsh-ide-workbench` | **core (`0.9.0`)**：Project / Commit / Terminal / Git 四窗 + 分屏编辑器 + 随处搜索 + Local History + 多项目运行栏 + 拉取式 AI 代码审查 | [中文](packages/workbench/README.md) · [English](packages/workbench/README_EN.md) |
+| [`packages/codeintel`](packages/codeintel) | `dsh-ide-codeintel` | **代码智能 (`0.2.0`)**：双源 SQLite/CodeGraph 冷索引 + 按需池化 LSP（8 语言一键安装）+ 补全/跳转/三源语义查找用法/实时诊断与重构 | [中文](packages/codeintel/README.md) · [English](packages/codeintel/README_EN.md) |
 | [`packages/contract`](packages/contract) | —— | 契约包（private，不发版）：两包之间的接口 | — |
 
 > 目录名 ≠ 包名是刻意的：npm workspace 以 `package.json.name` 为准，DSH 也以包名为插件 ID。
@@ -47,11 +47,11 @@ npm test             # 两个包的测试 + 跨包契约测试
 两个包**各有独立的版本线**，tag 决定发哪个包：
 
 ```bash
-git tag v0.8.3            && git push --follow-tags   # 发布 dsh-ide-workbench 0.8.3
-git tag codeintel-v0.1.0-alpha && git push --follow-tags   # 发布 dsh-ide-codeintel 0.1.0-alpha
+git tag v0.9.0            && git push --follow-tags   # 发布 dsh-ide-workbench 0.9.0
+git tag codeintel-v0.2.0  && git push --follow-tags   # 发布 dsh-ide-codeintel 0.2.0
 ```
 
-- core 沿用历史 tag 形式（`v0.4.0` … `v0.8.3`）；codeintel 用 `codeintel-v<版本>` 前缀区分。
+- core 沿用历史 tag 形式（`v0.4.0` … `v0.9.0`）；codeintel 用 `codeintel-v<版本>` 前缀区分。
 - 发布说明取自对应包的 `CHANGELOG.md`。
 - 契约版本 `CONTRACT_VERSION` 独立于两者：**只有 major 变更**才要求另一方一起升。
 

@@ -234,3 +234,35 @@ test('UX-WB-04: SettingsSection embeds registered extension contributors inside 
     delete globalThis[extSym]
   }
 })
+
+test('UX-WB-05: Settings modal uses spacious sidebar-adaptive sizing, anti-crushing row minimums, unified primary button tokens, and progressive focus-reveal hints', async () => {
+  const { SettingsSection } = await loadBundle()
+  const stylesSrc = await readFile(join(pkgRoot, 'src/client/styles.js'), 'utf8')
+
+  assert.match(stylesSrc, /\.iwb-modal\.iwb-settings-modal\s*\{[^}]*width:\s*min\(960px,\s*calc\(100%\s*-\s*40px\)\)/, 'spacious 960px max width on wide containers')
+  assert.match(stylesSrc, /@container iwb-settings \(max-width:\s*580px\)/, 'collapses left nav rail into top bar on narrow docked IDE sidebars')
+  assert.match(stylesSrc, /\.iwb-settings-label\s*\{[^}]*min-width:\s*152px/, 'guarantees minimum reading width so Chinese titles never crush 1-char-per-line')
+  assert.match(stylesSrc, /\.iwb-settings \.iwb-textbtn\.iwb-primary\s*\{[^}]*background:\s*var\(--iwb-primary-bg\)/, 'unifies primary button color inside settings')
+  assert.match(stylesSrc, /\.iwb-textbtn\.iwb-danger-solid:hover:not\(:disabled\)/, 'solid danger buttons retain solid red fill and white foreground on hover')
+  assert.match(stylesSrc, /\.iwb-modal-actions \.iwb-textbtn\.iwb-danger-solid:hover:not\(:disabled\)/, 'modal solid danger buttons retain solid red fill on hover')
+  assert.doesNotMatch(stylesSrc, /\.(?:iwb-recent-modal|iwb-structure-modal|iwb-run-modal|iwb-scratch-modal|iwb-history-modal|iwb-problems-modal|iwb-quickfix-modal|iwb-search-popup)\s*\{[^}]*(?:100vw|92vw)/, 'all workbench-contained modals size relative to container width (100%) so docked IDE sidebars never overflow')
+  assert.match(stylesSrc, /\.iwb-settings-row\[data-has-hint="true"\]:focus-within \.iwb-settings-hint/, 'reveals supplementary hints cleanly on focus/hover')
+
+  const fakeStore = {
+    t: k => k,
+    subscribe: () => () => {},
+    getSnapshot: () => ({
+      settings: { layout: { entrySide: 'right' }, ui: { density: 'comfortable' } },
+      terminal: { shells: [] },
+      localeTick: 0,
+    }),
+    updateSettings: async () => {},
+  }
+  const html = renderToStaticMarkup(React.createElement(SettingsSection, {
+    store: fakeStore,
+    state: fakeStore.getSnapshot(),
+  }))
+  assert.match(html, /data-setting="editor\.keymap" data-has-hint="true"/, 'essential technical row carries progressive hint popover')
+  assert.doesNotMatch(html, /data-setting="editor\.autoSave" data-has-hint="true"/, 'self-explanatory row avoids redundant hint badge clutter')
+})
+

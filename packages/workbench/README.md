@@ -38,7 +38,9 @@ DSH 的对话很适合“边聊边改”，但真正改代码时还是要在聊�
 | ![终端](https://raw.githubusercontent.com/LiangshouX/dsh-ide-workbench/main/docs/readme/terminal.png) | **Terminal。** 真实 PTY（WebSocket + xterm.js），支持多会话、重命名、关闭；shell profiles（PowerShell / Git Bash / cmd / …）。停靠 ↔ 全屏、面板缩放后自动按新宽度重排，并向 PTY 发送 resize。选中即复制、`Ctrl+Shift+V` 粘贴；工作目录跟随项目根或当前文件。**跟随宿主明暗主题**：背景、前景、光标、选区与 ANSI 16 色实时切换（亮色下也清晰可读），切换主题不重连、不丢 scrollback、不打断正在运行的命令；输入法组字框同样主题化。 |
 | ![编辑器右键发送到聊天框](https://raw.githubusercontent.com/LiangshouX/dsh-ide-workbench/main/docs/readme/send-chat.png) | **与聊天协作。** 聊天里的文件链接默认在工作台打开并定位 `#L24`，**同一个链接连点多少次都落在工作台**、右侧栏不留残标签；工作区外自动降级到 DSH 自带侧栏。**每轮对话末尾的变更预览链接也在工作台内打开**，可看变更文件列表与统一 / 并排 diff。项目树 / 编辑器右键 **发送到聊天框**：文件或文件夹插入 `@路径` 引用；选中代码时追加行号与代码块。HTML 可在 DSH 侧栏或**系统默认浏览器**预览（未保存的文件会先提示保存，打不开会给出提示而不是静默失败）；不抢走聊天输入的焦点。 |
 | ![IDE 工作台设置](https://raw.githubusercontent.com/LiangshouX/dsh-ide-workbench/main/docs/readme/settings.png) | **设置与快捷键。** 工具窗/命令快捷键、工具窗入口在左还是右、默认 shell、终端字号、打开模式、Markdown 预览、隐藏/忽略文件、聊天链接行为、外部 IDE 路径、git 路径与提交命令。修改后约 300 ms 自动落盘并显示“已保存”；关闭面板前不会丢失最后一次改动。 |
-| **代码智能（可选）** | 补全、跳转定义、查找用法、悬停与签名提示由独立插件 [**dsh-ide-codeintel**](https://github.com/LiangshouX/dsh-ide-workbench/blob/main/packages/codeintel/README.md) 提供。只装本包时**没有补全**，只保留自动闭合括号；双装时两包的编辑器能力合并到同一个编辑器里。 |
+| **JetBrains 导航与运行** | **随处搜索与工程增强。** 双击 `Shift` 呼出 **Search Everywhere**（`全部 / 文件 / 符号 / 操作`）；`Ctrl+E` 最近文件双栏速切；`Ctrl+F12` AST 文件结构树；`Ctrl+G` 行列跳转；顶部自适应 **多项目运行栏**（自动发现 `npm/pnpm/yarn/bun`、`pyproject.toml`、`Cargo.toml`、`go.mod`、`Makefile` 脚本，点选后再点运行防误触）；**Local History** 本地历史快照回溯与 `Ctrl+Alt+Shift+Insert` 临时草稿纸（Scratches）。 |
+| **AI 审查与深度协同** | **拉取式 AI 代码审查与 Follow Agent。** Commit 面板「AI 审查」通过宿主生成安全过滤与语义聚类的审查快照，配合原生 `ide_workbench_review` 工具按需分页拉取（提示词恒定 2 行，绝不把数万字符裸 Diff 灌入对话框）；底部 **Follow Agent** 开关可实时跟随 AI 改盘视角；编辑器 `Ctrl+L` 选区带行号送聊，终端报错栈一键送 AI 诊断或点击直达源码行。 |
+| **代码智能（可选）** | 补全、跳转定义、三源融合语义查找用法、实时诊断、快速修复、跨文件重命名与 8 语言工具链一键安装由独立插件 [**dsh-ide-codeintel**](https://github.com/LiangshouX/dsh-ide-workbench/blob/main/packages/codeintel/README.md) 提供。只装本包时**没有补全**，只保留自动闭合括号；双装时两包能力无缝融合，代码智能设置自动内嵌至工作台设置页。 |
 
 ## 安装
 
@@ -47,7 +49,7 @@ DSH 的对话很适合“边聊边改”，但真正改代码时还是要在聊�
 ### 方式一：DSH Desktop（推荐）
 
 1. 打开 **设置 → 插件**。
-2. 点 **添加插件**，在「包名或地址」输入框填入 `dsh-ide-workbench`（可带版本号，如 `dsh-ide-workbench@0.8.3`）；也可以直接粘贴 Release 附件的 `.tgz` 地址（见方式四）。
+2. 点 **添加插件**，在「包名或地址」输入框填入 `dsh-ide-workbench`（可带版本号，如 `dsh-ide-workbench@0.9.0`）；也可以直接粘贴 Release 附件的 `.tgz` 地址（见方式四）。
 3. 安装完成后，在会话头部点 IDE 工作台按钮（或侧栏底部的常驻入口）打开。
 
 > Desktop 的 profile 由 Electron 应用独占管理，`dsh plugin --profile desktop ...` 会被拒绝——桌面端请走插件页安装。插件页在宿主进程里执行，装的就是 Desktop 自己那个 profile。
@@ -59,7 +61,7 @@ DSH 的对话很适合“边聊边改”，但真正改代码时还是要在聊�
 dsh plugin --profile web add dsh-ide-workbench
 
 # 只装指定版本
-dsh plugin --profile web add dsh-ide-workbench@0.8.3
+dsh plugin --profile web add dsh-ide-workbench@0.9.0
 ```
 
 安装后重启该 profile；如果 bundle 尚未启用，在 **设置 → 插件** 里打开 **IDE Workbench**。
@@ -81,7 +83,7 @@ dsh plugin --profile web add ./dsh-ide-workbench/packages/workbench
 
 | 包 | 适用 | 装法 |
 |:--|:--|:--|
-| `dsh-ide-workbench-<版本>.tgz` | 装机的 profile 能访问 npm registry（或内网镜像） | `dsh plugin --profile web add ./dsh-ide-workbench-0.8.3.tgz` |
+| `dsh-ide-workbench-<版本>.tgz` | 装机的 profile 能访问 npm registry（或内网镜像） | `dsh plugin --profile web add ./dsh-ide-workbench-0.9.0.tgz` |
 | `dsh-ide-workbench-<版本>-offline.zip` | **完全断网**的内网机器 | 解压后运行其中的 `install-offline.ps1`（Windows）或 `install-offline.sh`（macOS / Linux），见包内 `README-OFFLINE.md` |
 
 离线 zip 里已经带上运行时的 `node_modules` 和安装脚本：脚本把插件放到
@@ -106,8 +108,10 @@ dsh plugin --profile web add ./dsh-ide-workbench/packages/workbench
 |:--|:--|
 | 切换工具窗 | `Alt+1` Project · `Alt+0` Commit · `Alt+9` Git · `Alt+F12` Terminal |
 | 聚焦提交消息 / 推送 | `Ctrl+K` / `Ctrl+Shift+K` |
-| 全项目查找 / 备用键 | `Ctrl+Shift+R` / `Ctrl+Alt+F` |
-| 快速打开文件 | `Ctrl+P` 或 `Ctrl+Shift+N` |
+| 随处搜索 / 命令面板 | `Shift, Shift` / `Ctrl+Shift+P` |
+| 最近文件 / 文件结构树 | `Ctrl+E` / `Ctrl+F12` |
+| 全项目查找 / 跨文件替换 | `Ctrl+Shift+R`（备用 `Ctrl+Alt+F`）/ `Ctrl+Shift+H` |
+| 快速打开文件 / 跳到行列 | `Ctrl+P`（或 `Ctrl+Shift+N`）/ `Ctrl+G` |
 | 全屏 / 停靠 | `F11` |
 | 隐藏全部工具窗 | `Ctrl+Shift+F12` |
 | 编辑器内查找 | `Ctrl+F`、`F3` |
@@ -159,7 +163,7 @@ dsh plugin --profile web add dsh-ide-codeintel
 - 宿主侧条图标不支持数字徽标（徽标绘制在插件自绘的 stripe 上）。
 - Markdown 预览暂不把相对图片 / 链接重写为本地路径（http(s) 外链可用）。
 - PDF 预览以画布渲染，暂不支持文本选择、PDF 内查找与表单填写；超过 32 MB 的文件改用侧栏/默认应用打开。
-- 不做：交互式 rebase、merge 冲突三方编辑、stash、fetch/pull、分屏终端。
+- Git 暂不提供交互式可视化变基（Interactive Rebase UI），复杂变基请直接在内置 PTY 终端中运行 `git rebase -i`。
 - `Ctrl+Shift+R` 在**纯浏览器形态**（DSH Web、Chromium 内核浏览器）里是 Chromium 的**硬刷新**快捷键，网页侧无法拦截 → 会整页刷新、丢失编辑器缓冲区。**浏览器形态请用备用键 `Ctrl+Alt+F`**；桌面形态（DSH Desktop）不受影响。
 - `Ctrl+Shift+-` / `Ctrl+Shift+=`（全部折叠 / 全部展开）在部分宿主里可能被浏览器或 Electron 的**缩放**快捷键先吃掉 —— 折叠快捷键只作用于编辑器聚焦时，且**不可配置**。
 - **发送到聊天框**依赖宿主向会话槽位发布的聊天输入动作；宿主未提供时会提示“暂时无法写入聊天输入框”，不会静默丢弃。代码行引用以 `@文件 (Lx-Ly)` + 代码块表达（`@` 语法本身没有行号后缀）。

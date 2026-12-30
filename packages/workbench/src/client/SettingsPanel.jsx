@@ -194,7 +194,12 @@ function Group({ id, title, description, children }) {
     React.createElement('div', { className: 'iwb-settings-group-head' },
       React.createElement('span', { className: 'iwb-settings-group-icon', 'aria-hidden': true }, categoryIconOf(id)),
       React.createElement('div', { className: 'iwb-settings-group-meta' },
-        React.createElement('h3', { className: 'iwb-settings-group-title', id: `iwb-settings-group-title-${id}` }, title),
+        React.createElement('div', { className: 'iwb-settings-group-title-row' },
+          React.createElement('h3', { className: 'iwb-settings-group-title', id: `iwb-settings-group-title-${id}` }, title),
+          description !== undefined
+            ? React.createElement('span', { className: 'iwb-settings-info-dot', 'aria-hidden': true }, 'i')
+            : null,
+        ),
         description !== undefined
           ? React.createElement('p', { className: 'iwb-settings-group-desc' }, description)
           : null,
@@ -204,21 +209,43 @@ function Group({ id, title, description, children }) {
   )
 }
 
+/** Settings whose supplementary hint adds non-obvious technical detail and merits a subtle focus/hover info popover. */
+const ESSENTIAL_HINT_KEYS = new Set([
+  'editor.keymap',
+  'editor.editableMaxBytes',
+  'project.showIgnored',
+  'links.chatFiles',
+  'delete.useRecycleBin',
+  'terminal.shell',
+  'terminal.outputLimitBytes',
+  'git.path',
+  'git.commitTemplate',
+  'commit.testCommand',
+  'commit.optimizeImportsCommand',
+  'commit.cleanupCommand',
+  'shortcuts.findInFilesAlt',
+])
+
 const Row = React.memo(function Row({
   descriptor, label, hint, changed, deferred, failed, external, danger, control, onReset,
 }) {
   const id = controlId(descriptor.key)
   const hintId = `${id}-hint`
   const hasBadges = changed === true || deferred === true || danger === true || external === true || failed === true
+  const showFloatingHint = hint !== '' && ESSENTIAL_HINT_KEYS.has(descriptor.key)
   return React.createElement('div', {
     className: `iwb-settings-row${changed === true ? ' iwb-settings-row-changed' : ''}${failed === true ? ' iwb-settings-row-failed' : ''}`,
     'data-setting': descriptor.key,
+    'data-has-hint': showFloatingHint ? 'true' : undefined,
   },
     React.createElement('div', { className: 'iwb-settings-label' },
       React.createElement('div', { className: 'iwb-settings-title-line' },
         control.labelable === true
           ? React.createElement('label', { className: 'iwb-settings-title', htmlFor: id }, label)
           : React.createElement('span', { className: 'iwb-settings-title', id: `${id}-label` }, label),
+        showFloatingHint
+          ? React.createElement('span', { className: 'iwb-settings-info-dot', 'aria-hidden': true }, 'i')
+          : null,
         hasBadges
           ? React.createElement('div', { className: 'iwb-settings-badges' },
               changed === true
@@ -547,12 +574,15 @@ export const SettingsForm = React.memo(function SettingsForm({
     return out
   }, [extTick, filter, localeTick])
 
+  const extMatchedTotal = useMemo(
+    () => extensionContributors.filter(item => item.matched).reduce((sum, item) => sum + item.count, 0),
+    [extensionContributors],
+  )
+  const shownTotal = counts.total + extMatchedTotal
+
   /** The categories the bar shows: every one, or only the ones with hits. */
   const tabs = useMemo(() => {
-    const extMatchedTotal = extensionContributors
-      .filter(item => item.matched)
-      .reduce((sum, item) => sum + item.count, 0)
-    const list = [{ id: ALL, label: t('settings.categoryAll'), count: counts.total + extMatchedTotal }]
+    const list = [{ id: ALL, label: t('settings.categoryAll'), count: shownTotal }]
     for (const item of SETTINGS_CATEGORIES) {
       const count = counts.byCategory[item.id] ?? 0
       if (filter !== '' && count === 0) continue
@@ -563,7 +593,7 @@ export const SettingsForm = React.memo(function SettingsForm({
       list.push({ id: item.id, label: item.label, count: item.count })
     }
     return list
-  }, [counts, filter, t, extensionContributors])
+  }, [counts, filter, t, extensionContributors, shownTotal])
 
   /** Move the selection of the category bar. */
   const selectTab = useCallback((id, focus = false) => {
@@ -905,7 +935,7 @@ export const SettingsForm = React.memo(function SettingsForm({
           ),
           React.createElement('span', {
             className: 'iwb-settings-count', role: 'status', 'aria-live': 'polite',
-          }, `${counts.total} ${filter === '' ? t('settings.countAll') : t('settings.countMatches')}`),
+          }, `${shownTotal} ${filter === '' ? t('settings.countAll') : t('settings.countMatches')}`),
         ),
         resetArmed === true
           ? React.createElement('div', { className: 'iwb-settings-reset-confirm' },

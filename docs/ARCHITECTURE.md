@@ -34,8 +34,10 @@ dsh-ide-workbench/
 | **WebSocket 升级路径** | `/ide-workbench/ws/terminal` | `/dsh-codeintel/ws/lsp` |
 | **Profile 设置路径** | `<profile>/ide-workbench/settings.json` | `<profile>/dsh-codeintel/settings.json` |
 | **宿主 Cordis 服务名** | `dsh-ide-workbench.contract` (`HOST_SERVICE`) | 通过 `ctx.get(HOST_SERVICE)` **软获取**（严禁强 `inject`） |
-| **CodeMirror 单实例键** | `Symbol.for('dsh.ide-workbench.codemirror')` | 通过 `src/client/vendor/cm-*.js` 惰性 ESM Proxy 取用 |
+| **代码镜像单实例键** | `Symbol.for('dsh.ide-workbench.codemirror')` | 通过 `src/client/vendor/cm-*.js` 惰性 ESM Proxy 取用 |
+| **扩展设置内嵌注册键** | `Symbol.for('dsh.ide-workbench.extension-settings')` | `codeintel` 在双装时向工作台设置页内嵌配置卡片，免去重复占用宿主侧栏入口 |
 | **故障隔离注册表键** | `Symbol.for('dsh.ide-workbench.fault-registry')` | 共享单次 `uncaughtException` / `unhandledRejection` 边界 |
+| **原生 AI 审查工具名** | `ide_workbench_review` (`ctx.tools.register`) | 拉取式（Pull-Based）确定性代码变更快照检视工具（`overview` / `group` / `file` / `search`） |
 
 ---
 
@@ -72,7 +74,10 @@ dsh-ide-workbench/
 ### 4.3 CodeMirror 单实例与故障归属隔离
 - **单实例保证**：浏览器内仅 `core` 打包真实 `@codemirror/*` 并在模块初始化期写入全局键；`codeintel` 构建期将 `@codemirror/*` 别名为具名 ESM 惰性 Proxy shim，确保跨包 `instanceof` 恒成立且 `codeintel` 单独安装时加载不报错。
 - **栈顶优先故障隔离 (`fault-registry.js`)**：注册目录同时保存文件系统路径与 `file:///` URL 编码形式，异常发生时按调用栈**从栈顶第一帧向下扫描**归因至对应插件 `onFault` 降级回调，既保护 DSH 宿主不因插件异常退出，也不误吞宿主自身错误。
-- **语言服务器内存压力阀 (`codeintel`)**：内存压力释放闸门仅按**确认口径 (`safeAvailableBytes`)** 计量起服窗口确认的占用余量（不承诺盯裸 `freeBytes`），确保多进程环境下误差有界且及时触发 LRU 语言服务器退让。
+- **双源 SQLite/CodeGraph 冷索引与三区迟滞内存调度 (`codeintel`)**：
+  - **持久化冷索引 (`sqlite-index.js`)**：利用 Node `node:sqlite` 在 `<profile>/dsh-codeintel/sqlite-index/` 维护增量符号/引用缓存，并支持零写锁短连接复用工作区 `.codegraph/codegraph.db`（400ms 空闲释放句柄防 WAL 锁滞留），使冷态零 LSP 进程下仍具备定义跳转、引用查询、前缀补全与悬停文档能力。
+  - **单槽按需聚焦与三区迟滞泄压阀 (`lsp.js` / `lsp-worker.js`)**：同工作区多会话共享单一 `CodeIntelStore`，仅在确认代码停留/编辑意图时激活当前焦点 `(scopeRoot, languageId)` 语言服务器；内存泄压阀基于 `safeAvailableBytes`（已确认占用的**确认口径**，而非双重扣减预留额的裸可用内存）按 Green / Yellow / Red 三区迟滞与连续 3 次红区采样触发渐进休眠（`lsp.suspend`），并在唤醒时通过 Worker 层 LSP 3.17 重握手门控队列（`initialize → InitializeResult → initialized → didOpen`）无感恢复。
+  - **托管工具链目录 (`toolchain.js`)**：按需一键下载或离线导入的 `gopls` / `rust-analyzer` / `clangd` / `jdtls` 等独立存放于 `<profile>/dsh-codeintel/toolchains/`，与插件包升级生命周期解耦。
 
 ---
 

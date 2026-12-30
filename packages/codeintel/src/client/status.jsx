@@ -18,6 +18,7 @@
  */
 import React, { useEffect, useMemo, useRef, useState } from 'react'
 import { LSP_HOST_HEALTHY_STATES } from './lsp-session.js'
+import { languageLabel } from './language-label.js'
 import { canonicalRegistryLanguage } from './store.js'
 
 /**
@@ -1033,18 +1034,19 @@ export function MissingToolchainPrompt({ store, state }) {
   const job = state?.toolchainJobs?.[prompt.languageId]
   if (job?.status === 'running') return null
 
+  const langBrand = languageLabel(prompt.languageId)
   return React.createElement('div', {
     className: 'iwb-toolchain-banner',
     role: 'region',
     'aria-label': interpolate(label(t, 'lsp.toolchain.promptTitle', 'Missing {language} language server ({command})'), {
-      language: prompt.languageId,
+      language: langBrand,
       command: prompt.command,
     }),
   },
     React.createElement('div', { className: 'iwb-toolchain-banner-head' },
       React.createElement('span', null,
         interpolate(label(t, 'lsp.toolchain.promptTitle', 'Missing {language} language server ({command})'), {
-          language: prompt.languageId,
+          language: langBrand,
           command: prompt.command,
         }),
       ),
@@ -1104,7 +1106,7 @@ export function ImportToolchainModal({ store, state }) {
     onMouseDown: event => { if (event.target === event.currentTarget) store.closeImportToolchainPopup?.() },
   },
     React.createElement('div', { className: 'iwb-modal', role: 'dialog', 'aria-modal': 'true' },
-      React.createElement('h2', null, `${label(t, 'lsp.toolchain.importTitle', 'Import Local Language Server')} · ${popup.languageId} (${popup.command})`),
+      React.createElement('h2', null, `${label(t, 'lsp.toolchain.importTitle', 'Import Local Language Server')} · ${languageLabel(popup.languageId)} (${popup.command})`),
       React.createElement('label', { className: 'iwb-field' },
         React.createElement('span', null, label(t, 'lsp.toolchain.importHint', 'Local archive or binary path:')),
         React.createElement('input', {

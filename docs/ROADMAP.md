@@ -94,3 +94,18 @@
 - [x] **实时波浪线诊断、Problems 面板与语义重构**：
   - 接入 `textDocument/publishDiagnostics` 推送至 `@codemirror/lint`（行内红黄波浪线 + 边栏标记）与状态栏 **`E:X / W:Y`** 徽章，支持 **`F2 / Shift+F2`** 上下错误瞬跳与 **`Alt+6` 问题诊断（Problems）** 全局筛选面板；
   - 新增 **`Alt+Enter` 上下文操作 / 快速修复（Quick Fix）**、**`Shift+F6` 跨文件语义重命名（兼容 `changes` 与 `documentChanges` 并通过 `fidelityGuard` 事务签名校验）** 及 **`Ctrl+Alt+L` 语义代码格式化**。
+
+---
+
+## Phase 8：托管 LSP 工具链安装器与确定性拉取式 AI 代码审查（已完成）
+
+- [x] **8 语言托管 LSP 工具链自动下载与离线导入 (`codeintel`)**：覆盖 `gopls`、`rust-analyzer`、`clangd`、`jdtls` 等外部语言服务的一键下载安装（独立托管于 `<profile>/dsh-codeintel/toolchains/`，内置多镜像加速回退与完整性校验）及内网离线压缩包本地导入。
+- [x] **确定性拉取式 AI 代码审查架构 (`workbench`)**：通过 5 道前置过滤闸门、统一差异行号压缩与 4 级语义亲和分组生成宿主审查快照，并向 DSH 注册原生只读工具 `ide_workbench_review`（`overview` / `group` / `file` / `search`），使任意规模代码变更的聊天审查提示词恒定精简为 2 行。
+
+---
+
+## Phase 9：双源 SQLite/CodeGraph 冷索引、三区迟滞调度与全界面体验收官（`workbench@0.9.0` · `codeintel@0.2.0` · 已发布）
+
+- [x] **双源 SQLite / CodeGraph 持久化冷索引与单槽聚焦 LSP 治理**：落地 `node:sqlite` 原生增量符号库与 `.codegraph/codegraph.db` 只读零锁桥接；结合 450ms 浏览防抖、单槽聚焦激活、Green/Yellow/Red 三区迟滞内存泄压阀与 Worker 层 LSP 3.17 重握手门控队列，彻底解决多工作区/紧内存环境下的静默断连与内存抖动。
+- [x] **三源融合语义查找用法与跨文件精准落行高亮**：并行融合 Hot LSP、SQLite/CodeGraph AST 与工作区源码全词校验（自动过滤文档与纯注释噪音），搭配跨文件落行垂直居中与 `.cm-jump-arrival-line` 琥珀导引脉冲高亮。
+- [x] **高对比浅色语法配色、交互细节闭环与设置无感内嵌**：升级 Oklab 高纯度语法调色板（最差对比度 `5.17:1`）与全量 Lezer 标签映射；修复筛选态/未加载展开目录下的 Project「文件定位」并按 JetBrains New UI 重绘顶部快捷图标；补齐子目录索引一键恢复与「本次跳过」无打扰策略、双栏键值化语义诊断卡片，以及双装时「代码智能」设置向「IDE 工作台」设置的零耦合无感内嵌。

@@ -1,7 +1,7 @@
 {
   "name": "dsh-ide-codeintel",
-  "version": "0.1.0-alpha",
-  "description": "Code intelligence for the DeepSeek Harness IDE workbench: local and semantic completion, go to definition, find usages, hover and signature help, plus the language servers (TypeScript, Python, Java/JDTLS, YAML) with their memory budget. Needs the IDE workbench plugin. | DSH 插件：代码智能——本地与语义补全、跳转定义、查找用法、悬浮与签名提示，并自带语言服务器（TypeScript / Python / Java / YAML）与其内存预算。需与 IDE 工作台插件配合使用。",
+  "version": "0.2.0",
+  "description": "Hybrid SQLite/CodeGraph + Focus-Slot LSP code intelligence for DeepSeek Harness IDE Workbench: instant completion, go-to-definition, 3-source semantic find usages, live diagnostics, quick fixes, cross-file rename, and 1-click toolchain installer across TypeScript, JavaScript, Python, Java, Go, Rust, C/C++ and YAML. | DSH 插件：混合 SQLite/CodeGraph 冷索引 + 按需池化 LSP 代码智能，提供补全、定义跳转、三源融合查找用法、实时诊断、快速修复、跨文件重命名与 8 语言一键工具链安装。需配合 IDE 工作台插件使用。",
   "type": "module",
   "repository": {
     "type": "git",
