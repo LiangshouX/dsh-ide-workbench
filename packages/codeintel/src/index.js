@@ -294,7 +294,11 @@ export function apply(ctx) {
         force: payload?.force === true,
       }),
 
-      'lsp.cancelIndex': async (payload) => manager.cancelIndex({ root: requiredRootOf(payload) }),
+      'lsp.cancelIndex': async (payload) => {
+        const root = requiredRootOf(payload)
+        sqliteIndex.cancel(root)
+        return manager.cancelIndex({ root })
+      },
 
       /**
        * Restart the language server of one root.
@@ -360,10 +364,14 @@ export function apply(ctx) {
         languageId: typeof payload?.languageId === 'string' ? payload.languageId : undefined,
       }),
 
-      'lsp.shutdown': async (payload) => manager.shutdown({
-        root: rootOf(payload) || undefined,
-        poolLanguage: typeof payload?.poolLanguage === 'string' ? payload.poolLanguage : undefined,
-      }),
+      'lsp.shutdown': async (payload) => {
+        const root = rootOf(payload) || undefined
+        sqliteIndex.cancel(root ?? '')
+        return manager.shutdown({
+          root,
+          poolLanguage: typeof payload?.poolLanguage === 'string' ? payload.poolLanguage : undefined,
+        })
+      },
 
       'lsp.suspend': async (payload) => manager.suspend({
         root: requiredRootOf(payload),

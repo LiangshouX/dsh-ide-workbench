@@ -29,6 +29,7 @@
  * `resolvedPath` still points at the `.bin` shim so the settings page can show
  * the user what is installed.
  */
+import { execFile } from 'node:child_process'
 import { accessSync, constants, existsSync, readFileSync, readdirSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { constants as osConstants, freemem, setPriority, totalmem } from 'node:os'
@@ -1130,6 +1131,13 @@ function sourceExtensionsOf(languageId) {
  * @returns {{ total: number, votes: Map<string, number> }} the total count and
  *   the count per language
  */
+const SCAN_SKIPPED_DIRS = new Set([
+  'node_modules', 'dist', 'build', 'out', 'target', 'vendor',
+  'venv', 'env', 'conda', 'envs', 'site-packages', 'dist-packages',
+  '__pycache__', 'coverage', 'logs', 'wandb', 'mlruns',
+  'datasets', 'checkpoints', 'artifacts', 'third_party', '3rdparty', 'tmp', 'temp',
+])
+
 function scanSourceFiles(directory, cap = SOURCE_SCAN_CAP, extensions = null) {
   const votes = new Map()
   let total = 0
@@ -1146,7 +1154,7 @@ function scanSourceFiles(directory, cap = SOURCE_SCAN_CAP, extensions = null) {
     }
     for (const entry of entries) {
       if (total >= cap) return
-      if (entry.name.startsWith('.') || entry.name === 'node_modules') continue
+      if (entry.name.startsWith('.') || SCAN_SKIPPED_DIRS.has(entry.name)) continue
       if (entry.isDirectory()) {
         visit(join(current, entry.name), depth + 1)
         continue
@@ -2299,24 +2307,32 @@ export class LspManager {
    */
   async cancelIndex({ root } = {}) {
     const target = this.#requireRoot(root)
-    const entry = this.#peek(target)
-    const session = entry?.session ?? null
-    if (session === null) return { state: 'cancelled' }
-    // A cancel that is already running is not repeated: the second call
-    // waits for the first one and answers with the same result.
-    if (session.cancelPromise !== null) {
-      await session.cancelPromise.catch(() => {})
-      return { state: 'cancelled' }
+    const baseKey = rootKey(target)
+    const matchingEntries = []
+    for (const [key, candidate] of [...ROOTS.entries()]) {
+      if (key === baseKey || key.startsWith(`${baseKey}::`) || key.startsWith(`${baseKey}/`)) {
+        matchingEntries.push(candidate)
+      }
     }
-    // A session that is not building anything has nothing to cancel.
-    if (!CANCELLABLE_STATES.includes(session.state)) return { state: 'cancelled' }
-    const running = this.#cancelSession(entry, session)
-    session.cancelPromise = running
-    try {
-      await running
-    } finally {
-      if (session.cancelPromise === running) session.cancelPromise = null
-    }
+    if (matchingEntries.length === 0) return { state: 'cancelled' }
+
+    await Promise.all(matchingEntries.map(async (entry) => {
+      entry.pending.length = 0
+      const session = entry?.session ?? null
+      if (session === null) return
+      if (session.cancelPromise !== null) {
+        await session.cancelPromise.catch(() => {})
+        return
+      }
+      if (!CANCELLABLE_STATES.includes(session.state)) return
+      const running = this.#cancelSession(entry, session)
+      session.cancelPromise = running
+      try {
+        await running
+      } finally {
+        if (session.cancelPromise === running) session.cancelPromise = null
+      }
+    }))
     return { state: 'cancelled' }
   }
 
@@ -2566,7 +2582,7 @@ export class LspManager {
     }
     const baseKey = rootKey(target)
     for (const [key, entry] of [...ROOTS.entries()]) {
-      if (key === baseKey || key.startsWith(`${baseKey}::`)) {
+      if (key === baseKey || key.startsWith(`${baseKey}::`) || key.startsWith(`${baseKey}/`)) {
         await this.#shutdownEntry(entry)
       }
     }
@@ -4323,8 +4339,23 @@ export class LspManager {
       stdio: { stdin: 'pipe', stdout: 'pipe', stderr: 'pipe' },
       graceMs: this.#graceMs,
     }
-    if (process.versions?.electron !== undefined && resolution.scriptPath !== null && resolution.scriptPath !== undefined) {
-      spec.env = { ELECTRON_RUN_AS_NODE: '1' }
+    if (resolution.scriptPath !== null && resolution.scriptPath !== undefined) {
+      const envPatch = {}
+      if (process.versions?.electron !== undefined) {
+        envPatch.ELECTRON_RUN_AS_NODE = '1'
+      }
+      if (Number.isFinite(session.memoryLimitMB) && session.memoryLimitMB > 0) {
+        const capMb = Math.max(256, Math.trunc(session.memoryLimitMB))
+        const existingOpts = typeof process.env.NODE_OPTIONS === 'string' ? process.env.NODE_OPTIONS.trim() : ''
+        if (!existingOpts.includes('--max-old-space-size')) {
+          envPatch.NODE_OPTIONS = existingOpts === ''
+            ? `--max-old-space-size=${capMb}`
+            : `${existingOpts} --max-old-space-size=${capMb}`
+        }
+      }
+      if (Object.keys(envPatch).length > 0) {
+        spec.env = envPatch
+      }
     }
     let handle
     // The free memory right BEFORE the process starts (MEM-06).
@@ -5945,10 +5976,16 @@ export class LspManager {
     // pipe of a process that is about to die. The write into a broken pipe
     // fails asynchronously and took the whole host down with it.
     session.handle = null
+    const pid = Number.isInteger(handle.pid) && handle.pid > 0 ? handle.pid : null
     try {
       handle.terminate()
     } catch {
       return
+    }
+    if (process.platform === 'win32' && pid !== null && this.#spawnServer === null) {
+      try {
+        execFile('taskkill', ['/PID', String(pid), '/T', '/F'], { windowsHide: true, timeout: 2000 }, () => {})
+      } catch { /* best-effort tree kill for grandchild tsserver / workers */ }
     }
     try {
       await Promise.race([

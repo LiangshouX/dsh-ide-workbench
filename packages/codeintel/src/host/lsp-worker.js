@@ -354,6 +354,70 @@ export class Handshake {
   }
 }
 
+const WORKSPACE_EXCLUDE_GLOBS = [
+  '**/node_modules', '**/__pycache__', '**/.venv', '**/venv', '**/env',
+  '**/conda', '**/envs', '**/.pixi', '**/.tox', '**/.nox',
+  '**/.mypy_cache', '**/.pytest_cache', '**/site-packages', '**/dist-packages',
+  '**/build', '**/dist', '**/out', '**/target', '**/.git', '**/.codegraph',
+  '**/logs', '**/wandb', '**/mlruns', '**/datasets', '**/checkpoints',
+  '**/artifacts', '**/third_party',
+]
+
+const PYTHON_ANALYSIS_SETTINGS = {
+  diagnosticMode: 'openFilesOnly',
+  autoSearchPaths: true,
+  useLibraryCodeForTypes: true,
+  exclude: WORKSPACE_EXCLUDE_GLOBS,
+}
+
+/**
+ * Synthesize a direct JSON-RPC response for standard LSP 3.17 server-initiated
+ * requests (`workspace/configuration`, `client/registerCapability`,
+ * `window/workDoneProgress/create`) that `@codemirror/lsp-client` would
+ * otherwise reject with `-32601 Method not implemented` (which caused
+ * `basedpyright` to fall back to `diagnosticMode: "workspace"` and crawl
+ * multi-repo workspace roots for minutes).
+ * @param {string} text
+ * @returns {string | null}
+ */
+export function serverRequestReplyFor(text) {
+  if (!text.includes('"id"') || !text.includes('"method"')) return null
+  const parsed = Handshake.parse(text)
+  if (parsed === null) return null
+  const id = idOf(parsed)
+  const method = methodOf(parsed)
+  if (id === null || method === null) return null
+
+  if (method === 'workspace/configuration') {
+    const items = Array.isArray(parsed.params?.items) ? parsed.params.items : []
+    const result = items.map((item) => {
+      const section = typeof item?.section === 'string' ? item.section.trim() : ''
+      if (section === 'basedpyright.analysis' || section === 'python.analysis') {
+        return PYTHON_ANALYSIS_SETTINGS
+      }
+      if (section === 'basedpyright' || section === 'python') {
+        return { analysis: PYTHON_ANALYSIS_SETTINGS }
+      }
+      return {}
+    })
+    return JSON.stringify({ jsonrpc: '2.0', id, result })
+  }
+
+  if (
+    method === 'client/registerCapability'
+    || method === 'client/unregisterCapability'
+    || method === 'window/workDoneProgress/create'
+    || method === 'workspace/diagnostic/refresh'
+    || method === 'workspace/semanticTokens/refresh'
+    || method === 'workspace/inlayHint/refresh'
+    || method === 'workspace/codeLens/refresh'
+  ) {
+    return JSON.stringify({ jsonrpc: '2.0', id, result: null })
+  }
+
+  return null
+}
+
 /**
  * Build a stateful frame-worker message processor.
  *
@@ -395,6 +459,11 @@ export function createWorkerProcessor(options, post, onShutdown = () => {}) {
         // this thread may parse them - so the ids are reported here.
         const answered = answeredIdOf(payload)
         if (answered !== null) post({ type: 'answered', id: answered })
+        const autoReply = serverRequestReplyFor(payload)
+        if (autoReply !== null) {
+          post({ type: 'stdin', data: encodeFrame(autoReply) })
+          continue
+        }
         if (isInitAnswer) {
           if (awaitingRehandshake) {
             awaitingRehandshake = false

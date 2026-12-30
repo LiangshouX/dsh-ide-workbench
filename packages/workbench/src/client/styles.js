@@ -1956,6 +1956,7 @@ label.iwb-settings-title { cursor: pointer; }
 
 .iwb-modal-backdrop {
   position: absolute; inset: 0; background: var(--iwb-scrim); display: flex; align-items: center; justify-content: center; z-index: 50;
+  white-space: normal; line-height: 1.45;
 }
 /* A blocking confirmation has to be above the dialog it answers: the
    "unsaved changes" warning is raised while the project picker is still
@@ -2235,6 +2236,7 @@ label.iwb-settings-title { cursor: pointer; }
 .iwb-quick-backdrop {
   position: absolute; inset: 0; z-index: 70; background: var(--iwb-scrim);
   display: flex; align-items: flex-start; justify-content: center; padding-top: 8vh;
+  white-space: normal; line-height: 1.45;
 }
 .iwb-quick {
   width: min(680px, calc(100% - 32px)); max-height: 74%; display: flex; flex-direction: column;

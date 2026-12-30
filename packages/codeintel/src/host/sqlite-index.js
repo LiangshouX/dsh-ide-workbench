@@ -48,9 +48,13 @@ export function loadDatabaseSync() {
 
 const IGNORED_DIRS = new Set([
   '.git', 'node_modules', 'dist', 'build', 'out', 'target', '.next', '.nuxt',
-  '.turbo', '.cache', 'coverage', '.venv', 'venv', '__pycache__', '.mypy_cache',
-  '.pytest_cache', '.codegraph', '.idea', '.vscode', 'vendor', '.offline-stage',
-  '.render-tmp', 'bower_components',
+  '.turbo', '.cache', 'coverage', '.venv', 'venv', 'env', 'conda', 'envs',
+  '.pixi', '.tox', '.nox', '.eggs', 'site-packages', 'dist-packages',
+  '__pycache__', '.mypy_cache', '.pytest_cache', '.codegraph', '.idea', '.vscode',
+  '.gradle', '.mvn', 'cmake-build-debug', 'cmake-build-release', 'Pods', 'DerivedData',
+  'vendor', '.offline-stage', '.render-tmp', 'bower_components',
+  'logs', 'wandb', 'mlruns', 'datasets', 'checkpoints', 'artifacts',
+  'third_party', '3rdparty', 'external', 'tmp', 'temp',
 ])
 
 const EXTENSION_LANG = new Map([
@@ -77,6 +81,9 @@ const EXTENSION_LANG = new Map([
 ])
 
 const MAX_INDEXED_FILES = 2500
+const MAX_VISITED_ENTRIES = 25_000
+const MAX_SCAN_DEPTH = 12
+const MAX_REF_SCAN_MS = 1200
 const MAX_FILE_BYTES = 512 * 1024
 const SYNC_SLICE_FILES = 35
 const SYNC_TTL_MS = 12_000
@@ -444,15 +451,20 @@ export function extractFileStructure(content, lang) {
 }
 
 /**
- * Walk `rootDir` up to `MAX_INDEXED_FILES` supported source files.
+ * Walk `rootDir` breadth-first up to `MAX_INDEXED_FILES` supported source files
+ * and `MAX_VISITED_ENTRIES` total directory entries so shallow top-level source
+ * packages across multi-project workspace roots are indexed evenly without
+ * stalling the host main thread on 100k+ dataset/virtualenv files.
  * @param {string} rootDir
  * @returns {Array<{ absPath: string, relPath: string, lang: string, mtimeMs: number, size: number }>}
  */
-function scanWorkspaceFiles(rootDir) {
+export function scanWorkspaceFiles(rootDir, maxFiles = MAX_INDEXED_FILES) {
   const results = []
-  const stack = [resolve(rootDir)]
-  while (stack.length > 0 && results.length < MAX_INDEXED_FILES) {
-    const dir = stack.pop()
+  const queue = [{ dir: resolve(rootDir), depth: 0 }]
+  let head = 0
+  let visitedEntries = 0
+  while (head < queue.length && results.length < maxFiles && visitedEntries < MAX_VISITED_ENTRIES) {
+    const { dir, depth } = queue[head++]
     let entries
     try {
       entries = readdirSync(dir, { withFileTypes: true })
@@ -460,11 +472,12 @@ function scanWorkspaceFiles(rootDir) {
       continue
     }
     for (const entry of entries) {
-      if (results.length >= MAX_INDEXED_FILES) break
+      visitedEntries += 1
+      if (results.length >= maxFiles || visitedEntries >= MAX_VISITED_ENTRIES) break
       const name = entry.name
       if (entry.isDirectory()) {
-        if (IGNORED_DIRS.has(name) || name.startsWith('.')) continue
-        stack.push(join(dir, name))
+        if (depth >= MAX_SCAN_DEPTH || IGNORED_DIRS.has(name) || name.startsWith('.')) continue
+        queue.push({ dir: join(dir, name), depth: depth + 1 })
         continue
       }
       if (!entry.isFile()) continue
@@ -666,6 +679,7 @@ export class SqliteCodeIndex {
       dbFile,
       lastSyncAt: 0,
       syncing: null,
+      abortGen: 0,
       fileCount,
       symbolCount,
     }
@@ -693,8 +707,9 @@ export class SqliteCodeIndex {
     if (slot.lastSyncAt > 0 && now - slot.lastSyncAt < SYNC_TTL_MS) {
       return slot
     }
-    const run = this.#syncNativeIncremental(slot).finally(() => {
-      slot.syncing = null
+    const gen = slot.abortGen
+    const run = this.#syncNativeIncremental(slot, gen).finally(() => {
+      if (slot.syncing === run) slot.syncing = null
     })
     slot.syncing = run
     if (awaitInitial && slot.fileCount === 0) {
@@ -704,13 +719,36 @@ export class SqliteCodeIndex {
   }
 
   /**
+   * Immediately abort any in-flight native SQLite incremental sync for `root`
+   * (or sub-projects inside `root`).
+   * @param {string} [root]
+   */
+  cancel(root = '') {
+    if (!root) {
+      for (const slot of this.#nativeStores.values()) {
+        slot.abortGen = (slot.abortGen ?? 0) + 1
+      }
+      return
+    }
+    const target = resolve(root)
+    for (const slot of this.#nativeStores.values()) {
+      if (isInsideRoot(slot.root, target) || isInsideRoot(target, slot.root)) {
+        slot.abortGen = (slot.abortGen ?? 0) + 1
+      }
+    }
+  }
+
+  /**
    * Incremental `(mtime_ms, size)` delta sync sliced across the event loop.
    * @param {object} slot
+   * @param {number} [gen]
    */
-  async #syncNativeIncremental(slot) {
-    if (this.#closed) return
+  async #syncNativeIncremental(slot, gen = slot.abortGen) {
+    const aborted = () => this.#closed || slot.abortGen !== gen
+    if (aborted()) return
     const { db, root } = slot
     const scanned = scanWorkspaceFiles(root)
+    if (aborted()) return
     let existingRows = []
     try {
       existingRows = db.prepare('SELECT rel_path, mtime_ms, size FROM files').all()
@@ -750,7 +788,7 @@ export class SqliteCodeIndex {
     )
     const insertImpStmt = db.prepare('INSERT INTO imports (rel_path, symbol, from_spec, line) VALUES (?, ?, ?, ?)')
 
-    if (removed.length > 0 && !this.#closed) {
+    if (removed.length > 0 && !aborted()) {
       try {
         db.exec('BEGIN IMMEDIATE')
         for (const relPath of removed) {
@@ -765,10 +803,11 @@ export class SqliteCodeIndex {
     }
 
     for (let offset = 0; offset < dirty.length; offset += SYNC_SLICE_FILES) {
-      if (this.#closed) return
+      if (aborted()) return
       const slice = dirty.slice(offset, offset + SYNC_SLICE_FILES)
       const parsedBatch = []
       for (const item of slice) {
+        if (aborted()) return
         try {
           const content = readFileSync(item.absPath, 'utf8')
           const extracted = extractFileStructure(content, item.lang)
@@ -777,7 +816,7 @@ export class SqliteCodeIndex {
           // Skip unreadable files cleanly.
         }
       }
-      if (this.#closed) return
+      if (aborted()) return
       try {
         db.exec('BEGIN IMMEDIATE')
         for (const { item, extracted } of parsedBatch) {
@@ -810,7 +849,7 @@ export class SqliteCodeIndex {
       }
     }
 
-    if (!this.#closed) {
+    if (!aborted()) {
       try {
         slot.fileCount = Number(db.prepare('SELECT COUNT(*) AS c FROM files').get()?.c ?? 0)
         slot.symbolCount = Number(db.prepare('SELECT COUNT(*) AS c FROM symbols').get()?.c ?? 0)
@@ -1174,8 +1213,9 @@ export class SqliteCodeIndex {
       return items
     }
 
+    const refScanStarted = Date.now()
     for (const relPath of trackedFiles) {
-      if (items.length >= 150) break
+      if (items.length >= 150 || Date.now() - refScanStarted > MAX_REF_SCAN_MS) break
       const absPath = resolve(absRoot, relPath)
       if (!isInsideRoot(absPath, absRoot)) continue
       let content

@@ -14,7 +14,8 @@ import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import React from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
-import { SqliteCodeIndex } from '../src/host/sqlite-index.js'
+import { SqliteCodeIndex, scanWorkspaceFiles } from '../src/host/sqlite-index.js'
+import { serverRequestReplyFor } from '../src/host/lsp-worker.js'
 
 const pkgRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 
@@ -31,7 +32,8 @@ async function loadClientBundle() {
       stdin: {
         contents: `
 export { CodeIntelStore } from './src/client/store.js'
-export { LspStatus, LspDiagnosticsModal, showReconnectButton } from './src/client/status.jsx'
+export { LspStatus, LspDiagnosticsModal, diagnosticReasonTone, formatDiagnosticReason, showCancelButton, showReconnectButton } from './src/client/status.jsx'
+export { ensurePooledLspClient, abortActiveClientConnections } from './src/client/lsp-session.js'
 export { CodeIntelSettings } from './src/client/settings.jsx'
 export { SearchPopup } from './src/client/SearchPopup.jsx'
 export { zh, en } from './src/client/i18n.js'
@@ -356,6 +358,26 @@ test('UX-CI-03: LspDiagnosticsModal renders structured diagnostic card, suppress
   assert.match(html, /按需启用/, 'displays human-readable project index policy badge alongside project path')
   assert.match(html, /CodeGraph 已就绪/, 'surfaces local SQLite / CodeGraph cold index readiness')
 
+  // Idle hibernation reason is localized in zh, uses calm info tone (never alarming error red), and wraps cleanly without inheriting statusbar nowrap
+  store.patch('lsp', {
+    state: 'suspended',
+    languageId: 'python',
+    detail: 'the language server was released to reclaim memory after a period of inactivity (this is not a failure)',
+  })
+  const suspendedHtml = renderToStaticMarkup(React.createElement(mod.LspDiagnosticsModal, {
+    store,
+    state: store.state,
+    onClose: () => {},
+  }))
+  assert.match(suspendedHtml, /iwb-reason-info/, 'uses calm info tone for intentional idle sleep')
+  assert.doesNotMatch(suspendedHtml, /iwb-reason-error/, 'never paints intentional idle sleep in error red')
+  assert.match(suspendedHtml, /自动休眠并释放内存/, 'localizes idle hibernation detail in zh UI')
+  assert.match(suspendedHtml, />Python<\/code>/, 'renders canonical language brand casing in state row')
+
+  const stylesSrc = await readFile(join(pkgRoot, 'src/client/styles.js'), 'utf8')
+  assert.match(stylesSrc, /\.iwb-lsp-diagnostics\s*\{[^}]*white-space:\s*normal/, 'resets inherited statusbar white-space: nowrap on LspDiagnosticsModal')
+  assert.match(stylesSrc, /\.iwb-lsp-diag-reason-box\s*\{[^}]*overflow-wrap:\s*anywhere/, 'wraps long reason strings strictly inside the diagnostic card')
+
   store.dispose()
 })
 
@@ -398,5 +420,232 @@ test('UX-CI-04: codeintel stylesheet never clobbers workbench .iwb-settings / .i
 
   store.dispose()
 })
+
+test('UX-CI-05: eliminates TDZ stuck rebuilding label, guarantees atomic stop-indexing safety, answers workspace/configuration openFilesOnly, and bounds SQLite scan', async () => {
+  const mod = await loadClientBundle()
+  const t = key => mod.zh[key] ?? key
+  const workspaceRoot = 'D:\\Code\\Python\\REME-WORKPLACE'
+  const subProjectRoot = 'D:\\Code\\Python\\REME-WORKPLACE\\ReMe'
+
+  // 1. serverRequestReplyFor answers workspace/configuration with openFilesOnly for basedpyright
+  const configReplyRaw = serverRequestReplyFor(JSON.stringify({
+    jsonrpc: '2.0',
+    id: 42,
+    method: 'workspace/configuration',
+    params: {
+      items: [
+        { section: 'basedpyright.analysis' },
+        { section: 'python' },
+        { section: 'other' },
+      ],
+    },
+  }))
+  assert.ok(configReplyRaw !== null, 'synthesizes reply for workspace/configuration')
+  const configReply = JSON.parse(configReplyRaw)
+  assert.equal(configReply.id, 42)
+  assert.equal(configReply.result[0].diagnosticMode, 'openFilesOnly')
+  assert.ok(Array.isArray(configReply.result[0].exclude) && configReply.result[0].exclude.includes('**/node_modules'))
+  assert.equal(configReply.result[1].analysis.diagnosticMode, 'openFilesOnly')
+  assert.deepEqual(configReply.result[2], {})
+
+  const progressReplyRaw = serverRequestReplyFor(JSON.stringify({
+    jsonrpc: '2.0',
+    id: 'p-1',
+    method: 'window/workDoneProgress/create',
+    params: { token: 'idx-1' },
+  }))
+  assert.deepEqual(JSON.parse(progressReplyRaw), { jsonrpc: '2.0', id: 'p-1', result: null })
+
+  // 2. Pooled restartLsp() never hits TDZ ReferenceError and never leaves dual status labels
+  const rpcCalls = []
+  let releaseShutdownGate = null
+  let blockNextShutdown = false
+  let hostState = 'building'
+
+  globalThis.__DSH_TRANSPORT__ = { streamBaseUrl: 'http://localhost/rpc' }
+  const originalFetch = globalThis.fetch
+  globalThis.fetch = async (url, init) => {
+    const body = init?.body ? JSON.parse(init.body) : {}
+    const method = String(url).split('/').pop()
+    rpcCalls.push({ method, body })
+    if (method === 'lsp.shutdown' && blockNextShutdown) {
+      blockNextShutdown = false
+      await new Promise(resolveGate => { releaseShutdownGate = resolveGate })
+    }
+    if (method === 'lsp.cancelIndex') {
+      hostState = 'cancelled'
+      return { ok: true, status: 200, async json() { return { ok: true, value: { state: 'cancelled' } } } }
+    }
+    if (method === 'lsp.status') {
+      return {
+        ok: true,
+        status: 200,
+        async json() {
+          return {
+            ok: true,
+            value: {
+              enabled: true,
+              state: hostState,
+              languageId: 'python',
+              cancellable: hostState === 'building',
+              buildingProgram: hostState === 'building',
+              consecutiveFailures: 0,
+              consecutiveTimeouts: 0,
+            },
+          }
+        },
+      }
+    }
+    if (method === 'lsp.resources') {
+      return {
+        ok: true,
+        status: 200,
+        async json() {
+          return { ok: true, value: { totalBytes: 16 * 1024 ** 3, freeBytes: 8 * 1024 ** 3, decision: 'ok', canIndex: true, languageId: 'python' } }
+        },
+      }
+    }
+    return { ok: true, status: 200, async json() { return { ok: true, value: { servers: [] } } } }
+  }
+
+  try {
+    const contract = {
+      version: 1,
+      host: {
+        getProjectRoot: () => workspaceRoot,
+        getScopeRoot: () => workspaceRoot,
+        onProjectChanged: () => () => {},
+      },
+      editor: {
+        getActiveDocument: () => ({ path: `${subProjectRoot}\\judge.py`, languageId: 'python' }),
+        reveal: () => {},
+        onDispose: () => () => {},
+      },
+    }
+
+    const store = new mod.CodeIntelStore({ contract, t })
+    store.attachContract(contract)
+    store.set({
+      root: workspaceRoot,
+      settings: { lsp: { enabled: true, workspaceDefaults: { [workspaceRoot]: 'build' } } },
+      lsp: { ...store.state.lsp, enabled: true, state: 'ready', rebuilding: false },
+    })
+    store.activeFileScope = { scopeRoot: subProjectRoot, poolLanguage: 'python' }
+
+    // Pooled restartLsp completes cleanly without throwing TDZ ReferenceError and clears rebuilding: false
+    hostState = 'ready'
+    await assert.doesNotReject(() => store.restartLsp())
+    assert.equal(store.state.lsp.rebuilding, false, 'clears rebuilding flag after pooled restartLsp')
+
+    // Even if rebuilding=true and state=idle/workspaceOff or state=ready simultaneously, LspStatus NEVER renders two .iwb-lsp-status-label spans
+    store.set({
+      root: workspaceRoot,
+      settings: { lsp: { enabled: true, workspaceDefaults: { [workspaceRoot]: 'conservative' } } },
+      lsp: { ...store.state.lsp, enabled: true, state: 'idle', rebuilding: true },
+    })
+    const offHtml = renderToStaticMarkup(React.createElement(mod.LspStatus, { store, state: store.state }))
+    assert.equal((offHtml.match(/iwb-lsp-status-label/g) ?? []).length, 1, 'renders strictly a single status label span')
+    assert.match(offHtml, /本项目未开启/, 'shows project disabled state')
+    assert.doesNotMatch(offHtml, /正在重建索引/, 'never appends stuck rebuilding text next to workspaceOff')
+
+    store.set({
+      root: workspaceRoot,
+      settings: { lsp: { enabled: true, workspaceDefaults: { [workspaceRoot]: 'build' } } },
+      lsp: { ...store.state.lsp, enabled: true, state: 'ready', rebuilding: true },
+    })
+    const rebuildingOnlyHtml = renderToStaticMarkup(React.createElement(mod.LspStatus, { store, state: store.state }))
+    assert.equal((rebuildingOnlyHtml.match(/iwb-lsp-status-label/g) ?? []).length, 1, 'renders strictly one label during rebuild')
+    assert.doesNotMatch(rebuildingOnlyHtml, /语义分析：就绪/, 'never renders ready and rebuilding side-by-side')
+    assert.match(rebuildingOnlyHtml, /正在重建索引/, 'shows rebuilding state cleanly')
+
+    store.set({
+      root: workspaceRoot,
+      settings: { lsp: { enabled: true, workspaceDefaults: { [workspaceRoot]: 'build' } } },
+      lsp: { ...store.state.lsp, enabled: true, state: 'ready', rebuilding: false, buildingProgram: true, cancellable: true },
+    })
+    assert.equal(mod.showCancelButton('ready', true), false, 'preserves 2-arg contract when buildingProgram is omitted')
+    assert.equal(mod.showCancelButton('ready', true, true), true, 'exposes [停止索引] when ready session is still buildingProgram beyond threshold')
+    const readyBuildingHtml = renderToStaticMarkup(React.createElement(mod.LspStatus, { store, state: store.state }))
+    assert.equal((readyBuildingHtml.match(/iwb-lsp-status-label/g) ?? []).length, 1)
+    assert.match(readyBuildingHtml, /停止索引/, 'renders [停止索引] button while background program index is still running')
+
+    // Immediate [停止索引] is also available inside LspDiagnosticsModal even before the 60s status-bar threshold
+    store.patch('lsp', { state: 'building', cancellable: false, buildingProgram: true })
+    const diagHtml = renderToStaticMarkup(React.createElement(mod.LspDiagnosticsModal, {
+      store,
+      state: store.state,
+      onClose: () => {},
+    }))
+    assert.match(diagHtml, /停止索引/, 'LspDiagnosticsModal exposes immediate [停止索引] button before 60s threshold')
+
+    // 3. Atomic mid-flight cancellation: cancelling while restartLsp is awaiting shutdown aborts late lsp.start and suppresses silent auto-respawn
+    rpcCalls.length = 0
+    blockNextShutdown = true
+    hostState = 'building'
+    const inflightRestart = store.restartLsp()
+    await new Promise(r => setTimeout(r, 20))
+    assert.equal(store.state.lsp.rebuilding, true)
+
+    const cancelPromise = store.cancelLspIndex()
+    assert.equal(store.state.lsp.rebuilding, false, 'cancelLspIndex immediately clears rebuilding')
+    if (releaseShutdownGate) releaseShutdownGate()
+    await Promise.all([inflightRestart, cancelPromise])
+
+    assert.equal(rpcCalls.some(c => c.method === 'lsp.start'), false, 'aborted in-flight restartLsp never spawns a late lsp.start after cancel')
+    const cancelledRoots = rpcCalls.filter(c => c.method === 'lsp.cancelIndex').map(c => c.body.root)
+    assert.ok(cancelledRoots.includes(workspaceRoot), 'cancels workspace root')
+    assert.ok(cancelledRoots.includes(subProjectRoot), 'cancels pooled sub-project scopeRoot')
+    assert.equal(store.state.lsp.state, 'cancelled')
+    assert.equal(store.state.lsp.cancelling, false)
+    assert.equal(store.state.lsp.rebuilding, false)
+
+    const cancelledHtml = renderToStaticMarkup(React.createElement(mod.LspStatus, { store, state: store.state }))
+    assert.equal((cancelledHtml.match(/iwb-lsp-status-label/g) ?? []).length, 1)
+    assert.match(cancelledHtml, /已停止索引（基础模式）/)
+    assert.match(cancelledHtml, /重新建立索引|重新连接/)
+
+    // Tab focus / dwell auto-start must NOT silently respawn a session-cancelled root
+    rpcCalls.length = 0
+    await store.ensureActiveFileLsp()
+    assert.equal(rpcCalls.some(c => c.method === 'lsp.start'), false, 'does not silently auto-respawn after explicit Stop Indexing')
+
+    // Explicit user click on [重新连接] / [重新建立索引] lifts the session cancel fence and starts LSP cleanly
+    hostState = 'ready'
+    await store.reconnectLsp()
+    assert.equal(rpcCalls.some(c => c.method === 'lsp.start'), true, 'explicit reconnect/rebuild resumes indexing cleanly')
+    assert.equal(store.state.lsp.rebuilding, false, 'clears rebuilding flag after resume')
+
+    mod.abortActiveClientConnections()
+    store.dispose()
+  } finally {
+    delete globalThis.__DSH_TRANSPORT__
+    globalThis.fetch = originalFetch
+  }
+
+  // 4. SqliteCodeIndex BFS scan bounds and cancel() aborts in-flight incremental sync
+  const tempRoot = await mkdtemp(join(tmpdir(), 'dsh-ux-scale-'))
+  const index = new SqliteCodeIndex({ cacheBaseDir: join(tempRoot, '.cache') })
+  try {
+    await mkdir(join(tempRoot, 'subA'), { recursive: true })
+    await mkdir(join(tempRoot, 'subB'), { recursive: true })
+    await mkdir(join(tempRoot, 'datasets'), { recursive: true })
+    await writeFile(join(tempRoot, 'subA', 'a.py'), 'def alpha():\n    return 1\n', 'utf8')
+    await writeFile(join(tempRoot, 'subB', 'b.py'), 'def beta():\n    return 2\n', 'utf8')
+    await writeFile(join(tempRoot, 'datasets', 'ignored_dump.py'), 'def huge():\n    return 0\n', 'utf8')
+
+    const scanned = scanWorkspaceFiles(tempRoot, 10)
+    const relPaths = scanned.map(s => s.relPath)
+    assert.ok(relPaths.includes('subA/a.py') && relPaths.includes('subB/b.py'), 'BFS visits sibling sub-projects evenly')
+    assert.ok(!relPaths.some(p => p.startsWith('datasets/')), 'skips excluded heavy datasets directory')
+
+    const syncPromise = index.ensureNativeSynced(tempRoot, { force: true, awaitInitial: false })
+    index.cancel(tempRoot)
+    await assert.doesNotReject(async () => { await syncPromise })
+  } finally {
+    index.close()
+    await rm(tempRoot, { recursive: true, force: true })
+  }
+})
+
 
 

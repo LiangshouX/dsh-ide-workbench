@@ -12,7 +12,8 @@
 
 - **零内存常驻持久化冷索引（`SqliteCodeIndex`）**：基于 Node 原生 `node:sqlite` 自动维护增量符号定义、文档注释、导入关系与引用索引（`<profile>/dsh-codeintel/sqlite-index/`），并在检测到项目内 `.codegraph/codegraph.db` 时优先以只读短连接（400ms 空闲自动释放句柄，零 WAL 锁竞争）直接复用 AST 调用图谱。即使 0 台语言服务器运行，也能毫秒级响应定义跳转、引用查找、前缀补全与文档悬停。
 - **单槽聚焦激活与多会话 $O(1)$ 复用**：同工作区多会话共享唯一 `CodeIntelStore` 与热连接（消除 $n \times m$ 重复实例开销）；打开 Markdown/JSON/欢迎页或快速划过文件树（`< 450ms` 防抖）零 LSP 启动，仅在实际驻留阅读或编辑代码时按子工程作用域（`lsp.resolveFileScope`）精准唤醒当前焦点语言服务，后台非焦点语言服务空闲后优雅休眠。
-- **三区迟滞内存泄压阀与 LSP 3.17 重握手自愈**：将内存治理升级为 Green / Yellow / Red 三区迟滞状态机（红区连续 3 次采样确认后才按后台 → 空闲 → 焦点顺序渐进休眠，杜绝紧内存机器上的“启动即自杀”断连循环）；Worker 层内置严格的 `initialize → InitializeResult → initialized → didOpen` 重握手门控队列，休眠唤醒对编辑器完全透明。
+- **三区迟滞内存泄压阀与 LSP 3.17 重握手自愈**：将内存治理升级为 Green / Yellow / Red 三区迟滞状态机（红区连续 3 次采样确认后才按后台 → 空闲 → 焦点顺序渐进休眠，杜绝紧内存机器上的“启动即自杀”断连循环）；Worker 层内置严格的 `initialize → InitializeResult → initialized → didOpen` 重握手门控队列与服务端 `workspace/configuration` 自动应答（为 `basedpyright` 下发 `diagnosticMode: "openFilesOnly"` 与大目录排除规则，避免多工程工作区根全盘阻塞扫描），并为 Node/JVM 语言服务注入硬性堆上限护栏。
+- **原子级多槽位「停止索引」与单一真源状态栏**：点击「停止索引」或停用项目索引时，通过代数栅栏（Generation Fence）原子中止飞行中重建请求、断开客户端自动重连通道、树状清理主工程与子工程语言服务进程（Windows `taskkill /T`）及后台 SQLite 增量同步分片，并在当前会话内抑制切换标签页静默拉起；状态栏统一为单一状态真源（彻底消除「已就绪 / 未开启」与「正在重建索引…」并排残留）。
 
 ### 三源融合「查找用法（语义）」与实时诊断重构
 

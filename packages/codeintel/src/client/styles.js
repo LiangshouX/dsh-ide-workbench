@@ -595,6 +595,7 @@ export const CSS = `
 
 :where(.iwb-modal-backdrop) {
   position: absolute; inset: 0; background: var(--iwb-scrim); display: flex; align-items: center; justify-content: center; z-index: 50;
+  white-space: normal; line-height: 1.45;
 }
 
 /* A blocking confirmation has to be above the dialog it answers: the
@@ -659,6 +660,7 @@ export const CSS = `
   position: absolute; right: 14px; bottom: 34px; max-width: 420px; padding: 9px 12px; border-radius: 8px;
   border: 1px solid var(--iwb-border-crisp, var(--iwb-border-strong)); background: var(--iwb-elevated, var(--iwb-overlay));
   box-shadow: var(--iwb-popover-shadow); font-size: 12px; z-index: 60; display: flex; gap: 8px; align-items: flex-start;
+  white-space: normal; line-height: 1.45;
 }
 
 :where(.iwb-toast.iwb-error) { border-color: rgba(226, 104, 111, .55); }
@@ -697,7 +699,7 @@ export const CSS = `
 
 :where(.iwb-search-error) { padding: 12px; color: var(--iwb-error); font-size: 12px; white-space: pre-wrap; }
 
-:where(.iwb-quick-backdrop) { position: absolute; inset: 0; z-index: 70; background: var(--iwb-scrim); display: flex; align-items: flex-start; justify-content: center; padding-top: 8vh; }
+:where(.iwb-quick-backdrop) { position: absolute; inset: 0; z-index: 70; background: var(--iwb-scrim); display: flex; align-items: flex-start; justify-content: center; padding-top: 8vh; white-space: normal; line-height: 1.45; }
 
 :where(.iwb-quick) {
   width: min(680px, calc(100% - 32px)); max-height: 74%; display: flex; flex-direction: column;
@@ -1224,21 +1226,26 @@ export const CSS = `
 }
 
 /* ── semantic diagnostics panel (MEM-03) ───────────────────────────────── */
+/* Note: CodeIntel overlays mount inside the statusbar slot (.iwb-statusbar),
+   which declares "white-space: nowrap; line-height: 1". Reset both explicitly
+   so multi-line diagnostic cards, paths, and reason callouts wrap cleanly. */
 .iwb-lsp-diag-backdrop {
-  position: fixed;
+  position: absolute;
   inset: 0;
   z-index: 98;
   background: var(--iwb-scrim, light-dark(rgba(15, 23, 42, .26), rgba(0, 0, 0, .56)));
   display: flex;
   align-items: center;
   justify-content: center;
-  padding: 20px;
+  padding: 18px;
+  white-space: normal;
+  line-height: 1.45;
 }
 
 .iwb-modal.iwb-lsp-diagnostics,
 .iwb-lsp-diagnostics {
-  width: min(500px, calc(100vw - 36px));
-  max-height: min(82vh, 620px);
+  width: min(520px, calc(100% - 28px));
+  max-height: min(84%, 640px);
   display: flex;
   flex-direction: column;
   padding: 0;
@@ -1248,6 +1255,8 @@ export const CSS = `
   color: var(--iwb-fg);
   box-shadow: var(--iwb-popover-shadow, 0 20px 46px -10px rgba(15, 23, 42, .2));
   font-family: var(--iwb-font);
+  white-space: normal;
+  line-height: 1.45;
   overflow: hidden;
 }
 
@@ -1256,8 +1265,9 @@ export const CSS = `
   align-items: center;
   justify-content: space-between;
   gap: 12px;
-  padding: 14px 16px 12px 18px;
+  padding: 13px 16px 12px 18px;
   border-bottom: 1px solid var(--iwb-border-subtle, light-dark(#e5e8ef, #282d37));
+  background: var(--iwb-elevated, light-dark(#ffffff, #1d2129));
 }
 
 .iwb-lsp-diag-title-group {
@@ -1301,8 +1311,9 @@ export const CSS = `
 .iwb-lsp-diagnostics-body {
   flex: 1 1 auto;
   min-height: 0;
+  overflow-x: hidden;
   overflow-y: auto;
-  padding: 14px 18px;
+  padding: 15px 18px;
   display: flex;
   flex-direction: column;
   gap: 12px;
@@ -1311,34 +1322,35 @@ export const CSS = `
 .iwb-lsp-diag-card {
   display: flex;
   flex-direction: column;
-  border-radius: 9px;
-  border: 1px solid var(--iwb-border-subtle, light-dark(#e5e8ef, #282d37));
-  background: var(--iwb-canvas-subtle, light-dark(#f7f9fb, #161920));
-  padding: 2px 14px;
+  width: 100%;
+  min-width: 0;
+  border-radius: 10px;
+  border: 1px solid var(--iwb-border-crisp, light-dark(#d8dee8, #303744));
+  background: var(--iwb-card-fill, light-dark(#ffffff, #1b1f27));
+  box-shadow: light-dark(0 1px 2px rgba(15, 23, 42, .03), none);
+  padding: 0;
+  overflow: hidden;
 }
 
 .iwb-lsp-diag-row {
   display: grid;
-  grid-template-columns: 112px minmax(0, 1fr);
-  align-items: center;
-  gap: 12px;
-  padding: 9px 0;
-  border-bottom: 1px solid var(--iwb-border-subtle, light-dark(#e5e8ef, #282d37));
+  grid-template-columns: 116px minmax(0, 1fr);
+  align-items: stretch;
+  gap: 0;
+  min-width: 0;
+  border-bottom: 1px solid var(--iwb-border-subtle, light-dark(#eaeef4, #262c36));
 }
 
 .iwb-lsp-diag-row:last-child {
   border-bottom: 0;
 }
 
-.iwb-lsp-diag-row-top {
-  align-items: flex-start;
-}
-
-.iwb-lsp-diag-row-top .iwb-lsp-diag-label {
-  padding-top: 2px;
-}
-
 .iwb-lsp-diag-label {
+  display: flex;
+  align-items: center;
+  padding: 9px 13px;
+  background: var(--iwb-canvas-subtle, light-dark(#f6f8fb, #15181f));
+  border-right: 1px solid var(--iwb-border-subtle, light-dark(#eaeef4, #262c36));
   color: var(--iwb-ink-2, light-dark(#4b5563, #9ca3af));
   font-size: 12px;
   font-weight: 500;
@@ -1346,11 +1358,22 @@ export const CSS = `
   white-space: nowrap;
 }
 
+.iwb-lsp-diag-row-top .iwb-lsp-diag-label {
+  align-items: flex-start;
+  padding-top: 10.5px;
+}
+
 .iwb-lsp-diag-value {
+  display: flex;
+  align-items: center;
   min-width: 0;
+  max-width: 100%;
+  padding: 9px 14px;
   color: var(--iwb-fg);
   font-size: 12.5px;
-  line-height: 1.45;
+  line-height: 1.5;
+  white-space: normal;
+  overflow-wrap: anywhere;
   word-break: break-word;
   user-select: text;
 }
@@ -1365,7 +1388,9 @@ export const CSS = `
 .iwb-lsp-diag-stack {
   display: flex;
   flex-direction: column;
-  gap: 4px;
+  align-items: flex-start;
+  justify-content: center;
+  gap: 3px;
 }
 
 .iwb-lsp-diag-num {
@@ -1376,7 +1401,9 @@ export const CSS = `
 .iwb-lsp-diag-subtext {
   font-size: 11.5px;
   color: var(--iwb-ink-3, light-dark(#6b7280, #8a93a1));
-  line-height: 1.4;
+  line-height: 1.45;
+  white-space: normal;
+  overflow-wrap: anywhere;
 }
 
 .iwb-lsp-diag-status-pill,
@@ -1384,21 +1411,22 @@ export const CSS = `
   display: inline-flex;
   align-items: center;
   gap: 5px;
-  height: 20px;
-  padding: 0 8px;
+  height: 21px;
+  padding: 0 8.5px;
   border-radius: 999px;
   corner-shape: round;
   font-size: 11.5px;
   font-weight: 600;
   line-height: 1;
+  white-space: nowrap;
   border: 1px solid var(--iwb-border-crisp, light-dark(#d4d9e2, #363d4a));
-  background: var(--iwb-elevated, light-dark(#ffffff, #222730));
+  background: var(--iwb-canvas-subtle, light-dark(#f3f5f8, #222730));
   color: var(--iwb-ink-2);
 }
 
 .iwb-lsp-diag-subbadge {
   height: 19px;
-  padding: 0 7px;
+  padding: 0 7.5px;
   font-size: 11px;
   font-weight: 500;
 }
@@ -1442,13 +1470,14 @@ export const CSS = `
 .iwb-lsp-diag-code-chip {
   display: inline-flex;
   align-items: center;
-  height: 19px;
-  padding: 0 6px;
+  height: 20px;
+  padding: 0 6.5px;
   border-radius: 5px;
   font-family: var(--iwb-mono);
   font-size: 11px;
-  background: var(--iwb-elevated, light-dark(#ffffff, #222730));
-  border: 1px solid var(--iwb-border-subtle, light-dark(#e5e8ef, #2c3340));
+  white-space: nowrap;
+  background: var(--iwb-canvas-subtle, light-dark(#f4f6f9, #222730));
+  border: 1px solid var(--iwb-border-subtle, light-dark(#e2e7ef, #2c3340));
   color: var(--iwb-fg);
 }
 
@@ -1458,21 +1487,55 @@ export const CSS = `
 
 .iwb-lsp-diag-path {
   display: block;
+  max-width: 100%;
   font-family: var(--iwb-mono);
   font-size: 11px;
   line-height: 1.45;
   color: var(--iwb-ink-2, light-dark(#4b5563, #9ca3af));
+  white-space: normal;
+  overflow-wrap: anywhere;
   word-break: break-all;
 }
 
 .iwb-lsp-diag-reason-box {
-  padding: 6px 9px;
-  border-radius: 6px;
-  font-size: 11.5px;
-  line-height: 1.5;
+  width: 100%;
+  max-width: 100%;
+  box-sizing: border-box;
+  padding: 6px 10px;
+  border-radius: 7px;
+  font-size: 12px;
+  line-height: 1.55;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+
+.iwb-lsp-diag-reason-box.iwb-reason-info {
+  color: var(--iwb-ink-2, light-dark(#374151, #cbd5e1));
+  background: var(--iwb-canvas-subtle, light-dark(#f6f8fb, #15181f));
+  border: 1px solid var(--iwb-border-subtle, light-dark(#e2e7ef, #282f3c));
+}
+
+.iwb-lsp-diag-reason-box.iwb-reason-warn {
+  color: light-dark(#92400e, #fcd34d);
+  background: light-dark(rgba(245, 158, 11, .08), rgba(251, 191, 36, .11));
+  border: 1px solid light-dark(rgba(245, 158, 11, .24), rgba(251, 191, 36, .26));
+}
+
+.iwb-lsp-diag-reason-box.iwb-reason-error {
   color: light-dark(#991b1b, #fca5a5);
-  background: light-dark(rgba(220, 38, 38, .07), rgba(248, 113, 113, .11));
+  background: light-dark(rgba(220, 38, 38, .06), rgba(248, 113, 113, .11));
   border: 1px solid light-dark(rgba(220, 38, 38, .2), rgba(248, 113, 113, .24));
+}
+
+@container ide-workbench (max-width: 460px) {
+  .iwb-lsp-diag-row {
+    grid-template-columns: 96px minmax(0, 1fr);
+  }
+  .iwb-lsp-diag-label,
+  .iwb-lsp-diag-value {
+    padding: 8px 10px;
+  }
 }
 
 .iwb-lsp-diag-log-section {
@@ -1541,11 +1604,11 @@ export const CSS = `
   background: color-mix(in srgb, var(--iwb-brand) 16%, transparent);
 }
 .iwb-toolchain-banner {
-  position: fixed;
-  right: 18px;
-  bottom: 38px;
+  position: absolute;
+  right: 16px;
+  bottom: 36px;
   z-index: 95;
-  width: min(380px, calc(100vw - 36px));
+  width: min(380px, calc(100% - 32px));
   background: var(--iwb-elevated);
   color: var(--iwb-fg);
   border: 1px solid var(--iwb-border-crisp);
@@ -1555,6 +1618,7 @@ export const CSS = `
   font-family: var(--iwb-font);
   font-size: 12px;
   line-height: 1.5;
+  white-space: normal;
   display: flex;
   flex-direction: column;
   gap: 7px;

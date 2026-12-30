@@ -124,7 +124,8 @@ const CLIENT_SESSION_PROBLEMS = ['failed', 'starting', 'idle']
  * @returns {boolean} true when the button is shown
  */
 export function showRebuildButton(viewKey, lsp = {}) {
-  if (lsp.rebuilding === true) return false
+  if (lsp.rebuilding === true || lsp.cancelling === true) return false
+  if (viewKey === 'rebuilding' || viewKey === 'cancelling') return false
   if (CLIENT_SESSION_PROBLEMS.includes(lsp.clientState)) return false
   return ['degraded', 'failed', 'cancelled', 'idle', 'suspended'].includes(viewKey)
 }
@@ -140,7 +141,7 @@ export function showRebuildButton(viewKey, lsp = {}) {
  * @returns {boolean} true when the button is shown
  */
 export function showReconnectButton(viewKey, clientState = '') {
-  if (viewKey === 'workspaceOff') return false
+  if (viewKey === 'workspaceOff' || viewKey === 'cancelling' || viewKey === 'rebuilding') return false
   if (viewKey === 'sessionFailed' || viewKey === 'sessionConnecting' || viewKey === 'sessionIdle') return true
   return CLIENT_SESSION_PROBLEMS.includes(clientState)
 }
@@ -153,10 +154,15 @@ export function showReconnectButton(viewKey, clientState = '') {
  * but the build it waits for can still be cancelled.
  * @param {string} hostState the state the host reports
  * @param {boolean} cancellable whether the host says the build may be cancelled
+ * @param {boolean} [buildingProgram] whether the host is still building its initial program after initialize
  * @returns {boolean} true when the button is shown
  */
-export function showCancelButton(hostState, cancellable) {
-  return cancellable === true && ['building', 'starting', 'restarting'].includes(hostState)
+export function showCancelButton(hostState, cancellable, buildingProgram = false) {
+  if (hostState === 'cancelling') return false
+  return cancellable === true && (
+    ['building', 'starting', 'restarting'].includes(hostState)
+    || (hostState === 'ready' && buildingProgram === true)
+  )
 }
 
 /**
@@ -282,6 +288,28 @@ export function lspStatusView(store, state) {
   }
   if (settingsLsp.enabled === false || lsp.enabled === false || current === 'disabled') {
     return { ...base, key: 'disabled', text: t('lsp.status.disabled'), tone: 'idle' }
+  }
+  if (lsp.cancelling === true || current === 'cancelling') {
+    return {
+      ...base,
+      key: 'cancelling',
+      text: label(t, 'lsp.status.cancelling', t('lsp.status.cancelled')),
+      tone: 'idle',
+    }
+  }
+  const isWorkspaceOff = current === 'workspaceOff'
+    || (current === 'idle' && (
+      (typeof store.lspWorkspaceDefault === 'function' && store.lspWorkspaceDefault(state?.root) === 'conservative')
+      || (typeof store.isProjectIndexPaused === 'function' && store.isProjectIndexPaused(state?.root))
+    ))
+  if (!isWorkspaceOff && lsp.rebuilding === true) {
+    return {
+      ...base,
+      key: 'rebuilding',
+      text: label(t, 'lsp.status.rebuilding', t('lsp.diagnostics.rebuilding')),
+      tone: 'warn',
+      action: 'diagnostics',
+    }
   }
   const clientState = typeof lsp.clientState === 'string' ? lsp.clientState : ''
   const clientDetail = typeof lsp.clientDetail === 'string' ? lsp.clientDetail : ''
@@ -482,7 +510,7 @@ export function LspStatus({ store, state, onOpenSettings, onOpenDiagnostics }) {
   const startedAt = typeof lsp.startedAt === 'number' ? lsp.startedAt : 0
   const cancellable = lsp.cancellable === true
     || (startedAt > 0 && Date.now() - startedAt > cancelAfter)
-  const showCancel = showCancelButton(lsp.state, cancellable)
+  const showCancel = lsp.cancelling !== true && showCancelButton(lsp.state, cancellable, lsp.buildingProgram === true)
   const showRebuild = showRebuildButton(view.key, lsp)
   const showReconnect = showReconnectButton(view.key, lsp.clientState)
   const tone = view.tone === 'ok' ? ' iwb-lsp-status-ready'
@@ -567,10 +595,73 @@ export function LspStatus({ store, state, onOpenSettings, onOpenDiagnostics }) {
           },
         }, label(t, 'common.cancel', 'Cancel'))
       : null,
-    lsp.rebuilding === true
-      ? React.createElement('span', { className: 'iwb-lsp-status-label' }, t('lsp.diagnostics.rebuilding'))
-      : null,
   )
+}
+
+const TRIVIAL_DIAGNOSTIC_DETAILS = new Set([
+  'ready', 'idle', 'ok', 'connected', 'starting', 'building', 'restarting',
+])
+
+/**
+ * Format or localize standard non-error lifecycle `detail` strings from the
+ * host while preserving arbitrary technical error messages verbatim.
+ * @param {string} rawDetail
+ * @param {Function} t
+ * @returns {string}
+ */
+export function formatDiagnosticReason(rawDetail, t) {
+  const trimmed = typeof rawDetail === 'string' ? rawDetail.trim() : ''
+  if (trimmed === '' || TRIVIAL_DIAGNOSTIC_DETAILS.has(trimmed.toLowerCase())) return ''
+  const isZh = typeof t === 'function' && t('lsp.diagnostics.title') === '语义分析诊断'
+  if (!isZh) return trimmed
+
+  const lower = trimmed.toLowerCase()
+  if (lower === 'cancelled' || lower === 'cancelling') {
+    return '已手动停止当前项目的语义索引构建（非故障，基础符号导航仍可用）。'
+  }
+  if (lower.startsWith('the language server was released to reclaim memory after a period of inactivity')) {
+    return '语言服务器因空闲已自动休眠并释放内存（非故障，编辑或查询代码时将自动唤醒）。'
+  }
+  if (lower.includes('focus-switch') || lower.includes('focus switch')) {
+    return '切换至其他语言后，后台语言服务器已自动休眠以节省内存（非故障）。'
+  }
+  const pressureMatch = trimmed.match(
+    /^the machine had (-?\d+) MB of memory left for the running language servers - below the (\d+) MB floor/i,
+  )
+  if (pressureMatch !== null) {
+    return `系统安全可用余量（${pressureMatch[1]} MB）低于保护阈值（${pressureMatch[2]} MB），已自动休眠低优先级语言服务器释放内存（非故障）。`
+  }
+  return trimmed
+}
+
+/**
+ * Pick a calm info/warn/error visual tone for the diagnostics Reason callout
+ * so intentional idle sleep or manual stop is never painted in alarming red.
+ * @param {string} rawDetail
+ * @param {string} current
+ * @param {string} viewTone
+ * @param {number} [failures]
+ * @param {number} [timeouts]
+ * @returns {'info' | 'warn' | 'error'}
+ */
+export function diagnosticReasonTone(rawDetail, current, viewTone, failures = 0, timeouts = 0) {
+  const lower = typeof rawDetail === 'string' ? rawDetail.toLowerCase() : ''
+  if (
+    lower.includes('(this is not a failure)')
+    || lower.startsWith('the language server was released to reclaim memory')
+    || lower === 'cancelled'
+    || lower === 'cancelling'
+    || lower.includes('focus-switch')
+  ) {
+    return 'info'
+  }
+  if (viewTone === 'error' || current === 'failed' || current === 'crashed' || failures > 0) {
+    return 'error'
+  }
+  if (viewTone === 'warn' || current === 'degraded' || timeouts > 0) {
+    return 'warn'
+  }
+  return 'info'
 }
 
 /**
@@ -626,9 +717,8 @@ export function LspDiagnosticsModal({ store, state, onOpenSettings, onClose }) {
 
   // Suppress trivial state-echo strings ("ready", "idle", "ok") in the failure/reason row
   const rawDetail = typeof lsp.detail === 'string' ? lsp.detail.trim() : ''
-  const meaningfulReason = rawDetail !== '' && !['ready', 'idle', 'ok', 'connected'].includes(rawDetail.toLowerCase())
-    ? rawDetail
-    : ''
+  const meaningfulReason = formatDiagnosticReason(rawDetail, t)
+  const reasonTone = diagnosticReasonTone(rawDetail, current, view.tone, failures, timeouts)
 
   const sqlite = state?.sqliteIndex
   const coldReady = sqlite?.available === true && (Number(sqlite.symbolCount) > 0 || Number(sqlite.fileCount) > 0)
@@ -643,7 +733,7 @@ export function LspDiagnosticsModal({ store, state, onOpenSettings, onClose }) {
           shortStatusText,
         ),
         langId !== ''
-          ? React.createElement('code', { className: 'iwb-lsp-diag-code-chip' }, langId)
+          ? React.createElement('code', { className: 'iwb-lsp-diag-code-chip' }, languageLabel(langId))
           : null,
         React.createElement('code', { className: 'iwb-lsp-diag-code-chip iwb-muted-chip' }, current),
       )),
@@ -661,7 +751,9 @@ export function LspDiagnosticsModal({ store, state, onOpenSettings, onClose }) {
     rows.push(React.createElement('div', { key: 'reason', className: 'iwb-lsp-diag-row iwb-lsp-diag-row-top' },
       React.createElement('span', { className: 'iwb-lsp-diag-label' }, t('lsp.diagnostics.reason')),
       React.createElement('div', { className: 'iwb-lsp-diag-value' },
-        React.createElement('div', { className: 'iwb-lsp-diag-reason-box' }, meaningfulReason),
+        React.createElement('div', {
+          className: `iwb-lsp-diag-reason-box iwb-reason-${reasonTone}`,
+        }, meaningfulReason),
       )))
   }
 
@@ -710,9 +802,17 @@ export function LspDiagnosticsModal({ store, state, onOpenSettings, onClose }) {
   }
 
   const stderrLines = Array.isArray(lsp.stderrLines) ? lsp.stderrLines.filter(Boolean) : []
+  const isActivelyIndexing = ['starting', 'building', 'restarting'].includes(current)
+    || (current === 'ready' && lsp.buildingProgram === true)
+    || lsp.rebuilding === true
+  const canCancelBuild = !projectPaused
+    && isActivelyIndexing
+    && lsp.cancelling !== true
+    && typeof store.cancelLspIndex === 'function'
   const canRestart = !projectPaused
+    && !isActivelyIndexing
+    && lsp.cancelling !== true
     && typeof store.restartLsp === 'function'
-    && !['starting', 'restarting', 'building'].includes(current)
 
   return React.createElement('div', {
     className: 'iwb-modal-backdrop iwb-lsp-diag-backdrop',
@@ -765,6 +865,16 @@ export function LspDiagnosticsModal({ store, state, onOpenSettings, onClose }) {
                       void store.disableWorkspaceIndex?.(currentRoot)
                     },
                   }, label(t, 'lsp.disableProjectIndex', '停用本项目索引')))
+            : null,
+          canCancelBuild
+            ? React.createElement('button', {
+                type: 'button',
+                className: 'iwb-textbtn iwb-danger',
+                onClick: () => {
+                  onClose?.()
+                  void store.cancelLspIndex()
+                },
+              }, t('lsp.cancelIndex'))
             : null,
           canRestart
             ? React.createElement('button', {

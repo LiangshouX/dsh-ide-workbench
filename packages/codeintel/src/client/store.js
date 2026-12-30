@@ -26,8 +26,8 @@ import { call } from './api.js'
 import { baseName, isPathWithin, normalizeScopePath, sameScopePath } from './workspace-scope.js'
 import { DEFAULT_LSP_SETTINGS, LSP_LANGUAGE_IDS } from '../host/settings-defaults.js'
 import {
-  LSP_HOST_HEALTHY_STATES, clientForFile, clientSessionForFile, ensurePooledLspClient,
-  healClientForFile, lspClient, reconnectLsp as reconnectLspSession,
+  LSP_HOST_HEALTHY_STATES, abortActiveClientConnections, clientForFile, clientSessionForFile,
+  ensurePooledLspClient, healClientForFile, lspClient, reconnectLsp as reconnectLspSession,
   refreshLspSession, releaseLspForStore, samePoolServerFamily,
   scheduleFocusSwitchHibernation, setLspLanguageHint,
 } from './lsp-session.js'
@@ -125,6 +125,7 @@ function initialState() {
       resources: null,
       stderrLines: [],
       rebuilding: false,
+      cancelling: false,
     },
     /**
      * The result of the last search.
@@ -309,6 +310,8 @@ export class CodeIntelStore {
     this.dwellTimer = null
     this.codeIntentActive = false
     this.lastAutoHealAt = 0
+    this.rebuildGeneration = 0
+    this.sessionCancelledRoots = new Set()
     /**
      * Whether the listener of the visibility is registered.
      *
@@ -470,13 +473,14 @@ export class CodeIntelStore {
       clearTimeout(this.dwellTimer)
       this.dwellTimer = null
     }
+    this.rebuildGeneration += 1
     this.codeIntentActive = false
     this.contract = null
     this.bootstrapped = false
     this.bootstrapPromise = null
     this.activeFileScope = null
     this.primaryLspSnapshot = null
-    this.set({ root: '', scopeRoot: null, contractVersion: 0 })
+    this.set({ root: '', scopeRoot: null, contractVersion: 0, lsp: { ...this.state.lsp, rebuilding: false, cancelling: false } })
   }
 
   /**
@@ -503,6 +507,10 @@ export class CodeIntelStore {
       if (this.dwellTimer !== null) {
         clearTimeout(this.dwellTimer)
         this.dwellTimer = null
+      }
+      this.rebuildGeneration += 1
+      if (this.state.lsp?.rebuilding === true || this.state.lsp?.cancelling === true) {
+        this.patch('lsp', { rebuilding: false, cancelling: false })
       }
       this.codeIntentActive = false
       this.activeFileScope = null
@@ -707,6 +715,23 @@ export class CodeIntelStore {
       || (typeof document !== 'undefined' && typeof document.baseURI === 'string' && document.baseURI !== '')
   }
 
+  #isSessionCancelled(root) {
+    if (typeof root !== 'string' || root === '') return false
+    for (const item of this.sessionCancelledRoots) {
+      if (sameScopePath(item, root) || isPathWithin(item, root)) return true
+    }
+    return false
+  }
+
+  #clearSessionCancelled(root) {
+    if (typeof root !== 'string' || root === '') return
+    for (const item of [...this.sessionCancelledRoots]) {
+      if (sameScopePath(item, root) || isPathWithin(root, item) || isPathWithin(item, root)) {
+        this.sessionCancelledRoots.delete(item)
+      }
+    }
+  }
+
   #maybeAutoHealActiveSession() {
     const now = Date.now()
     if (now - this.lastAutoHealAt < AUTO_HEAL_COOLDOWN_MS) return false
@@ -714,6 +739,7 @@ export class CodeIntelStore {
     if (!root || this.state.settings?.lsp?.enabled === false) return false
     if (this.languageOnScreen() === '') return false
     if (this.lspIndexDecision(root) === 'conservative') return false
+    if (this.#isSessionCancelled(root) || this.state.lsp?.state === 'cancelled') return false
     const healed = healClientForFile(this.activeDocumentPath())
     if (healed) this.lastAutoHealAt = now
     return healed
@@ -1102,6 +1128,7 @@ export class CodeIntelStore {
     const root = this.state.root
     const lsp = this.state.settings?.lsp
     if (!root || !lsp || lsp.enabled === false) return
+    if (this.#isSessionCancelled(root) || this.state.lsp?.state === 'cancelled' || this.state.lsp?.cancelling === true) return
     const screenLang = this.languageOnScreen()
     const absPath = this.activeDocumentPath()
     if (screenLang === '') return
@@ -1241,6 +1268,7 @@ export class CodeIntelStore {
     const root = this.state.root
     if (!root || !absPath || !languageId) return
     if (this.state.settings?.lsp?.enabled === false) return
+    if (this.#isSessionCancelled(root) || this.state.lsp?.state === 'cancelled') return
     if (typeof this.lspIndexDecision === 'function' && this.lspIndexDecision(root) === 'conservative') return
     const injected = globalThis.__DSH_TRANSPORT__?.streamBaseUrl
     const hasHost = (typeof injected === 'string' && injected !== '')
@@ -1624,6 +1652,7 @@ export class CodeIntelStore {
   async enableWorkspaceIndex(targetRoot = this.state.root) {
     const root = typeof targetRoot === 'string' && targetRoot.trim() !== '' ? targetRoot.trim() : this.state.root
     if (root === '') return
+    this.#clearSessionCancelled(root)
     for (const key of [...this.lspIndexDecisions.keys()]) {
       if (sameScopePath(key, root)) this.lspIndexDecisions.delete(key)
     }
@@ -1645,10 +1674,20 @@ export class CodeIntelStore {
   async disableWorkspaceIndex(targetRoot = this.state.root) {
     const root = typeof targetRoot === 'string' && targetRoot.trim() !== '' ? targetRoot.trim() : this.state.root
     if (root === '') return
+    this.rebuildGeneration += 1
+    if (this.dwellTimer !== null) {
+      clearTimeout(this.dwellTimer)
+      this.dwellTimer = null
+    }
+    this.autoStartInFlight.clear()
     for (const key of [...this.lspIndexDecisions.keys()]) {
       if (sameScopePath(key, root)) this.lspIndexDecisions.delete(key)
     }
     this.rememberIndexDecision(root, 'conservative')
+    if (sameScopePath(root, this.state.root)) {
+      this.patch('lsp', { rebuilding: false, cancelling: false })
+      try { abortActiveClientConnections() } catch { /* ignore */ }
+    }
     await this.rememberWorkspaceDecision(root, 'conservative')
     if (sameScopePath(root, this.state.root)) {
       refreshLspSession()
@@ -1961,6 +2000,7 @@ export class CodeIntelStore {
    * must not clear a state that was filled again in between.
    */
   releaseLsp() {
+    this.rebuildGeneration += 1
     if (this.lspPollTimer !== null) {
       clearInterval(this.lspPollTimer)
       this.lspPollTimer = null
@@ -1990,6 +2030,10 @@ export class CodeIntelStore {
    * @returns {Promise<void>}
    */
   async reconnectLsp() {
+    this.#clearSessionCancelled(this.state.root)
+    if (this.activeFileScope?.scopeRoot) {
+      this.#clearSessionCancelled(this.activeFileScope.scopeRoot)
+    }
     try {
       reconnectLspSession()
     } catch {
@@ -2009,59 +2053,80 @@ export class CodeIntelStore {
   async restartLsp() {
     const root = this.state.root
     if (root === '') return
+    const gen = ++this.rebuildGeneration
+    this.#clearSessionCancelled(root)
+    const isAborted = () => gen !== this.rebuildGeneration
+      || !sameScopePath(this.state.root, root)
+      || this.lspIndexDecision(root) === 'conservative'
+      || this.#isSessionCancelled(root)
     // The user asked for a language server: the decision is theirs, so it is
     // remembered in the settings document - and the old refusal of the user
     // goes with it. The two maps are two words about the same project, and
     // the host and the client read them in one order (review A4).
     const activePool = this.activeFileScope
-    await this.rememberWorkspaceDecision(root, 'build')
-    this.rememberIndexDecision(root, 'build')
-    this.patch('lsp', { rebuilding: true })
-    if (activePool !== null) {
+    this.patch('lsp', { rebuilding: true, cancelling: false })
+    try {
+      await this.rememberWorkspaceDecision(root, 'build')
+      if (isAborted()) return
+      this.rememberIndexDecision(root, 'build')
+      if (activePool !== null) {
+        this.#clearSessionCancelled(activePool.scopeRoot)
+        try {
+          await call('lsp.shutdown', { root: activePool.scopeRoot, poolLanguage: activePool.poolLanguage })
+        } catch { /* ignore */ }
+        if (isAborted()) return
+        const resources = await this.#lspResources(activePool.scopeRoot)
+        if (isAborted()) return
+        const force = memoryDecisionOf(resources) === 'tight'
+        try {
+          ensurePooledLspClient({ scopeRoot: activePool.scopeRoot, poolLanguage: activePool.poolLanguage, force })
+        } catch (err) {
+          console.warn('[lsp] pooled client init failed:', err instanceof Error ? err.message : err)
+        }
+        if (isAborted()) return
+        try {
+          await call('lsp.start', {
+            root: activePool.scopeRoot,
+            languageId: activePool.poolLanguage,
+            poolLanguage: activePool.poolLanguage,
+            force,
+          })
+        } catch { /* status bar shows failure */ }
+        if (!isAborted()) await this.refreshLspStatus()
+        return
+      }
       try {
-        await call('lsp.shutdown', { root: activePool.scopeRoot, poolLanguage: activePool.poolLanguage })
-      } catch { /* ignore */ }
-      const resources = await this.#lspResources(activePool.scopeRoot)
+        await call('lsp.shutdown', { root })
+      } catch {
+        /* a session that is already gone is not an error here */
+      }
+      if (isAborted()) return
+      // The snapshot the client holds is the one of the last poll - the
+      // shutdown above does not change it, and it is the memory situation the
+      // user ran into.
+      //
+      // The memory is the blocker of a tight machine: the 【仍然启动】 button
+      // ("start anyway") forces the start then - and only then. A machine with
+      // enough memory never gets a forced start (PRD-v5 §2.3).
+      const resources = this.state.lsp?.resources ?? await this.#lspResources(root)
+      if (isAborted()) return
       const force = memoryDecisionOf(resources) === 'tight'
-      ensurePooledLspClient({ scopeRoot: activePool.scopeRoot, poolLanguage: activePool.poolLanguage, force })
+      // The language of the file on the screen travels with the start: the host
+      // falls back to its own detection when the client names no language, and
+      // its detection prefers the markers of a TypeScript project (JS-04).
+      const languageId = this.languageOnScreen()
+      const payload = languageId === '' ? { root, force } : { root, languageId, force }
       try {
-        await call('lsp.start', {
-          root: activePool.scopeRoot,
-          languageId: activePool.poolLanguage,
-          poolLanguage: activePool.poolLanguage,
-          force,
-        })
-      } catch { /* status bar shows failure */ }
-      await this.refreshLspStatus()
-      this.patch('lsp', { rebuilding: false })
-      return
+        await call('lsp.start', payload)
+      } catch {
+        /* the status bar shows the failure */
+      }
+      if (!isAborted()) await this.refreshLspStatus()
+    } finally {
+      if (this.rebuildGeneration === gen || this.state.lsp?.rebuilding === true) {
+        this.patch('lsp', { rebuilding: false })
+      }
     }
-    try {
-      await call('lsp.shutdown', { root })
-    } catch {
-      /* a session that is already gone is not an error here */
-    }
-    // The snapshot the client holds is the one of the last poll - the
-    // shutdown above does not change it, and it is the memory situation the
-    // user ran into.
-    //
-    // The memory is the blocker of a tight machine: the 【仍然启动】 button
-    // ("start anyway") forces the start then - and only then. A machine with
-    // enough memory never gets a forced start (PRD-v5 §2.3).
-    const resources = this.state.lsp?.resources ?? await this.#lspResources(root)
-    const force = memoryDecisionOf(resources) === 'tight'
-    // The language of the file on the screen travels with the start: the host
-    // falls back to its own detection when the client names no language, and
-    // its detection prefers the markers of a TypeScript project (JS-04).
-    const languageId = this.languageOnScreen()
-    const payload = languageId === '' ? { root, force } : { root, languageId, force }
-    try {
-      await call('lsp.start', payload)
-    } catch {
-      /* the status bar shows the failure */
-    }
-    await this.refreshLspStatus()
-    this.patch('lsp', { rebuilding: false })
   }
 
   /**
@@ -2089,7 +2154,15 @@ export class CodeIntelStore {
   async degradeLsp() {
     const root = this.state.root
     if (root === '') return
+    this.rebuildGeneration += 1
+    if (this.dwellTimer !== null) {
+      clearTimeout(this.dwellTimer)
+      this.dwellTimer = null
+    }
+    this.autoStartInFlight.clear()
+    this.patch('lsp', { rebuilding: false, cancelling: false })
     this.rememberIndexDecision(root, 'conservative')
+    try { abortActiveClientConnections() } catch { /* ignore */ }
     await this.rememberWorkspaceDecision(root, 'conservative')
     try {
       await call('lsp.shutdown', { root })
@@ -2100,18 +2173,47 @@ export class CodeIntelStore {
   }
 
   /**
-   * Cancel a running index build.
+   * Cancel a running index build safely: aborts any in-flight rebuild,
+   * disconnects client auto-retry sockets, terminates primary + pooled host
+   * language servers and SQLite background sync, and suppresses silent
+   * auto-respawn on tab focus until the user explicitly clicks Rebuild/Enable.
    * @returns {Promise<void>}
    */
   async cancelLspIndex() {
     const root = this.state.root
     if (root === '') return
-    try {
-      await call('lsp.cancelIndex', { root })
-    } catch {
-      /* cancelling twice is not an error the user has to act on */
+    this.rebuildGeneration += 1
+    if (this.dwellTimer !== null) {
+      clearTimeout(this.dwellTimer)
+      this.dwellTimer = null
     }
-    await this.refreshLspStatus()
+    this.autoStartInFlight.clear()
+    this.sessionCancelledRoots.add(normalizeScopePath(root))
+    const activePool = this.activeFileScope
+    if (activePool?.scopeRoot) {
+      this.sessionCancelledRoots.add(normalizeScopePath(activePool.scopeRoot))
+    }
+    this.patch('lsp', { cancelling: true, rebuilding: false })
+    try {
+      abortActiveClientConnections()
+    } catch {
+      /* optional in bare store unit tests */
+    }
+    try {
+      try {
+        await call('lsp.cancelIndex', { root })
+      } catch {
+        /* cancelling twice is not an error the user has to act on */
+      }
+      if (activePool?.scopeRoot && !sameScopePath(activePool.scopeRoot, root)) {
+        try {
+          await call('lsp.cancelIndex', { root: activePool.scopeRoot })
+        } catch { /* ignore */ }
+      }
+      await this.refreshLspStatus()
+    } finally {
+      this.patch('lsp', { cancelling: false, rebuilding: false })
+    }
   }
 
   /**

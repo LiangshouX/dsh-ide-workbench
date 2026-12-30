@@ -146,6 +146,9 @@ function ensureLifecyclePlugin(getStore, hooks) {
 export function createDiagnosticsClientExtension(getStore, hooks = {}) {
   return {
     clientCapabilities: {
+      workspace: {
+        configuration: true,
+      },
       textDocument: {
         publishDiagnostics: {
           relatedInformation: true,

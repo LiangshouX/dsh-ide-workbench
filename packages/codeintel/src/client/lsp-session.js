@@ -2571,7 +2571,7 @@ export function ensurePooledLspClient({ scopeRoot, poolLanguage, force = false }
     scopeRoot,
     poolLanguage: lang,
     client,
-    transport,
+    transport: null,
     workspace,
     touchedAt: Date.now(),
     handshakeState: 'starting',
@@ -2764,6 +2764,15 @@ export function lspState() {
     root: typeof sessionStore?.state?.root === 'string' ? sessionStore.state.root : '',
     serverCapabilities: currentClient?.serverCapabilities ?? null,
   }
+}
+
+/**
+ * Immediately tear down active client WebSockets, pooled clients, and retry
+ * timers when the user explicitly stops/cancels indexing so background
+ * client-side reconnects never re-wake the cancelled host server.
+ */
+export function abortActiveClientConnections() {
+  stopLsp()
 }
 
 /**
