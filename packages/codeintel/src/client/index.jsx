@@ -18,14 +18,15 @@
  * the normal path of a plugin that is installed alone: no language server is
  * started, a toast says what is missing, and the settings page explains it.
  */
-import React from 'react'
+import React, { useState } from 'react'
 import { SLOT_KEYS } from '../contract/index.js'
 import { NS, en, zh } from './i18n.js'
 import { CodeIntelBridge } from './bridge.jsx'
 import { CodeIntelSettings } from './settings.jsx'
 import { IndexDecision, MemoryDecision } from './decision.jsx'
+import { SearchPopup } from './SearchPopup.jsx'
 import {
-  ImportToolchainModal, LspStatus, MissingToolchainPrompt,
+  ImportToolchainModal, LspDiagnosticsModal, LspStatus, MissingToolchainPrompt,
   ProblemsModal, ProblemsStatusBadge, QuickFixModal, RenameSymbolModal, Toast,
 } from './status.jsx'
 import { codeintelCommands } from './extensions.js'
@@ -40,7 +41,17 @@ export const inject = ['slots', 'locale']
 /** The id of the plugin as an occupant of the slots of the contract. */
 const PLUGIN_ID = 'dsh-ide-codeintel'
 const WORKBENCH_CM_SYMBOL = Symbol.for('dsh.ide-workbench.codemirror')
+const EXTENSION_SETTINGS_SYMBOL = Symbol.for('dsh.ide-workbench.extension-settings')
+const EXTENSION_SETTINGS_LISTENERS_SYMBOL = Symbol.for('dsh.ide-workbench.extension-settings-listeners')
 const CODEINTEL_STYLE_ID = 'dsh-ide-codeintel-styles'
+
+function notifyExtensionSettingsListeners() {
+  const listeners = globalThis[EXTENSION_SETTINGS_LISTENERS_SYMBOL]
+  if (!(listeners instanceof Set)) return
+  for (const listener of [...listeners]) {
+    try { listener() } catch { /* ignore */ }
+  }
+}
 let codeintelStyleMounts = 0
 
 function mountCodeIntelStylesheet() {
@@ -99,10 +110,23 @@ const DEGRADE_GRACE_MS = 1500
 function CodeIntelStatusItem({ contract, t }) {
   const store = storeOf(contract, t)
   const state = useStoreState(store)
+  const [diagnosticsOpen, setDiagnosticsOpen] = useState(false)
   if (store === null || state === null) return null
   return React.createElement(React.Fragment, null,
     React.createElement(ProblemsStatusBadge, { store, state }),
-    React.createElement(LspStatus, { store, state }),
+    React.createElement(LspStatus, {
+      store,
+      state,
+      onOpenDiagnostics: () => setDiagnosticsOpen(true),
+    }),
+    diagnosticsOpen
+      ? React.createElement(LspDiagnosticsModal, {
+          store,
+          state,
+          onClose: () => setDiagnosticsOpen(false),
+        })
+      : null,
+    React.createElement(SearchPopup, { store, state }),
     React.createElement(Toast, { store, state }),
     React.createElement(ProblemsModal, { store, state }),
     React.createElement(QuickFixModal, { store, state }),
@@ -206,17 +230,51 @@ export function apply(ctx) {
     ))), 'dsh-ide-codeintel: settings section')
   }
 
-  // When the IDE workbench bundle is already present in the page, register the
-  // native DSH Settings section immediately in healthy mode (no false degraded
-  // warning even when the user opens DSH Settings before opening an IDE tab).
-  if (isWorkbenchBundleLoaded()) {
-    registerNativeSettingsSection(false)
-  }
+  // Contribute CodeIntel settings directly into IDE Workbench's settings surface
+  // (both the in-workbench modal category bar and DSH's native `IDE 工作台`
+  // settings page) so two plugins do not occupy two separate DSH settings rows.
+  // A standalone DSH `settings.section` entry is only registered below when the
+  // IDE Workbench plugin is absent (degraded standalone mode).
+  ctx.effect(() => {
+    let registry = globalThis[EXTENSION_SETTINGS_SYMBOL]
+    if (!(registry instanceof Map)) {
+      registry = new Map()
+      globalThis[EXTENSION_SETTINGS_SYMBOL] = registry
+    }
+    registry.set(PLUGIN_ID, {
+      id: PLUGIN_ID,
+      label: () => t('codeintel.settingsTitle'),
+      count: 14,
+      keywords: () => [
+        t('codeintel.settingsTitle'),
+        t('settings.lspTitle'),
+        t('settings.lspServers'),
+        t('settings.lspShortcuts'),
+        t('settings.lspWorkspaceRules'),
+        'lsp', 'python', 'typescript', 'javascript', 'java', 'go', 'rust', 'clangd', 'yaml',
+        'codeintel', 'index', '语义', '索引', '语言服务器', '代码智能', '跳转', '补全',
+      ],
+      render: () => React.createElement(React.Fragment, null,
+        React.createElement(CodeIntelStyles),
+        React.createElement(CodeIntelSettings, {
+          contract: null,
+          t,
+          store: ensureStandaloneStore(false),
+          standalonePage: false,
+        }),
+      ),
+    })
+    notifyExtensionSettingsListeners()
+    return () => {
+      registry.delete(PLUGIN_ID)
+      notifyExtensionSettingsListeners()
+    }
+  }, 'dsh-ide-codeintel: embedded workbench settings contributor')
 
   const enterDegradedMode = () => {
     if (contractSeen) return
     if (isWorkbenchBundleLoaded()) {
-      registerNativeSettingsSection(false)
+      ensureStandaloneStore(false)
       return
     }
     ensureStandaloneStore(true).toast('error', t('codeintel.workbenchMissing'), t('codeintel.workbenchMissingHint'))

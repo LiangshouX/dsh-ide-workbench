@@ -382,6 +382,7 @@ function FilePreview({ store, slice, tab, onEditorReady, onFindRequest, onFindIn
     resetToken: tab.resetToken ?? 0,
     revealLine: tab.revealLine,
     revealColumn: tab.revealColumn ?? null,
+    revealTick: tab.revealTick ?? 0,
     readOnly: !editable,
     onFindRequest,
     onReplaceRequest: () => onFindRequest?.({ replace: true }),

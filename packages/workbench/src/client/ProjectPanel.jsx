@@ -20,7 +20,7 @@ import { compactLabel, compactTree } from './compact-path.js'
 import { buildNameIndex, buildPathIndex, expandPathsOf, findByPrefix, findByText, visibleTreeRows } from './tree-search.js'
 import { pasteTargetOf } from './tree-clipboard.js'
 import { shallowEqual, useStoreSlice } from './hooks.js'
-import { relativePathWithin } from './workspace-scope.js'
+import { relativePathWithin, sameScopePath } from './workspace-scope.js'
 import { baseName, matchesShortcut } from './util.js'
 
 const ROW_HEIGHT = 22
@@ -620,13 +620,20 @@ export function flattenInputs(state, showIgnored, ignored) {
  * @param {HTMLElement} element the scrolling container
  * @param {number} index the row's index in the full row list
  */
-export function revealRow(element, index) {
+export function revealRow(element, index, options = {}) {
   if (element.clientHeight === 0) return
   const top = index * ROW_HEIGHT
   const bottom = top + ROW_HEIGHT
+  const stickyTop = Math.max(0, Number(options?.stickyTop) || 0)
+  if (options?.center === true) {
+    const usable = Math.max(ROW_HEIGHT, element.clientHeight - stickyTop)
+    element.scrollTop = Math.max(0, Math.round(top - stickyTop - (usable - ROW_HEIGHT) / 2))
+    return
+  }
   const viewTop = element.scrollTop
   const viewBottom = viewTop + element.clientHeight
-  if (top - ROW_HEIGHT < viewTop) element.scrollTop = Math.max(0, top - ROW_HEIGHT)
+  const topClearance = ROW_HEIGHT + stickyTop
+  if (top - topClearance < viewTop) element.scrollTop = Math.max(0, top - topClearance)
   else if (bottom + ROW_HEIGHT > viewBottom) {
     element.scrollTop = Math.max(0, bottom + ROW_HEIGHT - element.clientHeight)
   }
@@ -709,6 +716,7 @@ const TreeRow = React.memo(function TreeRow({
   excluded,
   dropTarget,
   active,
+  locatedFlash,
   editing,
   renameValue,
   relative,
@@ -734,7 +742,8 @@ const TreeRow = React.memo(function TreeRow({
     ignored ? 'iwb-git-ignored' : '',
     excluded ? 'iwb-excluded' : '',
     dropTarget ? 'iwb-drop-target' : '',
-  ].filter(Boolean).join(' '), [selected, statusKind, ignored, excluded, dropTarget])
+    locatedFlash ? 'iwb-locate-flash' : '',
+  ].filter(Boolean).join(' '), [selected, statusKind, ignored, excluded, dropTarget, locatedFlash])
   return React.createElement('div', {
     className: active ? `${classes} iwb-opened` : classes,
     style,
@@ -1013,6 +1022,9 @@ export function ProjectPanel({ store, state: _state, initialScrollTop = 0 }) {
   // Locate File asks for the active file even when it is already the selected
   // one, so the reveal needs a trigger of its own.
   const [locateTick, setLocateTick] = useState(0)
+  const [locateFlashPath, setLocateFlashPath] = useState('')
+  const pendingCenterLocateRef = useRef(false)
+  const locateFlashTimerRef = useRef(null)
   const [renaming, setRenaming] = useState(null)
   const [dialog, setDialog] = useState(null)
   const [dropTarget, setDropTarget] = useState(null)
@@ -1200,12 +1212,23 @@ export function ProjectPanel({ store, state: _state, initialScrollTop = 0 }) {
   // asynchronously, PRD TREE-02 risk 1), and when Locate File asks for the
   // row that is already selected.
   const selectedIndex = useMemo(
-    () => rows.findIndex(row => row.entry?.path === slice.selectedPath),
+    () => (slice.selectedPath === ''
+      ? -1
+      : rows.findIndex(row => row.entry !== undefined && sameScopePath(row.entry.path, slice.selectedPath))),
     [rows, slice.selectedPath],
   )
+  useEffect(() => () => {
+    if (locateFlashTimerRef.current !== null) clearTimeout(locateFlashTimerRef.current)
+  }, [])
   useEffect(() => {
     const element = scrollRef.current
     if (element === null || selectedIndex < 0) return
+    if (pendingCenterLocateRef.current) {
+      pendingCenterLocateRef.current = false
+      revealRow(element, selectedIndex, { center: true, stickyTop: 26 })
+      element.focus?.({ preventScroll: true })
+      return
+    }
     revealRow(element, selectedIndex)
   }, [selectedIndex, locateTick])
 
@@ -1780,7 +1803,7 @@ export function ProjectPanel({ store, state: _state, initialScrollTop = 0 }) {
             return React.createElement('div', { key: row.key, className: 'iwb-tree-msg', style: { ...style, position: 'absolute', left: 0, right: 0 } }, row.message)
           }
           const entry = row.entry
-          const selected = selection.has(entry.path)
+          const selected = selection.has(entry.path) || (slice.selectedPath !== '' && sameScopePath(entry.path, slice.selectedPath))
           // The git status belongs to the repository the Git window reads, so
           // its keys are repository-relative while the tree rows are
           // project-relative. A file outside that repository has no status —
@@ -1794,8 +1817,9 @@ export function ProjectPanel({ store, state: _state, initialScrollTop = 0 }) {
           const excludedEntry = isExcluded(entry.rel, excluded)
           const editing = renaming !== null && renaming.path === entry.path
           const active = row.kind === 'file'
-            ? slice.tabs.find(tab => tab.kind === 'file' && tab.path === entry.path && tab.id === slice.activeId) !== undefined
+            ? slice.tabs.find(tab => tab.kind === 'file' && tab.id === slice.activeId && sameScopePath(tab.path, entry.path)) !== undefined
             : false
+          const locatedFlash = locateFlashPath !== '' && sameScopePath(entry.path, locateFlashPath)
           return React.createElement(TreeRow, {
             key: row.key,
             entry,
@@ -1810,6 +1834,7 @@ export function ProjectPanel({ store, state: _state, initialScrollTop = 0 }) {
             excluded: excludedEntry,
             dropTarget: dropTarget === entry.path,
             active,
+            locatedFlash,
             editing,
             renameValue: editing ? renaming.value : undefined,
             relative: row.quick === true ? entry.rel : undefined,
@@ -1830,20 +1855,36 @@ export function ProjectPanel({ store, state: _state, initialScrollTop = 0 }) {
       ))
 
   const activeTab = useMemo(() => slice.tabs.find(tab => tab.id === slice.activeId), [slice.tabs, slice.activeId])
-  const canLocate = activeTab !== undefined && activeTab.kind === 'file'
+  const canLocate = activeTab !== undefined
+    && activeTab.kind === 'file'
+    && (slice.root === '' || relativePathWithin(slice.root, activeTab.path) !== null)
 
   /** Locate File: reveal the active file in the tree. */
   const onLocateFile = useCallback(() => {
     if (activeTab === undefined || activeTab.kind !== 'file') return
+    if (slice.root !== '' && relativePathWithin(slice.root, activeTab.path) === null) return
     // The Project panel must be visible, otherwise the scroll means nothing.
     store.showTool('project')
+    // If an active tree/file filter currently hides the opened file, clear the
+    // filter automatically so Locate File always reveals the target row.
+    const hasActiveFilter = slice.filter.trim() !== '' || query.trim() !== ''
+    if (hasActiveFilter && !rows.some(row => row.entry !== undefined && sameScopePath(row.entry.path, activeTab.path))) {
+      clearFilter()
+    }
+    pendingCenterLocateRef.current = true
     // The tab path is already absolute; `setSelectedPath` expands the parent
     // folders and loads them asynchronously.
     store.setSelectedPath(activeTab.path)
+    setLocateFlashPath(activeTab.path)
+    if (locateFlashTimerRef.current !== null) clearTimeout(locateFlashTimerRef.current)
+    locateFlashTimerRef.current = setTimeout(() => {
+      locateFlashTimerRef.current = null
+      setLocateFlashPath('')
+    }, 1300)
     // The selection may not change (the active file is usually the selected
     // one), so the reveal is requested explicitly.
     setLocateTick(tick => tick + 1)
-  }, [store, activeTab])
+  }, [store, activeTab, slice.root, slice.filter, query, rows, clearFilter])
 
   /**
    * The frozen "current folder" bar (R4).

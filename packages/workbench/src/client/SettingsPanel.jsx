@@ -18,7 +18,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { ErrorBoundary, NumberStepper, SegmentedControl, SelectPopover, ShortcutCapture } from './ui.jsx'
 import {
   IconBranch, IconCode, IconExternal, IconFolderTree, IconGit, IconKeyboard,
-  IconRestore, IconSearch, IconSliders, IconSplit, IconTerminal, IconTrash,
+  IconRestore, IconSearch, IconSliders, IconSparkles, IconSplit, IconTerminal, IconTrash,
 } from './icons.jsx'
 import { SLOT_KEYS } from '../contract/index.js'
 import { DEFAULT_ENTRY_SIDE } from './layout.js'
@@ -30,6 +30,8 @@ import {
 
 /** The category that shows every setting of the page. */
 const ALL = 'all'
+const EXTENSION_SETTINGS_SYMBOL = Symbol.for('dsh.ide-workbench.extension-settings')
+const EXTENSION_SETTINGS_LISTENERS_SYMBOL = Symbol.for('dsh.ide-workbench.extension-settings-listeners')
 
 /**
  * The id of the control of one setting.
@@ -166,6 +168,9 @@ function leafPaths(patch, prefix = '') {
  * @param {{id: string, title: string, description?: string, children: any}} props
  */
 function categoryIconOf(id) {
+  if (typeof id === 'string' && id.startsWith('ext:')) {
+    return React.createElement(IconSparkles, { width: 14, height: 14 })
+  }
   switch (id) {
     case 'editor': return React.createElement(IconCode, { width: 14, height: 14 })
     case 'files': return React.createElement(IconFolderTree, { width: 14, height: 14 })
@@ -290,6 +295,7 @@ export const SettingsForm = React.memo(function SettingsForm({
   const [resetArmed, setResetArmed] = useState(false)
   const [failedKeys, setFailedKeys] = useState(() => new Set())
   const [externalKeys, setExternalKeys] = useState(() => new Set())
+  const [extTick, setExtTick] = useState(0)
   const timer = useRef(null)
   const savedTimer = useRef(null)
   const resetTimer = useRef(null)
@@ -358,6 +364,17 @@ export const SettingsForm = React.memo(function SettingsForm({
     onStatusChange?.({ saving, saved, failed: failedSave })
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [saving, saved, failedSave])
+
+  useEffect(() => {
+    let listeners = globalThis[EXTENSION_SETTINGS_LISTENERS_SYMBOL]
+    if (!(listeners instanceof Set)) {
+      listeners = new Set()
+      globalThis[EXTENSION_SETTINGS_LISTENERS_SYMBOL] = listeners
+    }
+    const onChange = () => setExtTick(v => v + 1)
+    listeners.add(onChange)
+    return () => { listeners.delete(onChange) }
+  }, [])
 
   /** Deep-merge one settings patch into another (arrays replace). */
   const mergePatch = (base, patch) => {
@@ -506,16 +523,47 @@ export const SettingsForm = React.memo(function SettingsForm({
   )
   const groups = useMemo(() => groupByCategory(visible), [visible])
 
+  const extensionContributors = useMemo(() => {
+    const registry = globalThis[EXTENSION_SETTINGS_SYMBOL]
+    if (!(registry instanceof Map) || registry.size === 0) return []
+    const needle = filter.trim().toLowerCase()
+    const out = []
+    for (const item of registry.values()) {
+      if (!item || typeof item.id !== 'string' || typeof item.render !== 'function') continue
+      const label = typeof item.label === 'function' ? String(item.label() ?? '') : String(item.label ?? item.id)
+      const words = typeof item.keywords === 'function' ? (item.keywords() ?? []) : []
+      const matched = needle === ''
+        || label.toLowerCase().includes(needle)
+        || (Array.isArray(words) && words.some(word => String(word).toLowerCase().includes(needle)))
+      out.push({
+        id: `ext:${item.id}`,
+        rawId: item.id,
+        label,
+        count: typeof item.count === 'number' && item.count > 0 ? item.count : 1,
+        matched,
+        render: item.render,
+      })
+    }
+    return out
+  }, [extTick, filter, localeTick])
+
   /** The categories the bar shows: every one, or only the ones with hits. */
   const tabs = useMemo(() => {
-    const list = [{ id: ALL, label: t('settings.categoryAll'), count: counts.total }]
+    const extMatchedTotal = extensionContributors
+      .filter(item => item.matched)
+      .reduce((sum, item) => sum + item.count, 0)
+    const list = [{ id: ALL, label: t('settings.categoryAll'), count: counts.total + extMatchedTotal }]
     for (const item of SETTINGS_CATEGORIES) {
       const count = counts.byCategory[item.id] ?? 0
       if (filter !== '' && count === 0) continue
       list.push({ id: item.id, label: t(item.labelKey), count })
     }
+    for (const item of extensionContributors) {
+      if (filter !== '' && !item.matched) continue
+      list.push({ id: item.id, label: item.label, count: item.count })
+    }
     return list
-  }, [counts, filter, t])
+  }, [counts, filter, t, extensionContributors])
 
   /** Move the selection of the category bar. */
   const selectTab = useCallback((id, focus = false) => {
@@ -751,6 +799,48 @@ export const SettingsForm = React.memo(function SettingsForm({
   }), [groups, rowOf, t])
 
   const density = draft.ui?.density === 'compact' ? 'compact' : 'comfortable'
+  const selectedExtension = useMemo(
+    () => (typeof category === 'string' && category.startsWith('ext:')
+      ? (extensionContributors.find(item => item.id === category) ?? null)
+      : null),
+    [category, extensionContributors],
+  )
+  const visibleExtensionsForAll = useMemo(
+    () => (category === ALL ? extensionContributors.filter(item => item.matched) : []),
+    [category, extensionContributors],
+  )
+  let extensionElement = null
+  if (selectedExtension !== null) {
+    extensionElement = renderSlot !== null && contract !== null
+      ? React.createElement(
+          ErrorBoundary,
+          { fallback: null, resetKey: `${SLOT_KEYS.settingsSection}:${selectedExtension.id}` },
+          renderSlot(SLOT_KEYS.settingsSection, { contract }),
+        )
+      : React.createElement(
+          ErrorBoundary,
+          { fallback: null, resetKey: selectedExtension.id },
+          selectedExtension.render(),
+        )
+  } else if (category === ALL) {
+    if (renderSlot !== null && contract !== null && (filter.trim() === '' || visibleExtensionsForAll.length > 0 || extensionContributors.length === 0)) {
+      extensionElement = React.createElement(
+        ErrorBoundary,
+        { fallback: null, resetKey: SLOT_KEYS.settingsSection },
+        renderSlot(SLOT_KEYS.settingsSection, { contract }),
+      )
+    } else if (renderSlot === null && visibleExtensionsForAll.length > 0) {
+      extensionElement = React.createElement(
+        React.Fragment,
+        null,
+        ...visibleExtensionsForAll.map(item => React.createElement(
+          ErrorBoundary,
+          { key: item.id, fallback: null, resetKey: item.id },
+          item.render(),
+        )),
+      )
+    }
+  }
 
   /**
    * Put every setting back to its default.
@@ -864,25 +954,20 @@ export const SettingsForm = React.memo(function SettingsForm({
       // it is not a stop of the tab order (the controls are).
       tabIndex: -1,
     },
-      blocks.length === 0
-        ? React.createElement('div', { className: 'iwb-settings-empty' },
-          React.createElement('p', { className: 'iwb-settings-empty-title' },
-            t('settings.emptyTitle'),
-            React.createElement('code', { className: 'iwb-settings-empty-query' }, filter)),
-          React.createElement('p', { className: 'iwb-settings-empty-hint' }, t('settings.emptyHint')),
-          React.createElement('button', {
-            type: 'button', className: 'iwb-textbtn iwb-small',
-            onClick: () => { setFilter(''); selectTab(ALL) },
-          }, t('settings.emptyClear')),
-        )
-        : blocks,
-      // The settings groups of the plugins (PRD-v6 §3.3). The codeintel brings
-      // its language-server group here; the core does not know who occupies
-      // the slot. The slot is part of the full page - a single category is a
-      // view of the core's own settings.
-      category === ALL && renderSlot !== null && contract !== null
-        ? React.createElement(ErrorBoundary, { fallback: null, resetKey: SLOT_KEYS.settingsSection }, renderSlot(SLOT_KEYS.settingsSection, { contract }))
-        : null,
+      selectedExtension !== null
+        ? extensionElement
+        : (blocks.length === 0 && extensionElement === null
+            ? React.createElement('div', { className: 'iwb-settings-empty' },
+              React.createElement('p', { className: 'iwb-settings-empty-title' },
+                t('settings.emptyTitle'),
+                React.createElement('code', { className: 'iwb-settings-empty-query' }, filter)),
+              React.createElement('p', { className: 'iwb-settings-empty-hint' }, t('settings.emptyHint')),
+              React.createElement('button', {
+                type: 'button', className: 'iwb-textbtn iwb-small',
+                onClick: () => { setFilter(''); selectTab(ALL) },
+              }, t('settings.emptyClear')),
+            )
+            : React.createElement(React.Fragment, null, blocks, extensionElement)),
     ),
     compact === true ? null : React.createElement('div', { className: 'iwb-settings-footer' },
       saving === true

@@ -75,6 +75,7 @@ export function createHostApi(store) {
             line: match?.line ?? 0,
             column: match?.column ?? 0,
             text: match?.preview ?? '',
+            preview: match?.preview ?? '',
             before: match?.before,
             after: match?.after,
             binary: match?.binary,

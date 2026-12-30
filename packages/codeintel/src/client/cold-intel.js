@@ -20,8 +20,9 @@ import { hoverTooltip } from '@codemirror/view'
 import { call } from './api.js'
 import { identifierAt, identifierRangeAt } from './ctrl-hover.js'
 import { completionBoostFor } from './lsp-completion.js'
+import { fileUriOf, pathOfFileUri } from './lsp-uri.js'
 import { lspLibrary } from './lsp-lib.js'
-import { clientForFile, semanticDefinitionAvailable, semanticUsagesAvailable } from './lsp-session.js'
+import { clientForFile, semanticDefinitionAvailable } from './lsp-session.js'
 
 const COLD_HOVER_SKIP_WORDS = new Set([
   'if', 'else', 'for', 'while', 'do', 'switch', 'case', 'break', 'continue',
@@ -123,9 +124,38 @@ function cmTypeOfKind(kind) {
 }
 
 /**
+ * Normalize an LSP `textDocument/definition` answer (`Location | Location[] | LocationLink[]`)
+ * into `{ uri, line1, column1 }` items.
+ * @param {any} raw
+ * @returns {Array<{ uri: string, line1: number, column1: number }>}
+ */
+function normalizeDefinitionLocations(raw) {
+  if (!raw) return []
+  const list = Array.isArray(raw) ? raw : [raw]
+  const out = []
+  for (const item of list) {
+    if (!item || typeof item !== 'object') continue
+    const uri = typeof item.targetUri === 'string'
+      ? item.targetUri
+      : (typeof item.uri === 'string' ? item.uri : '')
+    const range = item.targetSelectionRange ?? item.targetRange ?? item.range ?? null
+    const start = range?.start ?? null
+    if (!uri || !start || !Number.isFinite(start.line)) continue
+    out.push({
+      uri,
+      line1: Math.max(1, Math.trunc(start.line) + 1),
+      column1: Math.max(1, (Number.isFinite(start.character) ? Math.trunc(start.character) : 0) + 1),
+    })
+  }
+  return out
+}
+
+/**
  * Hybrid Go-to-Definition command (`F12`, context menu, and `Ctrl+Click` fallback):
- * prefers Hot LSP when ready or wakeable with capabilities; falls back
- * instantaneously to SQLite / CodeGraph cold index otherwise.
+ * prefers Hot LSP `textDocument/definition` with atomic `(line, column)` tab
+ * reveal (avoiding async `waitForEditorView` URI mismatches on Windows!), and
+ * falls back instantaneously to SQLite / CodeGraph cold index whenever Hot LSP
+ * is sleeping, booting, unavailable, or returns empty.
  *
  * @param {any} view CodeMirror EditorView
  * @param {any} store CodeIntelStore
@@ -135,24 +165,61 @@ export function hybridGoToDefinition(view, store) {
   if (!view || !store) return false
   store.confirmCodeIntent?.()
   const activePath = store.activeDocumentPath?.() ?? ''
+  const head = view.state.selection.main.head
+  const hit = symbolRangeAt(view.state, head)
+  const sym = hit?.text ?? identifierAt(view.state, head) ?? null
+  const lineObj = view.state.doc.lineAt(head)
+  const line1 = lineObj.number
+  const character0 = Math.max(0, head - lineObj.from)
+
+  const client = activePath ? clientForFile(activePath) : null
+  if (semanticDefinitionAvailable()
+    && isHotLspCapabilityReady(store, activePath, 'definitionProvider', view)
+    && client !== null
+    && typeof client.request === 'function') {
+    const uri = store.state?.activeDocumentUri || fileUriOf(activePath)
+    if (uri) {
+      void (async () => {
+        try {
+          const raw = await client.request('textDocument/definition', {
+            textDocument: { uri },
+            position: { line: line1 - 1, character: character0 },
+          })
+          const locs = normalizeDefinitionLocations(raw)
+          for (const loc of locs) {
+            const absTarget = pathOfFileUri(loc.uri)
+            if (absTarget && store.openFile) {
+              store.openFile(absTarget, { line: loc.line1, column: loc.column1 })
+              return
+            }
+          }
+        } catch {
+          /* fall through to SQLite cold index below */
+        }
+        if (sym && !COLD_HOVER_SKIP_WORDS.has(sym)) {
+          await store.jumpViaSqliteIndex?.(sym, line1)
+        }
+      })()
+      return true
+    }
+  }
+
   const library = lspLibrary()
   if (library !== null
     && semanticDefinitionAvailable()
     && isHotLspCapabilityReady(store, activePath, 'definitionProvider', view)) {
     return library.jumpToDefinition(view)
   }
-  const head = view.state.selection.main.head
-  const sym = identifierAt(view.state, head) ?? plainWordRangeAt(view.state, head)?.text ?? null
   if (!sym || COLD_HOVER_SKIP_WORDS.has(sym)) return false
-  const line = view.state.doc.lineAt(head).number
-  void store.jumpViaSqliteIndex?.(sym, line)
+  void store.jumpViaSqliteIndex?.(sym, line1)
   return true
 }
 
 /**
- * Hybrid Find Usages command (`Alt+F7` and context menu):
- * uses Hot LSP `textDocument/references` when ready; falls back to SQLite /
- * CodeGraph AST reference graph (and then whole-word text search if empty).
+ * Unified 3-Source Hybrid Semantic Find Usages command (`Alt+F7` & context menu):
+ * merges Hot LSP `textDocument/references` + SQLite/CodeGraph AST reference
+ * graph + workspace source-code whole-word usages into our rich SearchPopup
+ * modal with exact `(line, column)` jump landing.
  *
  * @param {any} view CodeMirror EditorView
  * @param {any} store CodeIntelStore
@@ -162,15 +229,24 @@ export function hybridFindUsages(view, store) {
   if (!view || !store) return false
   store.confirmCodeIntent?.()
   const activePath = store.activeDocumentPath?.() ?? ''
-  const library = lspLibrary()
-  if (library !== null
-    && semanticUsagesAvailable()
-    && isHotLspCapabilityReady(store, activePath, 'referencesProvider', view)) {
-    return library.findReferences(view)
-  }
   const head = view.state.selection.main.head
-  const sym = identifierAt(view.state, head) ?? plainWordRangeAt(view.state, head)?.text ?? null
+  const hit = symbolRangeAt(view.state, head)
+  const sym = hit?.text ?? identifierAt(view.state, head) ?? null
   if (!sym) return false
+  const lineObj = view.state.doc.lineAt(hit ? hit.from : head)
+  const line0 = lineObj.number - 1
+  const character0 = Math.max(0, (hit ? hit.from : head) - lineObj.from)
+  const uri = store.state?.activeDocumentUri || fileUriOf(activePath)
+  if (typeof store.findSemanticUsages === 'function') {
+    void store.findSemanticUsages({
+      symbol: sym,
+      uri,
+      activePath,
+      line0,
+      character0,
+    })
+    return true
+  }
   void store.findReferencesViaSqliteIndex?.(sym)
   return true
 }

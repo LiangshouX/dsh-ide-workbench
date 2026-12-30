@@ -171,9 +171,10 @@ test('the degraded mode starts no language server', async () => {
   assert.deepEqual(started, [], 'no language server is started without the core')
 })
 
-test('when workbench bundle symbol is present, native settings section registers immediately in healthy mode without false degraded warning', async () => {
+test('when workbench bundle symbol is present, codeintel embeds settings into workbench without adding a duplicate standalone settings.section', async () => {
   const mod = await loadModule()
   const sym = Symbol.for('dsh.ide-workbench.codemirror')
+  const extSym = Symbol.for('dsh.ide-workbench.extension-settings')
   const disposers = []
   const settingsSlots = []
   const ctx = {
@@ -207,16 +208,58 @@ test('when workbench bundle symbol is present, native settings section registers
   globalThis[sym] = {}
   try {
     mod.apply(ctx)
-    assert.equal(settingsSlots.length, 1, 'native settings.section is registered right away')
+    assert.equal(settingsSlots.length, 0, 'does not register a duplicate standalone DSH settings.section when workbench is installed')
+    const contributor = globalThis[extSym]?.get('dsh-ide-codeintel')
+    assert.ok(contributor !== undefined, 'registers embedded contributor into IDE Workbench settings')
     await new Promise(r => { setTimeout(r, 1560) })
-    const html = renderToStaticMarkup(React.createElement(settingsSlots[0].component))
+    assert.equal(settingsSlots.length, 0, 'still no duplicate standalone settings.section after grace timer')
+    const html = renderToStaticMarkup(contributor.render())
     assert.doesNotMatch(html, new RegExp(mod.en['codeintel.degradedTitle']), 'no false workbench-missing banner after grace timer')
     assert.match(html, /iwb-codeintel-settings-stack/, 'renders card-grouped settings stack')
     assert.match(html, /iwb-switch/, 'renders capsule switch controls')
-    assert.match(html, /data-dsh-ide-codeintel/, 'embeds codeintel stylesheet in standalone settings view')
+    assert.match(html, /data-dsh-ide-codeintel/, 'embeds codeintel stylesheet in embedded settings view')
   } finally {
     delete globalThis[sym]
     globalThis.fetch = originalFetch
+    for (const dispose of disposers) dispose()
+  }
+})
+
+test('when workbench is absent, standalone settings.section IS registered after grace timer', async () => {
+  const mod = await loadModule()
+  const sym = Symbol.for('dsh.ide-workbench.codemirror')
+  delete globalThis[sym]
+  const disposers = []
+  const settingsSlots = []
+  const ctx = {
+    locale: {
+      bind: () => key => mod.en[key] ?? key,
+      register: () => () => {},
+      subscribe: () => () => {},
+    },
+    slots: {
+      inject: (key, callback) => {
+        if (key === 'settings.section') callback()
+        return () => {}
+      },
+      register: (options, component) => {
+        if (options?.name === 'settings.section') settingsSlots.push({ options, component })
+        return () => {}
+      },
+    },
+    effect: (fn) => {
+      const dispose = fn()
+      if (typeof dispose === 'function') disposers.push(dispose)
+      return () => {}
+    },
+  }
+  try {
+    mod.apply(ctx)
+    await new Promise(r => { setTimeout(r, 1560) })
+    assert.equal(settingsSlots.length, 1, 'standalone settings.section registers when workbench is absent')
+    const html = renderToStaticMarkup(React.createElement(settingsSlots[0].component))
+    assert.match(html, new RegExp(mod.en['codeintel.degradedTitle']), 'standalone settings view shows missing workbench notice')
+  } finally {
     for (const dispose of disposers) dispose()
   }
 })

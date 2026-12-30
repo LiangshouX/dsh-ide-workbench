@@ -1017,6 +1017,50 @@ export const CSS = `
   color: var(--iwb-ink-2);
 }
 
+.iwb-settings-ws-rules {
+  padding: 12px 16px 14px;
+  border-top: 1px solid var(--iwb-border-subtle, light-dark(#e5e8ef, #282d37));
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.iwb-settings-ws-rules-head {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.iwb-settings-ws-rules-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.iwb-settings-ws-rule-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 7px 10px;
+  border-radius: 8px;
+  background: var(--iwb-canvas-subtle, light-dark(#f6f8fa, #15181f));
+  border: 1px solid var(--iwb-border-subtle, light-dark(#e5e8ef, #282d37));
+}
+
+.iwb-settings-ws-rule-meta {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+
+.iwb-settings-ws-rule-name {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--iwb-fg);
+}
+
 .iwb-codemirror .cm-lsp-documentation pre code {
   background: transparent !important;
   border: 0 !important;

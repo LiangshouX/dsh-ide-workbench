@@ -158,15 +158,34 @@ export function findCodeGraphDb(root, filePath = '') {
  * @returns {string}
  */
 function readLinePreview(absPath, line1) {
+  return readContextPreview(absPath, line1).preview
+}
+
+/**
+ * Read a 1-indexed target line plus up to 2 surrounding lines above and below
+ * for rich multi-line preview blocks in the Usages popup.
+ * @param {string} absPath
+ * @param {number} line1
+ * @returns {{ preview: string, before: string[], after: string[] }}
+ */
+function readContextPreview(absPath, line1) {
   try {
     const stat = statSync(absPath)
-    if (!stat.isFile() || stat.size > MAX_FILE_BYTES * 2) return ''
+    if (!stat.isFile() || stat.size > MAX_FILE_BYTES * 2) {
+      return { preview: '', before: [], after: [] }
+    }
     const content = readFileSync(absPath, 'utf8')
     const lines = content.split(/\r?\n/)
     const idx = Math.max(0, Math.min(lines.length - 1, (Number(line1) || 1) - 1))
-    return (lines[idx] ?? '').trim()
+    const before = lines.slice(Math.max(0, idx - 2), idx)
+    const after = lines.slice(idx + 1, Math.min(lines.length, idx + 3))
+    return {
+      preview: lines[idx] ?? '',
+      before,
+      after,
+    }
   } catch {
-    return ''
+    return { preview: '', before: [], after: [] }
   }
 }
 
@@ -1061,12 +1080,15 @@ export class SqliteCodeIndex {
         const key = `${relPath}:${ln}`
         if (seen.has(key)) return
         seen.add(key)
+        const ctx = readContextPreview(targetAbs, ln)
         items.push({
           path: relPath,
           line: ln,
           column: col,
           kind: edgeKind,
-          preview: readLinePreview(targetAbs, ln),
+          preview: ctx.preview,
+          before: ctx.before,
+          after: ctx.after,
         })
       }
 
@@ -1123,7 +1145,7 @@ export class SqliteCodeIndex {
     const escaped = symbol.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
     const wordRe = new RegExp(`\\b${escaped}\\b`)
 
-    const pushSite = (relPath, line1, col0, kind, preview) => {
+    const pushSite = (relPath, line1, col0, kind, preview, before = [], after = []) => {
       const key = `${relPath}:${line1}`
       if (seen.has(key)) return
       seen.add(key)
@@ -1132,7 +1154,9 @@ export class SqliteCodeIndex {
         line: line1,
         column: Math.max(0, col0),
         kind,
-        preview: String(preview ?? '').trim().slice(0, 220),
+        preview: String(preview ?? '').slice(0, 260),
+        before,
+        after,
       })
     }
 
@@ -1140,7 +1164,10 @@ export class SqliteCodeIndex {
     try {
       const defs = db.prepare('SELECT rel_path, line, col, signature FROM symbols WHERE name = ? LIMIT 40').all(symbol)
       for (const d of defs) {
-        pushSite(String(d.rel_path), Number(d.line) || 1, Number(d.col) || 0, 'definition', d.signature || '')
+        const relP = String(d.rel_path)
+        const ln = Number(d.line) || 1
+        const ctx = readContextPreview(resolve(absRoot, relP), ln)
+        pushSite(relP, ln, Number(d.col) || 0, 'definition', ctx.preview || d.signature || '', ctx.before, ctx.after)
       }
       trackedFiles = db.prepare('SELECT rel_path FROM files LIMIT 1200').all().map(r => String(r.rel_path))
     } catch {
@@ -1162,9 +1189,21 @@ export class SqliteCodeIndex {
       for (let i = 0; i < lines.length; i += 1) {
         const lineText = lines[i]
         if (!lineText.includes(symbol)) continue
+        const trimmedLine = lineText.trimStart()
+        if (trimmedLine.startsWith('//') || trimmedLine.startsWith('#') || trimmedLine.startsWith('/*') || trimmedLine.startsWith('*')) {
+          continue
+        }
         const match = wordRe.exec(lineText)
         if (!match) continue
-        pushSite(relPath, i + 1, match.index, 'reference', lineText)
+        pushSite(
+          relPath,
+          i + 1,
+          match.index,
+          'reference',
+          lineText,
+          lines.slice(Math.max(0, i - 2), i),
+          lines.slice(i + 1, Math.min(lines.length, i + 3)),
+        )
         if (items.length >= 150) break
       }
     }

@@ -86,6 +86,7 @@ export function SearchPopup({ store, state }) {
    * user never asked for (PRD-v5 review R14).
    */
   const [seeded, setSeeded] = useState(false)
+  const skipNextAutoRun = useRef(false)
 
   /** The files that matched, in the order the host returned them. */
   const files = useMemo(() => (search.results ?? []).filter(file => (file.matches ?? []).length > 0), [search.results])
@@ -118,6 +119,10 @@ export function SearchPopup({ store, state }) {
     setCaseSensitive(live.caseSensitive === true)
     setWholeWord(live.wholeWord === true)
     setRegexp(live.regexp === true)
+    // When opened directly by Semantic Find Usages (`semanticMode: true`) or
+    // `findUsagesText` (`textMatch: true`), the store itself already started
+    // the search for this generation — do not clobber its results 220 ms later!
+    skipNextAutoRun.current = live.semanticMode === true || live.textMatch === true
     setSeeded(true)
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [generation, popup.open])
@@ -127,10 +132,14 @@ export function SearchPopup({ store, state }) {
     // The search waits for the seed: the value the store reset in the same
     // tick as the open must not start a run (PRD-v5 review R14).
     if (seeded !== true) return undefined
+    if (skipNextAutoRun.current) {
+      skipNextAutoRun.current = false
+      return undefined
+    }
     if (timer.current !== null) clearTimeout(timer.current)
     timer.current = setTimeout(() => {
       timer.current = null
-      void store.runSearch(query, { caseSensitive, wholeWord, regexp })
+      void store.runSearch(query, { caseSensitive, wholeWord, regexp, textMatch: false })
     }, query === '' ? 0 : 220)
     return () => {
       if (timer.current !== null) clearTimeout(timer.current)
@@ -244,20 +253,17 @@ export function SearchPopup({ store, state }) {
             ? t('search.empty')
             : (search.error !== null
               ? search.error
-              : // The text version of Find Usages counts its hits with the
-                // usages wording: the list is a fallback, not a plain search.
-                (search.textMatch === true
+              : (search.textMatch === true || search.semanticMode === true
                   ? (totals.matches === 0
                     ? t('nav.noUsages')
                     : interpolate(t('nav.usagesCount'), { count: totals.matches }))
                   : interpolate(t('search.popup.matches'), { count: totals.matches, files: totals.files })))),
         search.truncated === true ? React.createElement('span', { className: 'iwb-search-warn' }, t('search.truncated')) : null,
-        // The text version of Find Usages is a fallback, not a semantic
-        // result: every hit is labelled, so the user knows what the list
-        // really is (PRD-v5 §5.3).
         search.textMatch === true
           ? React.createElement('span', { className: 'iwb-search-textmatch' }, t('nav.textMatch'))
-          : null,
+          : (search.semanticMode === true
+              ? React.createElement('span', { className: 'iwb-search-textmatch' }, t('nav.findUsages'))
+              : null),
       ),
       // The upper half: one row per file that matched. The matches of a file
       // are not repeated here - they are the preview below.
@@ -295,15 +301,18 @@ export function SearchPopup({ store, state }) {
                 const before = Array.isArray(match.before) ? match.before : []
                 const after = Array.isArray(match.after) ? match.after : []
                 const line = match.line ?? 0
+                const previewText = match.preview ?? match.text ?? ''
                 const binary = match.binary === true
                 return React.createElement('div', {
                   key: `${selected.path}:${match.line}:${match.column}:${index}`,
                   className: 'iwb-search-popup-block',
+                  style: { cursor: 'pointer' },
+                  onClick: () => openHit(selected.path, match.line, match.column),
                   onDoubleClick: () => openHit(selected.path, match.line, match.column),
                 },
                   React.createElement('div', { className: 'iwb-search-popup-block-head' },
                     React.createElement('span', { className: 'iwb-search-popup-block-pos' }, `${selected.path}:${line}`),
-                    React.createElement('span', { className: 'iwb-search-popup-block-preview' }, match.preview ?? ''),
+                    React.createElement('span', { className: 'iwb-search-popup-block-preview' }, previewText),
                   ),
                   binary
                     ? React.createElement('div', { className: 'iwb-quick-empty' }, t('search.popup.binary'))
@@ -314,7 +323,7 @@ export function SearchPopup({ store, state }) {
                           text,
                           hit: false,
                         })),
-                        PreviewLine({ key: 'hit', number: line, text: match.preview ?? '', hit: true }),
+                        PreviewLine({ key: 'hit', number: line, text: previewText, hit: true }),
                         after.map((text, at) => PreviewLine({
                           key: `after-${at}`,
                           number: line + at + 1,

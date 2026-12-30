@@ -146,8 +146,8 @@ export function IconChat(props = {}) {
 
 export function IconRefresh(props = {}) {
   return svg([
-    path('M13 8a5 5 0 1 1-1.6-3.7', { key: 'a' }),
-    path('M13.2 2.4v3.2H10', { key: 'b' }),
+    path('M12.2 5.58A4.85 4.85 0 1 0 12.7 9.25', { key: 'a' }),
+    path('M12.55 2.55v3.05H9.5', { key: 'b' }),
   ], props)
 }
 
@@ -164,11 +164,12 @@ export function IconClose(props = {}) {
  */
 export function IconLocate(props = {}) {
   return svg([
-    React.createElement('circle', { key: 'a', cx: 8, cy: 8, r: 3.1, fill: 'none', stroke: 'currentColor', strokeWidth: 1.35 }),
-    path('M8 1.5v2.4', { key: 'b' }),
-    path('M8 12.1v2.4', { key: 'c' }),
-    path('M1.5 8h2.4', { key: 'd' }),
-    path('M12.1 8h2.4', { key: 'e' }),
+    React.createElement('circle', { key: 'ring', cx: 8, cy: 8, r: 4.55, fill: 'none', stroke: 'currentColor', strokeWidth: 1.35 }),
+    React.createElement('circle', { key: 'core', cx: 8, cy: 8, r: 1.15, fill: 'currentColor', stroke: 'none' }),
+    path('M8 1.55v1.9', { key: 'n' }),
+    path('M8 12.55v1.9', { key: 's' }),
+    path('M1.55 8h1.9', { key: 'w' }),
+    path('M12.55 8h1.9', { key: 'e' }),
   ], props)
 }
 
@@ -218,17 +219,14 @@ export function IconCollapseAll(props = {}) {
 }
 
 /**
- * The "fold every folder" glyph: a folder with a chevron that points up.
- *
- * The tree of the Project window is the thing that is folded, so the glyph
- * shows a folder - not a panel, and not the chevron of a disclosure arrow
- * (which would read as "expand"). The chevron points UP because the folders
- * of the tree fold upwards into their parent.
+ * The "fold every folder" glyph (JetBrains New UI Collapse All): converging
+ * top & bottom chevrons meeting a crisp horizontal divider bar.
  */
 export function IconCollapseTree(props = {}) {
   return svg([
-    path('M1.9 12.4V4.2h4.2l1.3 1.8h6.7v6.4z', { key: 'a' }),
-    path('M5.6 10.6L8 8.2l2.4 2.4', { key: 'b' }),
+    path('M4.8 2.4L8 5.6l3.2-3.2', { key: 'top' }),
+    path('M3 8h10', { key: 'bar' }),
+    path('M4.8 13.6L8 10.4l3.2 3.2', { key: 'bottom' }),
   ], props)
 }
 
@@ -247,8 +245,8 @@ export function IconFit(props = {}) {
 
 export function IconSearch(props = {}) {
   return svg([
-    React.createElement('circle', { key: 'a', cx: 7, cy: 7, r: 4.2, fill: 'none', stroke: 'currentColor', strokeWidth: 1.35 }),
-    path('M10.1 10.1l3.1 3.1', { key: 'b' }),
+    React.createElement('circle', { key: 'a', cx: 6.8, cy: 6.8, r: 4.15, fill: 'none', stroke: 'currentColor', strokeWidth: 1.35 }),
+    path('M9.95 9.95L13.4 13.4', { key: 'b' }),
   ], props)
 }
 

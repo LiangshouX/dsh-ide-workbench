@@ -26,7 +26,7 @@ import { call } from './api.js'
 import { baseName, isPathWithin, normalizeScopePath, sameScopePath } from './workspace-scope.js'
 import { DEFAULT_LSP_SETTINGS, LSP_LANGUAGE_IDS } from '../host/settings-defaults.js'
 import {
-  LSP_HOST_HEALTHY_STATES, clientSessionForFile, ensurePooledLspClient,
+  LSP_HOST_HEALTHY_STATES, clientForFile, clientSessionForFile, ensurePooledLspClient,
   healClientForFile, lspClient, reconnectLsp as reconnectLspSession,
   refreshLspSession, releaseLspForStore, samePoolServerFamily,
   scheduleFocusSwitchHibernation, setLspLanguageHint,
@@ -57,6 +57,16 @@ export function canonicalRegistryLanguage(languageId) {
 const DWELL_ACTIVATE_MS = 450
 const AUTO_HEAL_COOLDOWN_MS = 10_000
 const COMPACT_RAM_YAML_BYTES = 2.5 * 1024 ** 3
+const SOURCE_CODE_USAGE_EXT_RE = /\.(py|pyi|pyw|ts|tsx|mts|cts|js|jsx|mjs|cjs|java|kt|kts|go|rs|c|h|cpp|cc|cxx|hpp|hxx|cs|rb|php|swift|scala|lua|vue|svelte|astro|sql|graphql|gql|dart|zig)$/i
+
+function isPureCommentLine(text) {
+  const trimmed = String(text ?? '').trim()
+  return trimmed.startsWith('#')
+    || trimmed.startsWith('//')
+    || trimmed.startsWith('/*')
+    || trimmed.startsWith('* ')
+    || trimmed === '*'
+}
 
 export const DEFAULT_SHORTCUTS = Object.freeze({
   goToDefinition: 'F12',
@@ -549,16 +559,36 @@ export class CodeIntelStore {
   }
 
   /**
+   * Resolve a project-relative or absolute path into an absolute path inside
+   * `this.state.root` matching the root's path separator.
+   * @param {string} rawPath
+   * @returns {string}
+   */
+  resolveProjectPath(rawPath) {
+    if (typeof rawPath !== 'string' || rawPath.trim() === '') return ''
+    const trimmed = rawPath.trim()
+    if (/^[A-Za-z]:[\\/]/.test(trimmed) || trimmed.startsWith('/') || trimmed.startsWith('\\\\')) {
+      return trimmed
+    }
+    const root = typeof this.state.root === 'string' ? this.state.root.replace(/[\\/]+$/, '') : ''
+    if (root === '') return trimmed
+    const sep = root.includes('\\') ? '\\' : '/'
+    const cleanRel = trimmed.replace(/^[\\/]+/, '').split(/[\\/]/).join(sep)
+    return `${root}${sep}${cleanRel}`
+  }
+
+  /**
    * Show a file to the user.
    *
    * The contract reveals the position in the editor of the core; the
    * codeintel does not open tabs of its own.
-   * @param {string} absolutePath the absolute path
-   * @param {{line?: number, column?: number}} [options] the position
+   * @param {string} absolutePath the absolute or project-relative path
+   * @param {{line?: number, column?: number}} [options] 1-based line and column
    */
   openFile(absolutePath, options = {}) {
     const editor = this.contract?.editor
     if (editor === null || editor === undefined || typeof editor.reveal !== 'function') return
+    if (typeof absolutePath !== 'string' || absolutePath === '') return
     try {
       editor.reveal(absolutePath, options.line ?? 1, options.column)
     } catch {
@@ -740,14 +770,242 @@ export class CodeIntelStore {
           return true
         }
       }
-      this.openFile(target.absPath || target.path, {
+      this.openFile(target.absPath || this.resolveProjectPath(target.path), {
         line: Math.max(1, Number(target.line) || 1),
-        column: Number.isInteger(target.column) ? target.column : undefined,
+        column: Number.isInteger(target.column) ? Math.max(1, target.column) : undefined,
       })
       return true
     } catch {
       return false
     }
+  }
+
+  /**
+   * Unified 3-Source Hybrid Semantic Find Usages (`Alt+F7` & context menu):
+   * combines Hot LSP `textDocument/references`, SQLite/CodeGraph AST reference
+   * graph, and workspace source-code whole-word verification so multi-package
+   * Python/polyglot repos never stop at a single open buffer's declaration line,
+   * while excluding Markdown/prose docs noise.
+   *
+   * @param {{ symbol: string, uri?: string, activePath?: string, line0?: number, character0?: number }} params
+   */
+  async findSemanticUsages({ symbol, uri = '', activePath = '', line0 = 0, character0 = 0 }) {
+    const root = this.state.root
+    const clean = typeof symbol === 'string' ? symbol.trim() : ''
+    if (!root || clean === '') return false
+    const token = ++this.searchToken
+    const started = Date.now()
+    const popup = this.state.searchPopup ?? { open: false, index: 0, generation: 0 }
+    this.set({ searchPopup: { ...popup, open: true, index: 0, generation: (popup.generation ?? 0) + 1 } })
+    this.patch('search', {
+      query: clean,
+      wholeWord: true,
+      caseSensitive: true,
+      regexp: false,
+      textMatch: false,
+      semanticMode: true,
+      loading: true,
+      error: null,
+      results: [],
+      tookMs: 0,
+      truncated: false,
+    })
+
+    const normRoot = normalizeScopePath(root).replace(/\/+$/, '')
+    const toRelPosix = (candidatePath) => {
+      if (typeof candidatePath !== 'string' || candidatePath === '') return ''
+      const abs = this.resolveProjectPath(candidatePath)
+      const normAbs = normalizeScopePath(abs)
+      if (normRoot && normAbs.startsWith(`${normRoot}/`)) {
+        const prefixLen = root.replace(/[\\/]+$/, '').length
+        const rawSlice = abs.slice(prefixLen).replace(/^[\\/]+/, '')
+        return rawSlice.split('\\').join('/')
+      }
+      if (!/^[A-Za-z]:[\\/]/.test(candidatePath) && !candidatePath.startsWith('/')) {
+        return candidatePath.split('\\').join('/').replace(/^\/+/, '')
+      }
+      return ''
+    }
+
+    // 1. Hot LSP `textDocument/references` (bounded to 3.5s)
+    const client = activePath ? clientForFile(activePath) : lspClient()
+    const canQueryHot = Boolean(
+      client
+      && client.connected === true
+      && client.serverCapabilities?.referencesProvider
+      && uri
+      && this.state.lsp?.state === 'ready',
+    )
+    const hotPromise = canQueryHot
+      ? Promise.race([
+          client.request('textDocument/references', {
+            textDocument: { uri },
+            position: { line: Math.max(0, line0), character: Math.max(0, character0) },
+            context: { includeDeclaration: true },
+          }).catch(() => []),
+          new Promise(resolveTimeout => setTimeout(() => resolveTimeout([]), 3500)),
+        ])
+      : Promise.resolve([])
+
+    // 2. SQLite / CodeGraph AST reference graph
+    const sqlitePromise = this.#hasReachableHost()
+      ? call('index.references', { root, filePath: activePath, symbol: clean }).catch(() => ({ references: [] }))
+      : Promise.resolve({ references: [] })
+
+    // 3. Workspace source-code whole-word verifier via `contract.host.searchFiles`
+    const hostSearch = this.contract?.host?.searchFiles
+    const codeSearchPromise = typeof hostSearch === 'function'
+      ? hostSearch({ query: clean, wholeWord: true, caseSensitive: true }).catch(() => ({ files: [] }))
+      : Promise.resolve({ files: [] })
+
+    const [hotRaw, sqliteRes, codeSearchRes] = await Promise.all([
+      hotPromise,
+      sqlitePromise,
+      codeSearchPromise,
+    ])
+    if (token !== this.searchToken) return false
+
+    /** @type {Map<string, { path: string, tier: number, matchesMap: Map<number, any> }>} */
+    const filesMap = new Map()
+    const upsertHit = (relPath, line1, col1, preview, before, after, tier) => {
+      if (!relPath || !Number.isFinite(line1) || line1 <= 0) return
+      const key = relPath.toLowerCase()
+      let fileEntry = filesMap.get(key)
+      if (!fileEntry) {
+        fileEntry = { path: relPath, tier, matchesMap: new Map() }
+        filesMap.set(key, fileEntry)
+      } else if (tier < fileEntry.tier) {
+        fileEntry.tier = tier
+      }
+      const existing = fileEntry.matchesMap.get(line1)
+      if (!existing) {
+        fileEntry.matchesMap.set(line1, {
+          line: line1,
+          column: Math.max(1, Number(col1) || 1),
+          preview: typeof preview === 'string' ? preview : '',
+          before: Array.isArray(before) ? before : [],
+          after: Array.isArray(after) ? after : [],
+          tier,
+        })
+      } else {
+        if (tier < existing.tier) {
+          if (Number(col1) > 1) existing.column = Math.trunc(col1)
+          existing.tier = tier
+        } else if ((existing.column <= 1) && Number(col1) > 1) {
+          existing.column = Math.trunc(col1)
+        }
+        if (!existing.preview && preview) existing.preview = preview
+        if ((!existing.before || existing.before.length === 0) && Array.isArray(before) && before.length > 0) {
+          existing.before = before
+        }
+        if ((!existing.after || existing.after.length === 0) && Array.isArray(after) && after.length > 0) {
+          existing.after = after
+        }
+      }
+    }
+
+    // Merge Tier 1: Hot LSP semantic locations
+    for (const loc of Array.isArray(hotRaw) ? hotRaw : []) {
+      const abs = pathOfFileUri(loc?.uri ?? '')
+      if (!abs || !isPathWithin(root, abs)) continue
+      const rel = toRelPosix(abs)
+      const start = loc?.range?.start
+      if (!rel || !start || !Number.isFinite(start.line)) continue
+      upsertHit(rel, Math.trunc(start.line) + 1, (Math.trunc(start.character) || 0) + 1, '', [], [], 1)
+    }
+
+    // Merge Tier 2: SQLite / CodeGraph AST edges & symbol definitions
+    for (const ref of Array.isArray(sqliteRes?.references) ? sqliteRes.references : []) {
+      const rel = toRelPosix(ref?.path ?? '')
+      if (!rel || !SOURCE_CODE_USAGE_EXT_RE.test(rel)) continue
+      if (ref?.kind !== 'definition' && isPureCommentLine(ref?.preview ?? '')) continue
+      upsertHit(
+        rel,
+        Math.max(1, Number(ref.line) || 1),
+        Math.max(1, (Number(ref.column) || 0) + 1),
+        ref.preview ?? '',
+        ref.before,
+        ref.after,
+        2,
+      )
+    }
+
+    // Merge Tier 3: Source-code whole-word usages across all workspace sub-packages
+    for (const file of Array.isArray(codeSearchRes?.files) ? codeSearchRes.files : []) {
+      const rel = toRelPosix(file?.path ?? '')
+      if (!rel || !SOURCE_CODE_USAGE_EXT_RE.test(rel)) continue
+      const hits = file?.matches ?? file?.hits ?? []
+      for (const hit of hits) {
+        const previewText = hit?.preview ?? hit?.text ?? ''
+        if (isPureCommentLine(previewText)) continue
+        upsertHit(
+          rel,
+          Math.max(1, Number(hit.line) || 1),
+          Math.max(1, Number(hit.column) || 1),
+          previewText,
+          hit.before,
+          hit.after,
+          3,
+        )
+      }
+    }
+
+    // Backfill preview text for any Tier-1 Hot-LSP hit whose file wasn't in Tier 2/3
+    for (const fileEntry of filesMap.values()) {
+      const needsPreview = [...fileEntry.matchesMap.values()].some(m => !m.preview)
+      if (!needsPreview) continue
+      const content = await this.readFile(this.resolveProjectPath(fileEntry.path))
+      if (typeof content !== 'string' || content === '') continue
+      const lines = content.split(/\r?\n/)
+      for (const m of fileEntry.matchesMap.values()) {
+        if (m.preview) continue
+        const idx = Math.max(0, Math.min(lines.length - 1, m.line - 1))
+        m.preview = lines[idx] ?? ''
+        m.before = lines.slice(Math.max(0, idx - 2), idx)
+        m.after = lines.slice(idx + 1, Math.min(lines.length, idx + 3))
+      }
+    }
+
+    const activeRel = toRelPosix(activePath)
+    const activeDir = activeRel.includes('/') ? activeRel.slice(0, activeRel.lastIndexOf('/')) : ''
+    const isTestFile = p => /(^|\/)(tests?|__tests__)\/|(\.|_)(test|spec)\.[^/]+$|^test_[^/]+$/i.test(p)
+
+    const results = [...filesMap.values()]
+      .map(entry => ({
+        path: entry.path,
+        tier: entry.tier,
+        matches: [...entry.matchesMap.values()]
+          .sort((a, b) => a.line - b.line)
+          .map(({ tier: _t, ...rest }) => rest),
+      }))
+      .filter(entry => entry.matches.length > 0)
+      .sort((a, b) => {
+        const aSameDir = activeDir !== '' && a.path.startsWith(`${activeDir}/`) ? 1 : 0
+        const bSameDir = activeDir !== '' && b.path.startsWith(`${activeDir}/`) ? 1 : 0
+        if (aSameDir !== bSameDir) return bSameDir - aSameDir
+        if (a.tier !== b.tier) return a.tier - b.tier
+        const aTest = isTestFile(a.path) ? 1 : 0
+        const bTest = isTestFile(b.path) ? 1 : 0
+        if (aTest !== bTest) return aTest - bTest
+        return a.path.localeCompare(b.path)
+      })
+
+    if (token !== this.searchToken) return false
+    if (results.length === 0) {
+      await this.findUsagesText(clean)
+      return true
+    }
+
+    this.patch('search', {
+      loading: false,
+      semanticMode: true,
+      textMatch: false,
+      results,
+      tookMs: Math.max(1, Date.now() - started),
+      truncated: codeSearchRes?.truncated === true,
+      error: null,
+    })
+    return true
   }
 
   async findReferencesViaSqliteIndex(symbol) {
@@ -774,8 +1032,10 @@ export class CodeIntelStore {
           }
           entry.matches.push({
             line: Math.max(1, Number(item.line) || 1),
-            column: Math.max(0, Number(item.column) || 0),
+            column: Math.max(1, (Number(item.column) || 0) + 1),
             preview: typeof item.preview === 'string' ? item.preview : '',
+            before: Array.isArray(item.before) ? item.before : [],
+            after: Array.isArray(item.after) ? item.after : [],
             lineText: typeof item.preview === 'string' ? item.preview : '',
             matchText: clean,
           })
@@ -790,6 +1050,7 @@ export class CodeIntelStore {
             caseSensitive: false,
             regexp: false,
             textMatch: false,
+            semanticMode: true,
             loading: false,
             error: null,
             results: files,
@@ -915,7 +1176,10 @@ export class CodeIntelStore {
         const subApproved = !sameScopePath(scopeRoot, root)
           && (this.#workspaceDefault(scopeRoot) === 'build' || this.#isIndexed(scopeRoot))
         const outcome = subApproved ? 'build' : await this.decideIndex(root)
-        if (outcome === 'conservative') {
+        if (outcome === 'conservative' || outcome === 'cancel') {
+          // Both permanent "Do not enable" and session-only "Skip for now"
+          // silence repeat modal prompts in this session while keeping the
+          // one-click [Enable Index] pill available in the status bar.
           this.rememberIndexDecision(root, 'conservative')
           return
         }
@@ -1328,6 +1592,91 @@ export class CodeIntelStore {
   lspWorkspaceDefault(root) {
     if (typeof root !== 'string' || root === '') return null
     return this.#workspaceDefault(root)
+  }
+
+  /**
+   * True when global semantic analysis is enabled (and not globally set to
+   * `indexOnOpen: 'never'`), while `root` specifically is paused/disabled by a
+   * per-directory user decision, tight-memory refusal, or session skip.
+   * @param {string} [root]
+   * @returns {boolean}
+   */
+  isProjectIndexPaused(root = this.state.root) {
+    if (typeof root !== 'string' || root === '') return false
+    const lsp = this.state.settings?.lsp
+    if (!lsp || lsp.enabled === false) return false
+    if (this.#workspaceDefault(root) === 'conservative') return true
+    if (this.#workspaceDefault(root) === 'build') return false
+    if ((lsp.indexOnOpen ?? 'ask') === 'never') return false
+    if (this.#memoryAnswer(root) === 'conservative') return true
+    for (const [key, decision] of this.lspIndexDecisions) {
+      if (sameScopePath(key, root) && decision === 'conservative') return true
+    }
+    return false
+  }
+
+  /**
+   * Re-enable semantic indexing for `targetRoot` (one-click recovery from
+   * status bar `[启用索引]`, diagnostics modal, or settings directory list).
+   * @param {string} [targetRoot]
+   * @returns {Promise<void>}
+   */
+  async enableWorkspaceIndex(targetRoot = this.state.root) {
+    const root = typeof targetRoot === 'string' && targetRoot.trim() !== '' ? targetRoot.trim() : this.state.root
+    if (root === '') return
+    for (const key of [...this.lspIndexDecisions.keys()]) {
+      if (sameScopePath(key, root)) this.lspIndexDecisions.delete(key)
+    }
+    this.rememberIndexDecision(root, 'build')
+    await this.rememberWorkspaceDecision(root, 'build')
+    if (sameScopePath(root, this.state.root)) {
+      this.codeIntentActive = true
+      refreshLspSession()
+      await this.restartLsp()
+    }
+  }
+
+  /**
+   * Pause semantic indexing for `targetRoot` and remember basic mode so
+   * switching back does not prompt again until re-enabled.
+   * @param {string} [targetRoot]
+   * @returns {Promise<void>}
+   */
+  async disableWorkspaceIndex(targetRoot = this.state.root) {
+    const root = typeof targetRoot === 'string' && targetRoot.trim() !== '' ? targetRoot.trim() : this.state.root
+    if (root === '') return
+    for (const key of [...this.lspIndexDecisions.keys()]) {
+      if (sameScopePath(key, root)) this.lspIndexDecisions.delete(key)
+    }
+    this.rememberIndexDecision(root, 'conservative')
+    await this.rememberWorkspaceDecision(root, 'conservative')
+    if (sameScopePath(root, this.state.root)) {
+      refreshLspSession()
+      await this.degradeLsp()
+    }
+  }
+
+  /**
+   * Clear any remembered per-directory rule for `targetRoot` so it returns to
+   * the global `indexOnOpen` ("Ask me") policy.
+   * @param {string} targetRoot
+   * @returns {Promise<void>}
+   */
+  async forgetWorkspaceDecision(targetRoot) {
+    if (typeof targetRoot !== 'string' || targetRoot.trim() === '') return
+    for (const key of [...this.lspIndexDecisions.keys()]) {
+      if (sameScopePath(key, targetRoot)) this.lspIndexDecisions.delete(key)
+    }
+    const lsp = this.state.settings?.lsp ?? {}
+    const defaults = { ...(lsp.workspaceDefaults ?? {}) }
+    for (const key of Object.keys(defaults)) {
+      if (sameScopePath(key, targetRoot)) delete defaults[key]
+    }
+    const warned = { ...(lsp.memoryWarnedRoots ?? {}) }
+    for (const key of Object.keys(warned)) {
+      if (sameScopePath(key, targetRoot)) delete warned[key]
+    }
+    await this.updateLspSettings({ workspaceDefaults: defaults, memoryWarnedRoots: warned })
   }
 
   /**
@@ -2316,6 +2665,7 @@ export class CodeIntelStore {
       caseSensitive: false,
       regexp: false,
       textMatch: true,
+      semanticMode: false,
       loading: false,
       error: null,
       results: [],
@@ -2349,6 +2699,7 @@ export class CodeIntelStore {
       query: value,
       ...flags,
       textMatch: options.textMatch ?? search.textMatch === true,
+      semanticMode: false,
       loading: value !== '',
       error: null,
     })
@@ -2364,8 +2715,12 @@ export class CodeIntelStore {
       const files = (Array.isArray(result?.files) ? result.files : []).map(file => ({
         ...file,
         // The engine of the core calls the hits of a file `matches`; the
-        // contract of the search names them `hits`. Both are accepted.
-        matches: file?.matches ?? file?.hits ?? [],
+        // contract of the search names them `hits` with `text`. Normalize
+        // `preview` onto every match so SearchPopup renders line text cleanly.
+        matches: (file?.matches ?? file?.hits ?? []).map(hit => ({
+          ...hit,
+          preview: hit?.preview ?? hit?.text ?? '',
+        })),
       }))
       this.patch('search', {
         loading: false,

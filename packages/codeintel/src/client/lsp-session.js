@@ -47,7 +47,7 @@ import { createDiagnosticsClientExtension } from './diagnostics-actions.js'
 import { call, wsUrl } from './api.js'
 import { sanitizeHTML } from './lsp-sanitize.js'
 import { createLspTransport } from './lsp-transport.js'
-import { fileUriOf, languageIdForPath } from './lsp-uri.js'
+import { fileUriOf, languageIdForPath, pathOfFileUri } from './lsp-uri.js'
 import { WorkbenchWorkspace } from './lsp-workspace.js'
 import { isPathWithin, normalizeScopePath } from './workspace-scope.js'
 import { BUILD_REQUEST_TIMEOUT_MS } from '../host/settings-defaults.js'
@@ -976,13 +976,23 @@ export function onLspSessionChange(listener) {
  * It is a thin object so that the workspace does not have to know how the
  * editors are tracked.
  */
+function canonicalEditorUriKey(uri) {
+  if (typeof uri !== 'string' || uri === '') return ''
+  const fsPath = pathOfFileUri(uri)
+  if (fsPath !== null && fsPath !== '') {
+    return `file:${normalizeScopePath(fsPath)}`
+  }
+  return uri
+}
+
 const viewRegistry = {
   /**
    * @param {string} uri the document URI
    * @returns {any} the editor, or `null`
    */
   get(uri) {
-    const views = editorViews.get(uri)
+    const key = canonicalEditorUriKey(uri)
+    const views = editorViews.get(key) ?? editorViews.get(uri)
     if (views === undefined || views.size === 0) return null
     for (const view of views) return view
     return null
@@ -1021,10 +1031,11 @@ function translate(key) {
  */
 export function registerEditorView(uri, view) {
   if (typeof uri !== 'string' || uri === '' || view === null || view === undefined) return
-  let views = editorViews.get(uri)
+  const key = canonicalEditorUriKey(uri)
+  let views = editorViews.get(key)
   if (views === undefined) {
     views = new Set()
-    editorViews.set(uri, views)
+    editorViews.set(key, views)
   }
   views.add(view)
 }
@@ -1035,10 +1046,11 @@ export function registerEditorView(uri, view) {
  * @param {any} view the editor
  */
 export function unregisterEditorView(uri, view) {
-  const views = editorViews.get(uri)
+  const key = canonicalEditorUriKey(uri)
+  const views = editorViews.get(key)
   if (views === undefined) return
   views.delete(view)
-  if (views.size === 0) editorViews.delete(uri)
+  if (views.size === 0) editorViews.delete(key)
 }
 
 /**

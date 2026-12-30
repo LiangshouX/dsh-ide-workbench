@@ -184,35 +184,35 @@ export const CSS = `/*__DSH_FONT_CSS__*/
      host. tests/styles-theme.test.mjs does the oklab maths and checks every
      token, in both branches, on all three surfaces (white, the editor
      background and the code layer). */
-  --iwb-syn-comment-light: color-mix(in oklab, #638392 76%, var(--iwb-fg) 24%);
-  --iwb-syn-comment-dark: color-mix(in oklab, #638392 50%, var(--iwb-fg) 50%);
+  --iwb-syn-comment-light: color-mix(in oklab, #5c7c8d 80%, var(--iwb-fg) 20%);
+  --iwb-syn-comment-dark: color-mix(in oklab, #5c7c8d 50%, var(--iwb-fg) 50%);
   --iwb-syn-comment: light-dark(var(--iwb-syn-comment-light), var(--iwb-syn-comment-dark));
-  --iwb-syn-string-light: color-mix(in oklab, #259f56 76%, var(--iwb-fg) 24%);
-  --iwb-syn-string-dark: color-mix(in oklab, #259f56 76%, var(--iwb-fg) 24%);
+  --iwb-syn-string-light: color-mix(in oklab, #0e9044 86%, var(--iwb-fg) 14%);
+  --iwb-syn-string-dark: color-mix(in oklab, #0e9044 66%, var(--iwb-fg) 34%);
   --iwb-syn-string: light-dark(var(--iwb-syn-string-light), var(--iwb-syn-string-dark));
-  --iwb-syn-keyword-light: color-mix(in oklab, #a870e9 76%, var(--iwb-fg) 24%);
-  --iwb-syn-keyword-dark: color-mix(in oklab, #a870e9 76%, var(--iwb-fg) 24%);
+  --iwb-syn-keyword-light: color-mix(in oklab, #8b44f7 88%, var(--iwb-fg) 12%);
+  --iwb-syn-keyword-dark: color-mix(in oklab, #8b44f7 58%, var(--iwb-fg) 42%);
   --iwb-syn-keyword: light-dark(var(--iwb-syn-keyword-light), var(--iwb-syn-keyword-dark));
-  --iwb-syn-type-light: color-mix(in oklab, #0099a8 76%, var(--iwb-fg) 24%);
-  --iwb-syn-type-dark: color-mix(in oklab, #0099a8 74%, var(--iwb-fg) 26%);
+  --iwb-syn-type-light: color-mix(in oklab, #008a9e 86%, var(--iwb-fg) 14%);
+  --iwb-syn-type-dark: color-mix(in oklab, #008a9e 66%, var(--iwb-fg) 34%);
   --iwb-syn-type: light-dark(var(--iwb-syn-type-light), var(--iwb-syn-type-dark));
-  --iwb-syn-number-light: color-mix(in oklab, #d07200 76%, var(--iwb-fg) 24%);
-  --iwb-syn-number-dark: color-mix(in oklab, #d07200 74%, var(--iwb-fg) 26%);
+  --iwb-syn-number-light: color-mix(in oklab, #c45f00 88%, var(--iwb-fg) 12%);
+  --iwb-syn-number-dark: color-mix(in oklab, #c45f00 64%, var(--iwb-fg) 36%);
   --iwb-syn-number: light-dark(var(--iwb-syn-number-light), var(--iwb-syn-number-dark));
-  --iwb-syn-function-light: color-mix(in oklab, #2a8ee7 76%, var(--iwb-fg) 24%);
-  --iwb-syn-function-dark: color-mix(in oklab, #2a8ee7 76%, var(--iwb-fg) 24%);
+  --iwb-syn-function-light: color-mix(in oklab, #0b75eb 88%, var(--iwb-fg) 12%);
+  --iwb-syn-function-dark: color-mix(in oklab, #0b75eb 62%, var(--iwb-fg) 38%);
   --iwb-syn-function: light-dark(var(--iwb-syn-function-light), var(--iwb-syn-function-dark));
-  --iwb-syn-property-light: color-mix(in oklab, #009b8f 76%, var(--iwb-fg) 24%);
-  --iwb-syn-property-dark: color-mix(in oklab, #009b8f 74%, var(--iwb-fg) 26%);
+  --iwb-syn-property-light: color-mix(in oklab, #008e80 85%, var(--iwb-fg) 15%);
+  --iwb-syn-property-dark: color-mix(in oklab, #008e80 66%, var(--iwb-fg) 34%);
   --iwb-syn-property: light-dark(var(--iwb-syn-property-light), var(--iwb-syn-property-dark));
-  --iwb-syn-tag-light: color-mix(in oklab, #e45c79 76%, var(--iwb-fg) 24%);
-  --iwb-syn-tag-dark: color-mix(in oklab, #e45c79 74%, var(--iwb-fg) 26%);
+  --iwb-syn-tag-light: color-mix(in oklab, #d9325e 88%, var(--iwb-fg) 12%);
+  --iwb-syn-tag-dark: color-mix(in oklab, #d9325e 60%, var(--iwb-fg) 40%);
   --iwb-syn-tag: light-dark(var(--iwb-syn-tag-light), var(--iwb-syn-tag-dark));
-  --iwb-syn-heading-light: color-mix(in oklab, #6684f4 76%, var(--iwb-fg) 24%);
-  --iwb-syn-heading-dark: color-mix(in oklab, #6684f4 76%, var(--iwb-fg) 24%);
+  --iwb-syn-heading-light: color-mix(in oklab, #3e64f5 88%, var(--iwb-fg) 12%);
+  --iwb-syn-heading-dark: color-mix(in oklab, #3e64f5 58%, var(--iwb-fg) 42%);
   --iwb-syn-heading: light-dark(var(--iwb-syn-heading-light), var(--iwb-syn-heading-dark));
-  --iwb-syn-invalid-light: color-mix(in oklab, #ee564a 76%, var(--iwb-fg) 24%);
-  --iwb-syn-invalid-dark: color-mix(in oklab, #ee564a 74%, var(--iwb-fg) 26%);
+  --iwb-syn-invalid-light: color-mix(in oklab, #e0362d 88%, var(--iwb-fg) 12%);
+  --iwb-syn-invalid-dark: color-mix(in oklab, #e0362d 62%, var(--iwb-fg) 38%);
   --iwb-syn-invalid: light-dark(var(--iwb-syn-invalid-light), var(--iwb-syn-invalid-dark));
   --iwb-sidebar: var(--dsw-specific-sidebar-fill, #181b21);
   /* Semantic VCS, Diff and Commit-Graph tokens tuned for WCAG AA (>= 4.5:1)
@@ -237,6 +237,9 @@ export const CSS = `/*__DSH_FONT_CSS__*/
   --iwb-graph-5: light-dark(#006d84, #00b8d9);
   --iwb-graph-6: light-dark(#8b35a8, #c678dd);
   --iwb-graph-7: light-dark(#8a5600, #e0a458);
+  --iwb-jump-wash-peak: light-dark(rgba(245, 158, 11, .26), rgba(251, 191, 36, .24));
+  --iwb-jump-wash-rest: light-dark(rgba(37, 99, 235, .11), rgba(92, 156, 255, .15));
+  --iwb-jump-bar: light-dark(#d97706, #fbbf24);
   /* The type of the workbench (PRD-v8 TYP-01).
      The Latin faces come first and the CJK faces last: a Latin face has no
      CJK glyphs, so the browser walks the list on its own for every script.
@@ -3101,4 +3104,43 @@ label.iwb-settings-title { cursor: pointer; }
 .iwb-prob-sev-error { color: var(--iwb-error); background: color-mix(in srgb, var(--iwb-error) 15%, transparent); }
 .iwb-prob-sev-warning { color: var(--iwb-warn); background: color-mix(in srgb, var(--iwb-warn) 15%, transparent); }
 .iwb-prob-sev-info { color: var(--iwb-accent); background: color-mix(in srgb, var(--iwb-accent) 15%, transparent); }
+
+/* Target-line jump arrival pulse & Project tree Locate File arrival flash */
+@keyframes iwbJumpArrivalPulse {
+  0% {
+    background-color: var(--iwb-jump-wash-peak);
+    box-shadow: inset 3px 0 0 var(--iwb-jump-bar);
+  }
+  45% {
+    background-color: var(--iwb-jump-wash-peak);
+    box-shadow: inset 3px 0 0 var(--iwb-jump-bar);
+  }
+  82% {
+    background-color: var(--iwb-jump-wash-rest);
+    box-shadow: inset 3px 0 0 color-mix(in srgb, var(--iwb-jump-bar) 55%, transparent);
+  }
+  100% {
+    background-color: transparent;
+    box-shadow: inset 3px 0 0 transparent;
+  }
+}
+.iwb-codemirror .cm-line.cm-jump-arrival-line {
+  background-color: var(--iwb-jump-wash-rest);
+  box-shadow: inset 3px 0 0 var(--iwb-jump-bar);
+  border-radius: 2px;
+  animation: iwbJumpArrivalPulse 1.85s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+@keyframes iwbTreeLocatePulse {
+  0%, 35% {
+    background-color: var(--iwb-jump-wash-peak);
+    box-shadow: inset 3px 0 0 var(--iwb-jump-bar);
+  }
+  100% {
+    background-color: var(--iwb-surface-selected);
+    box-shadow: inset 2px 0 0 var(--iwb-accent);
+  }
+}
+.iwb-tree-row.iwb-locate-flash {
+  animation: iwbTreeLocatePulse 1.25s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
 `

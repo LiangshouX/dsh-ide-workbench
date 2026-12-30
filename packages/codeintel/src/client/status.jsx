@@ -139,6 +139,7 @@ export function showRebuildButton(viewKey, lsp = {}) {
  * @returns {boolean} true when the button is shown
  */
 export function showReconnectButton(viewKey, clientState = '') {
+  if (viewKey === 'workspaceOff') return false
   if (viewKey === 'sessionFailed' || viewKey === 'sessionConnecting' || viewKey === 'sessionIdle') return true
   return CLIENT_SESSION_PROBLEMS.includes(clientState)
 }
@@ -407,12 +408,23 @@ export function lspStatusView(store, state) {
       return { ...base, key: 'degraded', text: t('lsp.status.degraded'), tone: 'warn', action: 'diagnostics' }
     case 'failed':
       return { ...base, key: 'failed', text: t('lsp.status.failed'), tone: 'error', action: 'diagnostics' }
+    case 'workspaceOff':
+      return {
+        ...base,
+        key: 'workspaceOff',
+        text: t('lsp.status.workspaceOff'),
+        tone: 'idle',
+        action: 'diagnostics',
+        detail: t('lsp.workspaceOffHint'),
+      }
     case 'idle':
       // When the USER chose the basic mode for this project, the status says
       // so as well (PRD-v5.1 WS-04): a grey dot with no reason reads like a
       // broken feature.
-      if (typeof store.lspWorkspaceDefault === 'function'
-        && store.lspWorkspaceDefault(state?.root) === 'conservative') {
+      if ((typeof store.lspWorkspaceDefault === 'function'
+        && store.lspWorkspaceDefault(state?.root) === 'conservative')
+        || (typeof store.isProjectIndexPaused === 'function'
+          && store.isProjectIndexPaused(state?.root))) {
         return {
           ...base,
           key: 'workspaceOff',
@@ -521,6 +533,17 @@ export function LspStatus({ store, state, onOpenSettings, onOpenDiagnostics }) {
           },
         }, t('lsp.reconnect'))
       : null,
+    view.key === 'workspaceOff' && typeof store.enableWorkspaceIndex === 'function'
+      ? React.createElement('button', {
+          type: 'button',
+          className: 'iwb-lsp-cancel iwb-lsp-install-pill',
+          title: t('lsp.workspaceOffHint'),
+          onClick: event => {
+            event.stopPropagation()
+            void store.enableWorkspaceIndex()
+          },
+        }, label(t, 'lsp.enableProjectIndex', '启用索引'))
+      : null,
     view.key === 'missing' && view.missingEntry?.toolchain?.installable === true && typeof store.installToolchain === 'function'
       ? React.createElement('button', {
           type: 'button',
@@ -594,16 +617,47 @@ export function LspDiagnosticsModal({ store, state, onOpenSettings, onClose }) {
       React.createElement('span', { className: 'iwb-lsp-row-label' }, t('lsp.diagnostics.memorySafeAvailable')),
       React.createElement('span', { className: 'iwb-lsp-row-value' }, `${facts.safeAvailableMB} MB`)))
   }
-  return React.createElement('div', { className: 'iwb-modal-backdrop' },
+  const currentRoot = typeof state?.root === 'string' ? state.root : ''
+  const projectPaused = currentRoot !== '' && typeof store.isProjectIndexPaused === 'function' && store.isProjectIndexPaused(currentRoot)
+  if (currentRoot !== '') {
+    rows.push(React.createElement('div', { key: 'project-policy', className: 'iwb-lsp-row' },
+      React.createElement('span', { className: 'iwb-lsp-row-label' }, label(t, 'lsp.diagnostics.projectPolicy', '当前项目策略')),
+      React.createElement('span', { className: 'iwb-lsp-row-value' }, currentRoot)))
+  }
+  return React.createElement('div', {
+    className: 'iwb-modal-backdrop',
+    onMouseDown: event => { if (event.target === event.currentTarget) onClose?.() },
+  },
     React.createElement('div', { className: 'iwb-modal iwb-lsp-diagnostics' },
       React.createElement('div', { className: 'iwb-modal-title' }, t('lsp.diagnostics.title')),
       React.createElement('div', { className: 'iwb-modal-body' }, rows),
       React.createElement('div', { className: 'iwb-modal-actions' },
-        React.createElement('button', {
-          type: 'button',
-          className: 'iwb-textbtn',
-          onClick: () => { onOpenSettings?.() },
-        }, t('lsp.diagnostics.settings')),
+        currentRoot !== '' && typeof store.enableWorkspaceIndex === 'function'
+          ? (projectPaused
+              ? React.createElement('button', {
+                  type: 'button',
+                  className: 'iwb-textbtn iwb-primary',
+                  onClick: () => {
+                    onClose?.()
+                    void store.enableWorkspaceIndex(currentRoot)
+                  },
+                }, label(t, 'lsp.enableProjectIndex', '启用索引'))
+              : React.createElement('button', {
+                  type: 'button',
+                  className: 'iwb-textbtn',
+                  onClick: () => {
+                    onClose?.()
+                    void store.disableWorkspaceIndex?.(currentRoot)
+                  },
+                }, label(t, 'lsp.disableProjectIndex', '停用本项目索引')))
+          : null,
+        onOpenSettings
+          ? React.createElement('button', {
+              type: 'button',
+              className: 'iwb-textbtn',
+              onClick: () => { onClose?.(); onOpenSettings() },
+            }, t('lsp.diagnostics.settings'))
+          : null,
         React.createElement('button', {
           type: 'button',
           className: 'iwb-textbtn',

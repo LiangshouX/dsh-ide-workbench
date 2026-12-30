@@ -1492,19 +1492,50 @@ export class WorkbenchStore {
     this.persist()
   }
 
-  setSelectedPath(path) {
+  /**
+   * Normalize any project-relative or differently-cased/slashed path (e.g.
+   * `d:/Code/.../foo.py` from an LSP URI) onto the exact canonical spelling of
+   * `this.state.root` (`D:\Code\...\foo.py`) so tabs and tree rows always match.
+   * @param {string} rawPath
+   * @returns {string}
+   */
+  #canonicalProjectPath(rawPath) {
+    if (typeof rawPath !== 'string' || rawPath.trim() === '') return ''
+    const trimmed = rawPath.trim()
+    const root = typeof this.state.root === 'string' ? this.state.root.replace(/[\\/]+$/, '') : ''
+    if (root === '') return trimmed
+    const sep = root.includes('\\') ? '\\' : '/'
+    const isAbs = /^[A-Za-z]:[\\/]/.test(trimmed) || trimmed.startsWith('/') || trimmed.startsWith('\\\\')
+    if (!isAbs) {
+      const cleanRel = trimmed.replace(/^[\\/]+/, '').split(/[\\/]/).join(sep)
+      return cleanRel === '' ? root : `${root}${sep}${cleanRel}`
+    }
+    const rel = relativePathWithin(root, trimmed)
+    if (rel === null) return trimmed
+    if (rel === '') return root
+    return `${root}${sep}${rel.split('/').join(sep)}`
+  }
+
+  setSelectedPath(rawPath) {
+    const path = this.#canonicalProjectPath(rawPath)
     const selection = typeof path === 'string' && path !== '' ? new Set([path]) : new Set()
     this.set({ selectedPath: path, selectedPaths: selection, anchorPath: path })
+    if (path === '' || this.state.root === '') return
     const expanded = new Set(this.state.expanded)
     let parent = parentPath(path)
     let guard = 0
     while (parent.length >= this.state.root.length && guard < 64) {
-      if (!expanded.has(parent)) {
+      const isRoot = sameScopePath(parent, this.state.root)
+      if (!isRoot && !expanded.has(parent)) {
         expanded.add(parent)
+      }
+      if (this.state.dirs.get(parent)?.entries === undefined) {
         void this.loadDir(parent)
       }
-      if (parent === this.state.root) break
-      parent = parentPath(parent)
+      if (isRoot) break
+      const nextParent = parentPath(parent)
+      if (nextParent === parent) break
+      parent = nextParent
       guard += 1
     }
     this.set({ expanded })
@@ -3235,25 +3266,30 @@ export class WorkbenchStore {
    * @param {string} path absolute path
    * @param {{ rel?: string, preview?: boolean, line?: number, column?: number }} [options]
    */
-  openFile(path, options = {}) {
-    if (typeof path !== 'string' || path === '') return
+  openFile(rawPath, options = {}) {
+    if (typeof rawPath !== 'string' || rawPath.trim() === '') return
+    const path = this.#canonicalProjectPath(rawPath)
+    if (path === '') return
+    const hasLineJump = Number.isInteger(options.line) && options.line > 0
+    const nextRevealTick = hasLineJump ? ((this._revealTickSeq = (this._revealTickSeq ?? 0) + 1)) : 0
     const rel = options.rel ?? this.relOf(path)
-    const existing = this.state.tabs.find(tab => tab.kind === 'file' && tab.path === path)
+    const existing = this.state.tabs.find(tab => tab.kind === 'file' && sameScopePath(tab.path, path))
     if (existing !== undefined) {
       const tabs = this.state.tabs.map(tab => (tab === existing ? { ...tab, preview: tab.preview && options.preview === true } : tab))
       this.set({ tabs, activeId: existing.id })
       this.#syncBlameToTab(existing.id)
-      if (Number.isInteger(options.line)) {
-        // A jump carries the column as well (PRD-v5 §5.5); without one the
-        // previous column is dropped, so the caret lands on the line start.
+      if (hasLineJump) {
+        // A jump carries the column and a monotonic `revealTick` so jumping to
+        // the same target line twice still scrolls, centers, and pulses it.
         this.#updateTab(existing.id, {
           revealLine: options.line,
           revealColumn: Number.isInteger(options.column) ? options.column : null,
+          revealTick: nextRevealTick,
         })
       }
       if (this.#shouldAutoSelectOpened()) this.setSelectedPath(path)
       if (options.preview !== true) void this.pinTab(existing.id, { silent: true })
-      this.#recordNav(path, options.line, options.column, !Number.isInteger(options.line))
+      this.#recordNav(path, options.line, options.column, !hasLineJump)
       this.#recordRecentFile(path, rel)
       void this.ensureTabContent(existing.id)
       this.persist()
@@ -3282,10 +3318,11 @@ export class WorkbenchStore {
       dirty: false,
       saving: false,
       conflict: null,
-      revealLine: Number.isInteger(options.line) ? options.line : null,
+      revealLine: hasLineJump ? options.line : null,
       // The column of the jump target (PRD-v5 §5.5); null keeps the old
       // line-only behaviour.
       revealColumn: Number.isInteger(options.column) ? options.column : null,
+      revealTick: nextRevealTick,
     }
     let tabs = this.state.tabs
     if (preview) {

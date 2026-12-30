@@ -12,6 +12,7 @@
 import React, { useEffect, useMemo, useState } from 'react'
 import { DEFAULT_LSP_SETTINGS, IDLE_POLICIES } from '../host/settings-defaults.js'
 import { DEFAULT_SHORTCUTS, memoryDecisionOf } from './store.js'
+import { baseName, normalizeScopePath, sameScopePath } from './workspace-scope.js'
 import { useStoreState } from './hooks.js'
 import { storeOf } from './registry.js'
 import { interpolate, ImportToolchainModal, Toast } from './status.jsx'
@@ -218,6 +219,40 @@ export function SettingsForm({ store, state }) {
   }
 
   const idlePolicy = lsp.autoExit === false ? 'never' : (lsp.idlePolicy ?? 'after')
+  const currentRoot = typeof state?.root === 'string' ? state.root.trim() : ''
+  const workspaceRules = useMemo(() => {
+    const entries = new Map()
+    const defaults = (lsp.workspaceDefaults && typeof lsp.workspaceDefaults === 'object') ? lsp.workspaceDefaults : {}
+    const warned = (lsp.memoryWarnedRoots && typeof lsp.memoryWarnedRoots === 'object') ? lsp.memoryWarnedRoots : {}
+    for (const [pathKey, decision] of Object.entries(defaults)) {
+      if (decision !== 'build' && decision !== 'conservative') continue
+      const norm = normalizeScopePath(pathKey)
+      if (!norm) continue
+      entries.set(norm, { path: pathKey, enabled: decision === 'build', persisted: true })
+    }
+    for (const [pathKey, answer] of Object.entries(warned)) {
+      if (answer !== 'conservative' && answer !== 'accepted') continue
+      const norm = normalizeScopePath(pathKey)
+      if (!norm || entries.has(norm)) continue
+      entries.set(norm, { path: pathKey, enabled: false, persisted: true })
+    }
+    if (currentRoot !== '') {
+      const norm = normalizeScopePath(currentRoot)
+      if (norm && !entries.has(norm)) {
+        const paused = typeof store.isProjectIndexPaused === 'function' && store.isProjectIndexPaused(currentRoot)
+        const decided = typeof store.lspIndexDecision === 'function' ? store.lspIndexDecision(currentRoot) : 'unknown'
+        if (paused || decided === 'build') {
+          entries.set(norm, { path: currentRoot, enabled: !paused, persisted: false })
+        }
+      }
+    }
+    return [...entries.values()].sort((a, b) => {
+      const aCur = currentRoot !== '' && sameScopePath(a.path, currentRoot) ? 1 : 0
+      const bCur = currentRoot !== '' && sameScopePath(b.path, currentRoot) ? 1 : 0
+      if (aCur !== bCur) return bCur - aCur
+      return a.path.localeCompare(b.path)
+    })
+  }, [lsp.workspaceDefaults, lsp.memoryWarnedRoots, currentRoot, store, state])
   const memDecision = memoryDecisionOf(resources)
   const memToneClass = memDecision === 'low'
     ? ' iwb-settings-mem-low'
@@ -291,6 +326,61 @@ export function SettingsForm({ store, state }) {
 
         idlePolicy === 'never'
           ? React.createElement('div', { className: 'iwb-settings-warning' }, t('settings.lspIdlePolicyNeverWarning'))
+          : null,
+
+        workspaceRules.length > 0
+          ? React.createElement('div', { className: 'iwb-settings-ws-rules' },
+              React.createElement('div', { className: 'iwb-settings-ws-rules-head' },
+                React.createElement('div', { className: 'iwb-settings-title' },
+                  labelOrFallback(t, 'settings.lspWorkspaceRules', '项目目录索引策略')),
+                React.createElement('div', { className: 'iwb-settings-hint' },
+                  labelOrFallback(t, 'settings.lspWorkspaceRulesHint', '已记住选择的目录在切换时不再重复弹窗询问，可随时在此切换或恢复为询问。')),
+              ),
+              React.createElement('div', { className: 'iwb-settings-ws-rules-list' },
+                ...workspaceRules.map((rule) => {
+                  const isCurrent = currentRoot !== '' && sameScopePath(rule.path, currentRoot)
+                  return React.createElement('div', {
+                    key: normalizeScopePath(rule.path),
+                    className: 'iwb-settings-ws-rule-row',
+                  },
+                    CapsuleSwitch({
+                      checked: rule.enabled,
+                      ariaLabel: rule.path,
+                      onChange: (event) => {
+                        if (event.target.checked) {
+                          if (typeof store.enableWorkspaceIndex === 'function') {
+                            void store.enableWorkspaceIndex(rule.path)
+                          } else {
+                            void store.rememberWorkspaceDecision?.(rule.path, 'build')
+                          }
+                        } else if (typeof store.disableWorkspaceIndex === 'function') {
+                          void store.disableWorkspaceIndex(rule.path)
+                        } else {
+                          void store.rememberWorkspaceDecision?.(rule.path, 'conservative')
+                        }
+                      },
+                    }),
+                    React.createElement('div', { className: 'iwb-settings-ws-rule-meta', title: rule.path },
+                      React.createElement('div', { className: 'iwb-settings-language-title-line' },
+                        React.createElement('span', { className: 'iwb-settings-ws-rule-name' }, baseName(rule.path) || rule.path),
+                        isCurrent
+                          ? React.createElement('span', { className: 'iwb-settings-lang-badge iwb-settings-lang-badge-managed' },
+                              labelOrFallback(t, 'settings.lspWorkspaceCurrentTag', '当前目录'))
+                          : null,
+                      ),
+                      React.createElement('span', { className: 'iwb-settings-language-cmd' }, rule.path),
+                    ),
+                    rule.persisted && typeof store.forgetWorkspaceDecision === 'function'
+                      ? React.createElement('button', {
+                          type: 'button',
+                          className: 'iwb-textbtn iwb-small',
+                          onClick: () => { void store.forgetWorkspaceDecision(rule.path) },
+                        }, labelOrFallback(t, 'settings.lspWorkspaceReset', '恢复询问'))
+                      : null,
+                  )
+                }),
+              ),
+            )
           : null,
       ],
     }),

@@ -37,9 +37,9 @@
  * of the user behind the back of the workbench.
  */
 import React, { useEffect, useRef, useState } from 'react'
-import { EditorState, Compartment } from '@codemirror/state'
+import { EditorState, Compartment, StateEffect, StateField } from '@codemirror/state'
 import {
-  EditorView, keymap, lineNumbers, highlightActiveLine, highlightActiveLineGutter,
+  Decoration, EditorView, keymap, lineNumbers, highlightActiveLine, highlightActiveLineGutter,
   drawSelection, dropCursor, rectangularSelection, crosshairCursor, highlightSpecialChars,
 } from '@codemirror/view'
 import { defaultKeymap, history, historyField, historyKeymap, indentWithTab, insertNewline } from '@codemirror/commands'
@@ -108,6 +108,32 @@ const languageCompartment = new Compartment()
 const blameCompartment = new Compartment()
 const vcsCompartment = new Compartment()
 const presetKeymapCompartment = new Compartment()
+
+/**
+ * Target-line arrival highlight pulse when jumping from Go to Definition,
+ * Find Usages, Global Search, Problems, or Go to Line.
+ */
+export const setJumpArrivalLine = StateEffect.define()
+const jumpArrivalMark = Decoration.line({ class: 'cm-jump-arrival-line' })
+const jumpArrivalField = StateField.define({
+  create: () => Decoration.none,
+  update(decorations, tr) {
+    let next = decorations.map(tr.changes)
+    for (const effect of tr.effects) {
+      if (!effect.is(setJumpArrivalLine)) continue
+      const lineNum = effect.value
+      if (!Number.isInteger(lineNum) || lineNum <= 0 || tr.state.doc.lines <= 0) {
+        next = Decoration.none
+      } else {
+        const clamped = Math.min(Math.max(1, lineNum), tr.state.doc.lines)
+        const lineObj = tr.state.doc.line(clamped)
+        next = Decoration.set([jumpArrivalMark.range(lineObj.from)])
+      }
+    }
+    return next
+  },
+  provide: field => EditorView.decorations.from(field),
+})
 
 /**
  * A callback that does nothing.
@@ -214,14 +240,73 @@ export async function loadLanguageForPath(path) {
  * deliberately not used: the host theme is not the system theme.
  */
 const HIGHLIGHT = HighlightStyle.define([
-  { tag: tags.comment, color: 'var(--iwb-syn-comment)', fontStyle: 'italic' },
-  { tag: [tags.string, tags.special(tags.string)], color: 'var(--iwb-syn-string)' },
-  { tag: [tags.keyword, tags.modifier], color: 'var(--iwb-syn-keyword)' },
-  { tag: [tags.number, tags.bool, tags.null], color: 'var(--iwb-syn-number)' },
-  { tag: [tags.typeName, tags.className, tags.namespace], color: 'var(--iwb-syn-type)' },
-  { tag: [tags.function(tags.variableName), tags.function(tags.propertyName)], color: 'var(--iwb-syn-function)' },
-  { tag: [tags.propertyName, tags.attributeName], color: 'var(--iwb-syn-property)' },
+  { tag: [tags.comment, tags.lineComment, tags.blockComment, tags.docComment], color: 'var(--iwb-syn-comment)', fontStyle: 'italic' },
+  { tag: [tags.string, tags.special(tags.string), tags.regexp, tags.character], color: 'var(--iwb-syn-string)' },
+  { tag: tags.escape, color: 'var(--iwb-syn-number)', fontWeight: '550' },
+  {
+    tag: [
+      tags.keyword,
+      tags.controlKeyword,
+      tags.operatorKeyword,
+      tags.definitionKeyword,
+      tags.moduleKeyword,
+      tags.modifier,
+    ],
+    color: 'var(--iwb-syn-keyword)',
+    fontWeight: '550',
+  },
+  {
+    tag: [
+      tags.number,
+      tags.integer,
+      tags.float,
+      tags.bool,
+      tags.null,
+      tags.atom,
+      tags.constant(tags.variableName),
+    ],
+    color: 'var(--iwb-syn-number)',
+  },
+  {
+    tag: [
+      tags.typeName,
+      tags.className,
+      tags.namespace,
+      tags.standard(tags.typeName),
+      tags.definition(tags.typeName),
+      tags.definition(tags.className),
+    ],
+    color: 'var(--iwb-syn-type)',
+  },
+  {
+    tag: [
+      tags.function(tags.variableName),
+      tags.function(tags.propertyName),
+      tags.definition(tags.function(tags.variableName)),
+      tags.definition(tags.function(tags.propertyName)),
+      tags.standard(tags.variableName),
+    ],
+    color: 'var(--iwb-syn-function)',
+  },
+  {
+    tag: [
+      tags.propertyName,
+      tags.attributeName,
+      tags.definition(tags.propertyName),
+      tags.labelName,
+    ],
+    color: 'var(--iwb-syn-property)',
+  },
+  {
+    tag: [tags.self, tags.special(tags.variableName)],
+    color: 'var(--iwb-syn-tag)',
+    fontStyle: 'italic',
+  },
   { tag: [tags.tagName, tags.angleBracket], color: 'var(--iwb-syn-tag)' },
+  {
+    tag: [tags.meta, tags.annotation, tags.processingInstruction],
+    color: 'var(--iwb-syn-heading)',
+  },
   { tag: tags.heading, color: 'var(--iwb-syn-heading)', fontWeight: 'bold' },
   { tag: tags.strong, fontWeight: 'bold' },
   { tag: tags.emphasis, fontStyle: 'italic' },
@@ -291,7 +376,7 @@ export const EDITOR_THEME_RULES = {
   // precedence fight against a second set of rules here.
 }
 
-const THEME = EditorView.theme(EDITOR_THEME_RULES, { dark: true })
+const THEME = EditorView.theme(EDITOR_THEME_RULES)
 
 function selectionOf(view, match) {
   return { anchor: match.from, head: match.to }
@@ -596,6 +681,7 @@ export function editorExtensions(options = {}) {
     // document stays open, see `blame-gutter.js`).
     blameField,
     blameCompartment.of(blameActive ? buildBlameGutter() : []),
+    jumpArrivalField,
     EditorView.updateListener.of((update) => {
       let nextCursor = undefined
       if (update.selectionSet || update.docChanged) {
@@ -628,7 +714,7 @@ export function editorExtensions(options = {}) {
  *   contract?: object, renderSlot?: Function }} props
  */
 export function CodeEditor({
-  value, baseText = null, path, fontSize = 13, keymapPreset = 'jetbrains', resetToken = 0, readOnly = false, revealLine = null, revealColumn = null,
+  value, baseText = null, path, fontSize = 13, keymapPreset = 'jetbrains', resetToken = 0, readOnly = false, revealLine = null, revealColumn = null, revealTick = 0,
   sessionKey = null, getSession = null, saveSession = null, highlightEnabled = true,
   onFindRequest, onReplaceRequest, onFindInFiles, onReady, onChange, onSave, onCursor,
   onSendToChat, onCompareClipboard = null, onOpenStructure = null, onOpenLocalHistory = null,
@@ -642,6 +728,7 @@ export function CodeEditor({
   const hostRef = useRef(null)
   const stageRef = useRef(null)
   const viewRef = useRef(null)
+  const jumpFlashTimerRef = useRef(null)
   const pathRef = useRef(path)
   const [menu, setMenu] = useState(null)
   const [vcsHunks, setVcsHunks] = useState([])
@@ -865,9 +952,39 @@ export function CodeEditor({
       }
     }
     applySavedFolds()
-    const initial = revealPosition(view.state, revealLine, revealColumn)
-    if (initial !== null) {
-      view.dispatch({ selection: { anchor: initial }, scrollIntoView: true })
+    const dispatchJumpReveal = (targetView, lineNum, colNum) => {
+      const pos = revealPosition(targetView.state, lineNum, colNum)
+      if (pos === null) return false
+      const targetLine = Math.min(Math.max(1, lineNum), targetView.state.doc.lines)
+      targetView.dispatch({
+        selection: { anchor: pos },
+        effects: [
+          EditorView.scrollIntoView(pos, { y: 'center' }),
+          setJumpArrivalLine.of(targetLine),
+        ],
+      })
+      if (jumpFlashTimerRef.current !== null) clearTimeout(jumpFlashTimerRef.current)
+      jumpFlashTimerRef.current = setTimeout(() => {
+        jumpFlashTimerRef.current = null
+        if (viewRef.current === targetView) {
+          try { targetView.dispatch({ effects: setJumpArrivalLine.of(null) }) } catch { /* gone */ }
+        }
+      }, 1850)
+      return true
+    }
+    const didRevealInitial = dispatchJumpReveal(view, revealLine, revealColumn)
+    if (didRevealInitial) {
+      // Re-center on next animation frame in case container dimensions or
+      // saved folds settled after initial EditorView mount.
+      if (typeof requestAnimationFrame === 'function') {
+        requestAnimationFrame(() => {
+          if (viewRef.current !== view) return
+          const pos = revealPosition(view.state, revealLine, revealColumn)
+          if (pos !== null) {
+            try { view.dispatch({ effects: EditorView.scrollIntoView(pos, { y: 'center' }) }) } catch { /* gone */ }
+          }
+        })
+      }
     } else if (savedSession !== null && savedSession !== undefined && view.scrollDOM != null) {
       if (Number.isFinite(savedSession.scrollTop)) view.scrollDOM.scrollTop = savedSession.scrollTop
       if (Number.isFinite(savedSession.scrollLeft)) view.scrollDOM.scrollLeft = savedSession.scrollLeft
@@ -1017,6 +1134,10 @@ export function CodeEditor({
           /* best-effort session snapshot */
         }
       }
+      if (jumpFlashTimerRef.current !== null) {
+        clearTimeout(jumpFlashTimerRef.current)
+        jumpFlashTimerRef.current = null
+      }
       onScrollDomRef.current?.(null, null)
       viewRef.current = null
       view.destroy()
@@ -1101,8 +1222,22 @@ export function CodeEditor({
     if (view === null) return
     const position = revealPosition(view.state, revealLine, revealColumn)
     if (position === null) return
-    view.dispatch({ selection: { anchor: position }, scrollIntoView: true })
-  }, [revealLine, revealColumn])
+    const targetLine = Math.min(Math.max(1, revealLine), view.state.doc.lines)
+    view.dispatch({
+      selection: { anchor: position },
+      effects: [
+        EditorView.scrollIntoView(position, { y: 'center' }),
+        setJumpArrivalLine.of(targetLine),
+      ],
+    })
+    if (jumpFlashTimerRef.current !== null) clearTimeout(jumpFlashTimerRef.current)
+    jumpFlashTimerRef.current = setTimeout(() => {
+      jumpFlashTimerRef.current = null
+      if (viewRef.current === view) {
+        try { view.dispatch({ effects: setJumpArrivalLine.of(null) }) } catch { /* gone */ }
+      }
+    }, 1850)
+  }, [revealLine, revealColumn, revealTick])
 
   const sendSelection = () => {
     const current = menu
@@ -1183,7 +1318,21 @@ export function CodeEditor({
     if (!view) return
     const pos = revealPosition(view.state, lineNum, colNum)
     if (pos !== null) {
-      view.dispatch({ selection: { anchor: pos }, scrollIntoView: true })
+      const targetLine = Math.min(Math.max(1, lineNum), view.state.doc.lines)
+      view.dispatch({
+        selection: { anchor: pos },
+        effects: [
+          EditorView.scrollIntoView(pos, { y: 'center' }),
+          setJumpArrivalLine.of(targetLine),
+        ],
+      })
+      if (jumpFlashTimerRef.current !== null) clearTimeout(jumpFlashTimerRef.current)
+      jumpFlashTimerRef.current = setTimeout(() => {
+        jumpFlashTimerRef.current = null
+        if (viewRef.current === view) {
+          try { view.dispatch({ effects: setJumpArrivalLine.of(null) }) } catch { /* gone */ }
+        }
+      }, 1850)
       view.focus()
     }
   }
