@@ -319,3 +319,43 @@ test('UX-CI-02: 3-source Hybrid Semantic Find Usages merges cross-file Python im
     await rm(tempRoot, { recursive: true, force: true })
   }
 })
+
+test('UX-CI-03: LspDiagnosticsModal renders structured diagnostic card, suppresses trivial "ready" reason noise, and labels Close button properly', async () => {
+  const mod = await loadClientBundle()
+  const t = key => mod.zh[key] ?? key
+  const store = new mod.CodeIntelStore({ t })
+  store.set({
+    root: 'D:\\Code\\Python\\REME-WORKPLACE',
+    settings: { lsp: { enabled: true, workspaceDefaults: {} } },
+    sqliteIndex: { available: true, backend: 'codegraph', symbolCount: 412, fileCount: 38 },
+    lsp: {
+      enabled: true,
+      state: 'idle',
+      detail: 'ready',
+      consecutiveFailures: 0,
+      consecutiveTimeouts: 0,
+      resources: {
+        availableBytes: 1946 * 1024 * 1024,
+        needMB: 288,
+        reservedBytes: 1014 * 1024 * 1024,
+      },
+    },
+  })
+
+  const html = renderToStaticMarkup(React.createElement(mod.LspDiagnosticsModal, {
+    store,
+    state: store.state,
+    onClose: () => {},
+  }))
+
+  assert.match(html, /iwb-lsp-diag-card/, 'renders structured key-value card container')
+  assert.match(html, /iwb-lsp-diag-status-pill/, 'renders semantic status pill badge')
+  assert.doesNotMatch(html, /原因<\/span>/, 'suppresses trivial detail="ready" noise from Reason row')
+  assert.doesNotMatch(html, /语义分析已关闭。/, 'never uses sentence "语义分析已关闭。" as the Close button label')
+  assert.match(html, />关闭<\/button>/, 'uses clean "关闭" label on Close button')
+  assert.match(html, /按需启用/, 'displays human-readable project index policy badge alongside project path')
+  assert.match(html, /CodeGraph 已就绪/, 'surfaces local SQLite / CodeGraph cold index readiness')
+
+  store.dispose()
+})
+

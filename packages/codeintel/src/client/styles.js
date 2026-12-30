@@ -1162,26 +1162,311 @@ export const CSS = `
 }
 
 /* ── semantic diagnostics panel (MEM-03) ───────────────────────────────── */
-/* The panel answers "what is the language server doing": the state, the
-   failure counter, the memory estimate and the tail of its stderr. The body
-   scrolls, so a long log never pushes the actions out of the dialog. */
-.iwb-lsp-diagnostics {
-  width: min(520px, calc(100% - 40px)); max-height: 82%;
-  display: flex; flex-direction: column;
+.iwb-lsp-diag-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 98;
+  background: var(--iwb-scrim, light-dark(rgba(15, 23, 42, .26), rgba(0, 0, 0, .56)));
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 20px;
 }
 
-.iwb-lsp-diagnostics-body { flex: 1 1 auto; min-height: 0; overflow: auto; }
+.iwb-modal.iwb-lsp-diagnostics,
+.iwb-lsp-diagnostics {
+  width: min(500px, calc(100vw - 36px));
+  max-height: min(82vh, 620px);
+  display: flex;
+  flex-direction: column;
+  padding: 0;
+  border-radius: 12px;
+  border: 1px solid var(--iwb-border-crisp, light-dark(#d4d9e2, #363d4a));
+  background: var(--iwb-elevated, light-dark(#ffffff, #1d2129));
+  color: var(--iwb-fg);
+  box-shadow: var(--iwb-popover-shadow, 0 20px 46px -10px rgba(15, 23, 42, .2));
+  font-family: var(--iwb-font);
+  overflow: hidden;
+}
 
-.iwb-lsp-diagnostics-row { display: flex; gap: 10px; padding: 5px 0; border-bottom: 1px solid var(--iwb-border); }
+.iwb-lsp-diag-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 14px 16px 12px 18px;
+  border-bottom: 1px solid var(--iwb-border-subtle, light-dark(#e5e8ef, #282d37));
+}
 
-.iwb-lsp-diagnostics-key { flex: 0 0 130px; color: var(--iwb-muted); font-size: 11.5px; }
+.iwb-lsp-diag-title-group {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
 
-.iwb-lsp-diagnostics-value { flex: 1 1 auto; min-width: 0; word-break: break-word; font-size: 12px; }
+.iwb-lsp-diag-title,
+.iwb-modal.iwb-lsp-diagnostics h2.iwb-lsp-diag-title {
+  margin: 0;
+  font-size: 14.5px;
+  font-weight: 600;
+  line-height: 1.35;
+  letter-spacing: -0.01em;
+  color: var(--iwb-fg);
+}
+
+.iwb-lsp-diag-close {
+  width: 26px;
+  height: 26px;
+  flex: 0 0 26px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--iwb-ink-3, light-dark(#6b7280, #7d8694));
+  font-size: 12px;
+  cursor: pointer;
+  transition: background 120ms ease, color 120ms ease;
+}
+
+.iwb-lsp-diag-close:hover {
+  background: var(--iwb-canvas-subtle, light-dark(#f3f4f6, #262c36));
+  color: var(--iwb-fg);
+}
+
+.iwb-lsp-diagnostics-body {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 14px 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.iwb-lsp-diag-card {
+  display: flex;
+  flex-direction: column;
+  border-radius: 9px;
+  border: 1px solid var(--iwb-border-subtle, light-dark(#e5e8ef, #282d37));
+  background: var(--iwb-canvas-subtle, light-dark(#f7f9fb, #161920));
+  padding: 2px 14px;
+}
+
+.iwb-lsp-diag-row {
+  display: grid;
+  grid-template-columns: 112px minmax(0, 1fr);
+  align-items: center;
+  gap: 12px;
+  padding: 9px 0;
+  border-bottom: 1px solid var(--iwb-border-subtle, light-dark(#e5e8ef, #282d37));
+}
+
+.iwb-lsp-diag-row:last-child {
+  border-bottom: 0;
+}
+
+.iwb-lsp-diag-row-top {
+  align-items: flex-start;
+}
+
+.iwb-lsp-diag-row-top .iwb-lsp-diag-label {
+  padding-top: 2px;
+}
+
+.iwb-lsp-diag-label {
+  color: var(--iwb-ink-2, light-dark(#4b5563, #9ca3af));
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 1.45;
+  white-space: nowrap;
+}
+
+.iwb-lsp-diag-value {
+  min-width: 0;
+  color: var(--iwb-fg);
+  font-size: 12.5px;
+  line-height: 1.45;
+  word-break: break-word;
+  user-select: text;
+}
+
+.iwb-lsp-diag-inline {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.iwb-lsp-diag-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.iwb-lsp-diag-num {
+  font-variant-numeric: tabular-nums;
+  font-weight: 500;
+}
+
+.iwb-lsp-diag-subtext {
+  font-size: 11.5px;
+  color: var(--iwb-ink-3, light-dark(#6b7280, #8a93a1));
+  line-height: 1.4;
+}
+
+.iwb-lsp-diag-status-pill,
+.iwb-lsp-diag-subbadge {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 20px;
+  padding: 0 8px;
+  border-radius: 999px;
+  corner-shape: round;
+  font-size: 11.5px;
+  font-weight: 600;
+  line-height: 1;
+  border: 1px solid var(--iwb-border-crisp, light-dark(#d4d9e2, #363d4a));
+  background: var(--iwb-elevated, light-dark(#ffffff, #222730));
+  color: var(--iwb-ink-2);
+}
+
+.iwb-lsp-diag-subbadge {
+  height: 19px;
+  padding: 0 7px;
+  font-size: 11px;
+  font-weight: 500;
+}
+
+.iwb-lsp-diag-dot {
+  width: 6px;
+  height: 6px;
+  flex: 0 0 6px;
+  border-radius: 50%;
+  corner-shape: round;
+  background: currentColor;
+}
+
+.iwb-lsp-diag-status-pill.iwb-tone-ok,
+.iwb-lsp-diag-subbadge.iwb-tone-ok {
+  color: light-dark(#15803d, #4ade80);
+  background: light-dark(rgba(22, 163, 74, .09), rgba(74, 222, 128, .13));
+  border-color: light-dark(rgba(22, 163, 74, .25), rgba(74, 222, 128, .28));
+}
+
+.iwb-lsp-diag-status-pill.iwb-tone-warn,
+.iwb-lsp-diag-subbadge.iwb-tone-warn {
+  color: light-dark(#b45309, #fbbf24);
+  background: light-dark(rgba(217, 119, 6, .1), rgba(251, 191, 36, .14));
+  border-color: light-dark(rgba(217, 119, 6, .26), rgba(251, 191, 36, .3));
+}
+
+.iwb-lsp-diag-status-pill.iwb-tone-error,
+.iwb-lsp-diag-subbadge.iwb-tone-error {
+  color: light-dark(#b91c1c, #f87171);
+  background: light-dark(rgba(220, 38, 38, .09), rgba(248, 113, 113, .14));
+  border-color: light-dark(rgba(220, 38, 38, .25), rgba(248, 113, 113, .3));
+}
+
+.iwb-lsp-diag-subbadge.iwb-tone-brand {
+  color: var(--iwb-brand, light-dark(#1d4ed8, #60a5fa));
+  background: var(--iwb-brand-soft, light-dark(rgba(37, 99, 235, .09), rgba(96, 165, 250, .14)));
+  border-color: var(--iwb-brand-border, light-dark(rgba(37, 99, 235, .24), rgba(96, 165, 250, .3)));
+}
+
+.iwb-lsp-diag-code-chip {
+  display: inline-flex;
+  align-items: center;
+  height: 19px;
+  padding: 0 6px;
+  border-radius: 5px;
+  font-family: var(--iwb-mono);
+  font-size: 11px;
+  background: var(--iwb-elevated, light-dark(#ffffff, #222730));
+  border: 1px solid var(--iwb-border-subtle, light-dark(#e5e8ef, #2c3340));
+  color: var(--iwb-fg);
+}
+
+.iwb-lsp-diag-code-chip.iwb-muted-chip {
+  color: var(--iwb-ink-3, light-dark(#6b7280, #8a93a1));
+}
+
+.iwb-lsp-diag-path {
+  display: block;
+  font-family: var(--iwb-mono);
+  font-size: 11px;
+  line-height: 1.45;
+  color: var(--iwb-ink-2, light-dark(#4b5563, #9ca3af));
+  word-break: break-all;
+}
+
+.iwb-lsp-diag-reason-box {
+  padding: 6px 9px;
+  border-radius: 6px;
+  font-size: 11.5px;
+  line-height: 1.5;
+  color: light-dark(#991b1b, #fca5a5);
+  background: light-dark(rgba(220, 38, 38, .07), rgba(248, 113, 113, .11));
+  border: 1px solid light-dark(rgba(220, 38, 38, .2), rgba(248, 113, 113, .24));
+}
+
+.iwb-lsp-diag-log-section {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.iwb-lsp-diag-log-title {
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--iwb-ink-2);
+}
 
 .iwb-lsp-diagnostics-logs {
-  font-family: var(--iwb-mono); font-size: 10.5px; color: var(--iwb-muted);
-  max-height: 160px; overflow: auto; white-space: pre-wrap; user-select: text;
-  background: var(--iwb-panel); border: 1px solid var(--iwb-border); border-radius: 6px; padding: 6px 8px;
+  margin: 0;
+  font-family: var(--iwb-mono);
+  font-size: 11px;
+  line-height: 1.5;
+  color: var(--iwb-ink-2);
+  max-height: 140px;
+  overflow: auto;
+  white-space: pre-wrap;
+  user-select: text;
+  background: var(--iwb-canvas-subtle, light-dark(#f7f9fb, #14171d));
+  border: 1px solid var(--iwb-border-subtle, light-dark(#e5e8ef, #282d37));
+  border-radius: 8px;
+  padding: 8px 10px;
+}
+
+.iwb-lsp-diag-actions {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding: 11px 18px 13px;
+  border-top: 1px solid var(--iwb-border-subtle, light-dark(#e5e8ef, #282d37));
+  background: var(--iwb-elevated, light-dark(#ffffff, #1d2129));
+}
+
+.iwb-lsp-diag-actions-left,
+.iwb-lsp-diag-actions-right {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.iwb-lsp-diag-actions .iwb-textbtn {
+  height: 28px;
+  padding: 0 12px;
+  font-size: 12px;
+  font-weight: 500;
+  border-radius: 7px;
+  cursor: pointer;
 }
 
 /* ── Phase 8: Managed LSP Toolchain Installer UI ────────────────────────── */

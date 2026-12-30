@@ -584,85 +584,213 @@ export function LspStatus({ store, state, onOpenSettings, onOpenDiagnostics }) {
  */
 export function LspDiagnosticsModal({ store, state, onOpenSettings, onClose }) {
   const t = store.t
-  const lsp = state.lsp ?? {}
+  const lsp = state?.lsp ?? {}
+  const view = lspStatusView(store, state ?? {})
   const resources = lsp.resources ?? null
   const facts = memoryFacts(store, resources)
-  const rows = [
-    React.createElement('div', { key: 'state', className: 'iwb-lsp-row' },
-      React.createElement('span', { className: 'iwb-lsp-row-label' }, t('lsp.diagnostics.state')),
-      React.createElement('span', { className: 'iwb-lsp-row-value' }, lsp.state ?? 'idle')),
-    React.createElement('div', { key: 'health', className: 'iwb-lsp-row' },
-      React.createElement('span', { className: 'iwb-lsp-row-label' }, t('lsp.diagnostics.health')),
-      React.createElement('span', { className: 'iwb-lsp-row-value' },
-        (lsp.consecutiveFailures ?? 0) + ' / ' + (lsp.consecutiveTimeouts ?? 0))),
-  ]
-  // The reason of the host is the row that matters: it says WHY the session
-  // is in its state.
-  if (typeof lsp.detail === 'string' && lsp.detail !== '') {
-    rows.push(React.createElement('div', { key: 'reason', className: 'iwb-lsp-row' },
-      React.createElement('span', { className: 'iwb-lsp-row-label' }, t('lsp.diagnostics.reason')),
-      React.createElement('span', { className: 'iwb-lsp-row-value' }, lsp.detail)))
-  }
-  if (facts.text !== '') {
-    rows.push(React.createElement('div', { key: 'memory', className: 'iwb-lsp-row' },
-      React.createElement('span', { className: 'iwb-lsp-row-label' }, t('lsp.diagnostics.memory')),
-      React.createElement('span', { className: 'iwb-lsp-row-value' }, facts.text)))
-  }
-  // The pressure margin: the memory the machine has left when the running
-  // servers are charged with their CONFIRMED footprint. It appears only when
-  // it differs from the available memory - a row that says the same thing
-  // twice is noise.
-  if (facts.safeAvailableMB !== null) {
-    rows.push(React.createElement('div', { key: 'margin', className: 'iwb-lsp-row' },
-      React.createElement('span', { className: 'iwb-lsp-row-label' }, t('lsp.diagnostics.memorySafeAvailable')),
-      React.createElement('span', { className: 'iwb-lsp-row-value' }, `${facts.safeAvailableMB} MB`)))
-  }
+  const current = typeof lsp.state === 'string' && lsp.state !== '' ? lsp.state : 'idle'
+  const failures = Number.isFinite(lsp.consecutiveFailures) ? lsp.consecutiveFailures : 0
+  const timeouts = Number.isFinite(lsp.consecutiveTimeouts) ? lsp.consecutiveTimeouts : 0
   const currentRoot = typeof state?.root === 'string' ? state.root : ''
-  const projectPaused = currentRoot !== '' && typeof store.isProjectIndexPaused === 'function' && store.isProjectIndexPaused(currentRoot)
-  if (currentRoot !== '') {
-    rows.push(React.createElement('div', { key: 'project-policy', className: 'iwb-lsp-row' },
-      React.createElement('span', { className: 'iwb-lsp-row-label' }, label(t, 'lsp.diagnostics.projectPolicy', '当前项目策略')),
-      React.createElement('span', { className: 'iwb-lsp-row-value' }, currentRoot)))
+  const projectPaused = currentRoot !== ''
+    && ((typeof store.isProjectIndexPaused === 'function' && store.isProjectIndexPaused(currentRoot))
+      || (typeof store.lspWorkspaceDefault === 'function' && store.lspWorkspaceDefault(currentRoot) === 'conservative'))
+  const explicitPolicy = currentRoot !== '' && typeof store.lspWorkspaceDefault === 'function'
+    ? store.lspWorkspaceDefault(currentRoot)
+    : null
+
+  useEffect(() => {
+    store.loadLspResources?.()
+  }, [store])
+
+  useEffect(() => {
+    if (typeof window === 'undefined' || typeof window.addEventListener !== 'function') return undefined
+    const onKeyDown = (event) => {
+      if (event.key === 'Escape') {
+        event.preventDefault()
+        event.stopPropagation()
+        onClose?.()
+      }
+    }
+    window.addEventListener('keydown', onKeyDown, true)
+    return () => window.removeEventListener('keydown', onKeyDown, true)
+  }, [onClose])
+
+  // Strip the leading "语义分析：" / "Semantic analysis: " prefix for the compact badge
+  const shortStatusText = String(view.text ?? current).replace(/^[^:：]+[:：]\s*/, '') || current
+  const toneClass = view.tone === 'ok'
+    ? 'iwb-tone-ok'
+    : (view.tone === 'warn' ? 'iwb-tone-warn' : (view.tone === 'error' ? 'iwb-tone-error' : 'iwb-tone-idle'))
+  const langId = typeof lsp.languageId === 'string' && lsp.languageId !== '' ? lsp.languageId : ''
+
+  // Suppress trivial state-echo strings ("ready", "idle", "ok") in the failure/reason row
+  const rawDetail = typeof lsp.detail === 'string' ? lsp.detail.trim() : ''
+  const meaningfulReason = rawDetail !== '' && !['ready', 'idle', 'ok', 'connected'].includes(rawDetail.toLowerCase())
+    ? rawDetail
+    : ''
+
+  const sqlite = state?.sqliteIndex
+  const coldReady = sqlite?.available === true && (Number(sqlite.symbolCount) > 0 || Number(sqlite.fileCount) > 0)
+  const coldBackendLabel = sqlite?.backend === 'codegraph' ? 'CodeGraph' : 'SQLite'
+
+  const rows = [
+    React.createElement('div', { key: 'state', className: 'iwb-lsp-diag-row' },
+      React.createElement('span', { className: 'iwb-lsp-diag-label' }, t('lsp.diagnostics.state')),
+      React.createElement('div', { className: 'iwb-lsp-diag-value iwb-lsp-diag-inline' },
+        React.createElement('span', { className: `iwb-lsp-diag-status-pill ${toneClass}` },
+          React.createElement('span', { className: 'iwb-lsp-diag-dot' }),
+          shortStatusText,
+        ),
+        langId !== ''
+          ? React.createElement('code', { className: 'iwb-lsp-diag-code-chip' }, langId)
+          : null,
+        React.createElement('code', { className: 'iwb-lsp-diag-code-chip iwb-muted-chip' }, current),
+      )),
+    React.createElement('div', { key: 'health', className: 'iwb-lsp-diag-row' },
+      React.createElement('span', { className: 'iwb-lsp-diag-label' }, t('lsp.diagnostics.health')),
+      React.createElement('div', { className: 'iwb-lsp-diag-value iwb-lsp-diag-inline' },
+        React.createElement('span', { className: 'iwb-lsp-diag-num' }, `${failures} / ${timeouts}`),
+        failures === 0 && timeouts === 0
+          ? React.createElement('span', { className: 'iwb-lsp-diag-subbadge iwb-tone-ok' }, t('lsp.diagnostics.healthy'))
+          : null,
+      )),
+  ]
+
+  if (meaningfulReason !== '') {
+    rows.push(React.createElement('div', { key: 'reason', className: 'iwb-lsp-diag-row iwb-lsp-diag-row-top' },
+      React.createElement('span', { className: 'iwb-lsp-diag-label' }, t('lsp.diagnostics.reason')),
+      React.createElement('div', { className: 'iwb-lsp-diag-value' },
+        React.createElement('div', { className: 'iwb-lsp-diag-reason-box' }, meaningfulReason),
+      )))
   }
+
+  if (facts.text !== '') {
+    rows.push(React.createElement('div', { key: 'memory', className: 'iwb-lsp-diag-row iwb-lsp-diag-row-top' },
+      React.createElement('span', { className: 'iwb-lsp-diag-label' }, t('lsp.diagnostics.memory')),
+      React.createElement('div', { className: 'iwb-lsp-diag-value iwb-lsp-diag-stack' },
+        React.createElement('span', { className: 'iwb-lsp-diag-num' }, facts.text),
+        facts.worstText !== ''
+          ? React.createElement('span', { className: 'iwb-lsp-diag-subtext' }, facts.worstText)
+          : null,
+      )))
+  }
+
+  if (facts.safeAvailableMB !== null) {
+    rows.push(React.createElement('div', { key: 'margin', className: 'iwb-lsp-diag-row' },
+      React.createElement('span', { className: 'iwb-lsp-diag-label' }, t('lsp.diagnostics.memorySafeAvailable')),
+      React.createElement('span', { className: 'iwb-lsp-diag-value iwb-lsp-diag-num' }, `${facts.safeAvailableMB} MB`)))
+  }
+
+  if (coldReady) {
+    rows.push(React.createElement('div', { key: 'cold-index', className: 'iwb-lsp-diag-row' },
+      React.createElement('span', { className: 'iwb-lsp-diag-label' }, label(t, 'lsp.diagnostics.coldIndex', '本地符号库')),
+      React.createElement('span', { className: 'iwb-lsp-diag-value' },
+        interpolate(
+          label(t, 'lsp.diagnostics.coldIndexReady', '{backend} 已就绪（{symbols} 个符号 · {files} 个文件）'),
+          { backend: coldBackendLabel, symbols: sqlite.symbolCount ?? 0, files: sqlite.fileCount ?? 0 },
+        ))))
+  }
+
+  if (currentRoot !== '') {
+    const policyText = projectPaused
+      ? label(t, 'lsp.diagnostics.policyPaused', '本项目已停用')
+      : (explicitPolicy === 'build'
+          ? label(t, 'lsp.diagnostics.policyEnabled', '已启用')
+          : label(t, 'lsp.diagnostics.policyOnDemand', '按需启用'))
+    const policyTone = projectPaused ? 'iwb-tone-warn' : (explicitPolicy === 'build' ? 'iwb-tone-ok' : 'iwb-tone-brand')
+    rows.push(React.createElement('div', { key: 'project-policy', className: 'iwb-lsp-diag-row iwb-lsp-diag-row-top' },
+      React.createElement('span', { className: 'iwb-lsp-diag-label' }, label(t, 'lsp.diagnostics.projectPolicy', '当前项目策略')),
+      React.createElement('div', { className: 'iwb-lsp-diag-value iwb-lsp-diag-stack' },
+        React.createElement('div', { className: 'iwb-lsp-diag-inline' },
+          React.createElement('span', { className: `iwb-lsp-diag-subbadge ${policyTone}` }, policyText),
+        ),
+        React.createElement('code', { className: 'iwb-lsp-diag-path', title: currentRoot }, currentRoot),
+      )))
+  }
+
+  const stderrLines = Array.isArray(lsp.stderrLines) ? lsp.stderrLines.filter(Boolean) : []
+  const canRestart = !projectPaused
+    && typeof store.restartLsp === 'function'
+    && !['starting', 'restarting', 'building'].includes(current)
+
   return React.createElement('div', {
-    className: 'iwb-modal-backdrop',
+    className: 'iwb-modal-backdrop iwb-lsp-diag-backdrop',
     onMouseDown: event => { if (event.target === event.currentTarget) onClose?.() },
   },
-    React.createElement('div', { className: 'iwb-modal iwb-lsp-diagnostics' },
-      React.createElement('div', { className: 'iwb-modal-title' }, t('lsp.diagnostics.title')),
-      React.createElement('div', { className: 'iwb-modal-body' }, rows),
-      React.createElement('div', { className: 'iwb-modal-actions' },
-        currentRoot !== '' && typeof store.enableWorkspaceIndex === 'function'
-          ? (projectPaused
-              ? React.createElement('button', {
-                  type: 'button',
-                  className: 'iwb-textbtn iwb-primary',
-                  onClick: () => {
-                    onClose?.()
-                    void store.enableWorkspaceIndex(currentRoot)
-                  },
-                }, label(t, 'lsp.enableProjectIndex', '启用索引'))
-              : React.createElement('button', {
-                  type: 'button',
-                  className: 'iwb-textbtn',
-                  onClick: () => {
-                    onClose?.()
-                    void store.disableWorkspaceIndex?.(currentRoot)
-                  },
-                }, label(t, 'lsp.disableProjectIndex', '停用本项目索引')))
-          : null,
-        onOpenSettings
-          ? React.createElement('button', {
-              type: 'button',
-              className: 'iwb-textbtn',
-              onClick: () => { onClose?.(); onOpenSettings() },
-            }, t('lsp.diagnostics.settings'))
-          : null,
+    React.createElement('div', {
+      className: 'iwb-modal iwb-lsp-diagnostics',
+      role: 'dialog',
+      'aria-modal': 'true',
+      'aria-label': t('lsp.diagnostics.title'),
+    },
+      React.createElement('div', { className: 'iwb-lsp-diag-head' },
+        React.createElement('div', { className: 'iwb-lsp-diag-title-group' },
+          React.createElement('h2', { className: 'iwb-lsp-diag-title' }, t('lsp.diagnostics.title')),
+        ),
         React.createElement('button', {
           type: 'button',
-          className: 'iwb-textbtn',
+          className: 'iwb-lsp-diag-close',
+          title: label(t, 'common.close', '关闭'),
+          'aria-label': label(t, 'common.close', '关闭'),
           onClick: () => { onClose?.() },
-        }, t('lsp.diagnostics.closed')))))
+        }, '✕'),
+      ),
+      React.createElement('div', { className: 'iwb-lsp-diagnostics-body' },
+        React.createElement('div', { className: 'iwb-lsp-diag-card' }, rows),
+        stderrLines.length > 0
+          ? React.createElement('div', { className: 'iwb-lsp-diag-log-section' },
+              React.createElement('div', { className: 'iwb-lsp-diag-log-title' }, t('lsp.diagnostics.stderr')),
+              React.createElement('pre', { className: 'iwb-lsp-diagnostics-logs' }, stderrLines.slice(-40).join('\n')),
+            )
+          : null,
+      ),
+      React.createElement('div', { className: 'iwb-lsp-diag-actions' },
+        React.createElement('div', { className: 'iwb-lsp-diag-actions-left' },
+          currentRoot !== '' && typeof store.enableWorkspaceIndex === 'function'
+            ? (projectPaused
+                ? React.createElement('button', {
+                    type: 'button',
+                    className: 'iwb-textbtn iwb-primary',
+                    onClick: () => {
+                      onClose?.()
+                      void store.enableWorkspaceIndex(currentRoot)
+                    },
+                  }, label(t, 'lsp.enableProjectIndex', '启用索引'))
+                : React.createElement('button', {
+                    type: 'button',
+                    className: 'iwb-textbtn',
+                    onClick: () => {
+                      onClose?.()
+                      void store.disableWorkspaceIndex?.(currentRoot)
+                    },
+                  }, label(t, 'lsp.disableProjectIndex', '停用本项目索引')))
+            : null,
+          canRestart
+            ? React.createElement('button', {
+                type: 'button',
+                className: 'iwb-textbtn',
+                onClick: () => {
+                  onClose?.()
+                  void store.restartLsp()
+                },
+              }, t('lsp.rebuildIndex'))
+            : null,
+        ),
+        React.createElement('div', { className: 'iwb-lsp-diag-actions-right' },
+          onOpenSettings
+            ? React.createElement('button', {
+                type: 'button',
+                className: 'iwb-textbtn',
+                onClick: () => { onClose?.(); onOpenSettings() },
+              }, t('lsp.diagnostics.settings'))
+            : null,
+          React.createElement('button', {
+            type: 'button',
+            className: `iwb-textbtn ${projectPaused ? '' : 'iwb-primary'}`.trim(),
+            onClick: () => { onClose?.() },
+          }, label(t, 'common.close', '关闭')),
+        ),
+      )))
 }
 
 export function ProblemsStatusBadge({ store, state }) {
