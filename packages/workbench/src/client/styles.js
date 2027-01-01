@@ -92,6 +92,9 @@ export const CSS = `/*__DSH_FONT_CSS__*/
   --iwb-radius-md: 8px;
   --iwb-radius-lg: 12px;
   --iwb-radius-pill: 999px;
+  /* Width of the tool-window entry stripe. The toast reads it to stay clear
+     of the stripe when it docks on the right. */
+  --iwb-stripe-w: 44px;
 
   --iwb-space-1: 4px;
   --iwb-space-2: 8px;
@@ -448,7 +451,7 @@ export const CSS = `/*__DSH_FONT_CSS__*/
 
 .iwb-body { flex: 1; min-height: 0; display: flex; }
 .iwb-stripe {
-  width: 44px; flex: 0 0 44px; background: var(--iwb-sidebar); border-right: 1px solid var(--iwb-border);
+  width: var(--iwb-stripe-w); flex: 0 0 var(--iwb-stripe-w); background: var(--iwb-sidebar); border-right: 1px solid var(--iwb-border);
   display: flex; flex-direction: column; align-items: center; padding: 6px 0; gap: 4px;
 }
 .iwb-stripe-spacer { flex: 1; }
@@ -524,6 +527,9 @@ export const CSS = `/*__DSH_FONT_CSS__*/
 .iwb-side-right .iwb-stripe-btn.iwb-on::before { left: auto; right: -6px; }
 /* The drag handle of the dock faces the editor, which is on its left. */
 .iwb-side-right .iwb-left-resizer { right: auto; left: -3px; }
+/* The toast must not cover the bottom of the right-hand entry stripe (Git /
+   Terminal), so it clears the stripe as well as its own right margin. */
+.iwb-side-right .iwb-toast { right: calc(var(--iwb-stripe-w) + 14px); }
 .iwb-tabbar {
   height: 33px; flex: 0 0 33px; display: flex; align-items: stretch; border-bottom: 1px solid color-mix(in srgb, var(--iwb-border) 75%, transparent);
   background: var(--iwb-surface-raised); overflow: hidden;
@@ -2086,15 +2092,18 @@ label.iwb-settings-title { cursor: pointer; }
   height: 34px; font-size: 13.5px; border-color: var(--iwb-border-strong);
 }
 .iwb-toast {
-  position: absolute; right: 14px; bottom: 34px; max-width: 420px; padding: 9px 12px; border-radius: var(--iwb-radius-md);
+  position: absolute; right: 14px; bottom: 34px; max-width: min(420px, calc(100% - var(--iwb-stripe-w) - 28px)); padding: 9px 12px; border-radius: var(--iwb-radius-md);
   border: 1px solid var(--iwb-border-strong); background: var(--iwb-surface-overlay); box-shadow: var(--iwb-highlight), var(--iwb-shadow-lg);
   font-size: 12px; z-index: 60; display: flex; gap: 8px; align-items: flex-start;
+  /* The toast itself lets clicks through to the editor beneath it; only the
+     parts the user can act on or select catch the pointer. */
+  pointer-events: none;
 }
 .iwb-toast.iwb-error { border-color: rgba(226, 104, 111, .55); }
 .iwb-toast.iwb-success { border-color: rgba(79, 180, 119, .55); }
 .iwb-toast-text { min-width: 0; }
-.iwb-toast-detail { color: var(--iwb-muted); font-size: 11px; margin-top: 3px; white-space: pre-wrap; word-break: break-word; user-select: text; }
-.iwb-toast-action { margin-top: 8px; align-self: flex-start; }
+.iwb-toast-detail { color: var(--iwb-muted); font-size: 11px; margin-top: 3px; white-space: pre-wrap; word-break: break-word; user-select: text; pointer-events: auto; }
+.iwb-toast-action { margin-top: 8px; align-self: flex-start; pointer-events: auto; }
 .iwb-root-picker { display: flex; flex-direction: column; gap: 8px; }
 .iwb-root-list { display: flex; flex-direction: column; gap: 4px; max-height: 240px; overflow: auto; }
 .iwb-root-item { display: flex; align-items: center; gap: 8px; padding: 7px 8px; border-radius: 6px; border: 1px solid var(--iwb-border); text-align: left; }
@@ -2565,6 +2574,8 @@ label.iwb-settings-title { cursor: pointer; }
   .iwb-side-right .iwb-body > .iwb-stripe { order: 0; }
   .iwb-side-right .iwb-stripe { border-left: 0; }
   .iwb-side-right .iwb-left { border-left: 0; }
+  /* Stacked, the stripe is a top bar: the toast takes the full width again. */
+  .iwb-side-right .iwb-toast { right: 14px; max-width: min(420px, calc(100% - 28px)); }
   .iwb-side-right .iwb-stripe-btn.iwb-on::before {
     left: 6px; right: 6px; top: auto; bottom: -3px; width: auto; height: 2px;
   }

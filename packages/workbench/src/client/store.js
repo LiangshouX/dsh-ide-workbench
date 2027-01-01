@@ -3739,7 +3739,8 @@ export class WorkbenchStore {
         // are not on disk yet (A1).
         stats: documentStats(tab.path, text),
       })
-      this.toast('success', this.t('editor.saved'), baseName(tab.path))
+      // A successful save is silent, like JetBrains: the tab's dirty dot
+      // clearing is the feedback. Failure and conflict notices stay.
       void this.refreshStatus({ initial: false })
     } catch (error) {
       this.#updateTab(id, { saving: false })
