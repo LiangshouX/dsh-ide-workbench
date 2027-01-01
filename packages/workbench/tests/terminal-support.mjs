@@ -50,7 +50,7 @@ export async function loadTerminalModule() {
             stripAnsi, parseStackTraceLinks, resolveTerminalFileLink, findBufferMatches,
             createTerminalConnection, terminalClientId, terminalDotClass, formatTerminalNotice,
             TerminalPane,
-            TERMINAL_HEARTBEAT_MS, TERMINAL_DEAD_MS, TERMINAL_RECONNECT_DELAYS, TERMINAL_INPUT_BUFFER_BYTES,
+            TERMINAL_HEARTBEAT_MS, TERMINAL_DEAD_MS, TERMINAL_CONNECT_TIMEOUT_MS, TERMINAL_RECONNECT_DELAYS, TERMINAL_INPUT_BUFFER_BYTES,
           } from './src/client/TerminalPanel.jsx'
         `,
         resolveDir: root,

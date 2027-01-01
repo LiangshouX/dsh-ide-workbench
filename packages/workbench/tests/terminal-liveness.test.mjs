@@ -159,7 +159,7 @@ function requireShell(t) {
   return true
 }
 
-test('a stalled PTY write raises input-stalled after 5 s and does not block later input', async (t) => {
+test('a stalled PTY write notifies once, queues input in order, and resumes when the write settles', async (t) => {
   if (!requireShell(t)) return
   const host = await openHost(t)
   const { client, frames } = host.connect()
@@ -167,30 +167,49 @@ test('a stalled PTY write raises input-stalled after 5 s and does not block late
   await waitFor(() => frames.some(frame => frame.type === 'ready'))
   const handle = host.handles[0]
 
-  // The first write never settles (ConPTY pipe stuck / handle gone).
-  handle.write = function write(data) { this.writes.push(data); return new Promise(() => {}) }
+  // The first write does not settle until the test releases it.
+  let releaseFirst
+  handle.write = function write(data) {
+    this.writes.push(data)
+    if (data === 'a') return new Promise(resolve => { releaseFirst = resolve })
+    return Promise.resolve()
+  }
 
   t.mock.timers.enable({ apis: ['setTimeout'] })
   try {
     client.send(JSON.stringify({ type: 'input', data: 'a' }))
     await waitImmediate(() => handle.writes.length === 1)
+    // Input sent while the first write is in flight is queued behind it.
+    client.send(JSON.stringify({ type: 'input', data: 'b' }))
+    client.send(JSON.stringify({ type: 'input', data: 'c' }))
+    await waitImmediate(() => true)
+    assert.deepEqual(handle.writes, ['a'], 'later input does not overtake the in-flight write')
     t.mock.timers.tick(4999)
     assert.equal(frames.some(frame => frame.type === 'input-stalled'), false, 'not stalled before the deadline')
     t.mock.timers.tick(1)
     await waitImmediate(() => frames.some(frame => frame.type === 'input-stalled'))
     assert.ok(host.warnings.some(line => /stalled/i.test(line)), 'the stall is logged')
 
-    // A later write starts fresh instead of queueing behind the hung promise.
-    handle.write = function write(data) { this.writes.push(data); return Promise.resolve() }
-    client.send(JSON.stringify({ type: 'input', data: 'b' }))
-    await waitImmediate(() => handle.writes.includes('b'))
-    assert.deepEqual(handle.writes, ['a', 'b'], 'the earlier hung write does not block the next one')
+    // Further input while stalled is queued, never written concurrently, and
+    // the stall is only announced once.
+    client.send(JSON.stringify({ type: 'input', data: 'd' }))
+    t.mock.timers.tick(5000)
+    await waitImmediate(() => true)
+    assert.deepEqual(handle.writes, ['a'], 'nothing else is written while stalled')
+    assert.equal(frames.filter(frame => frame.type === 'input-stalled').length, 1, 'input-stalled is sent once')
+
+    // The stalled write finally settles: input-resumed, then the queue drains
+    // in the original order (a, b, c, d).
+    releaseFirst()
+    await waitImmediate(() => handle.writes.includes('d'))
+    assert.deepEqual(handle.writes, ['a', 'b', 'c', 'd'], 'the queue drains in order after the write resumes')
+    assert.ok(frames.some(frame => frame.type === 'input-resumed'), 'input-resumed is sent when the write settles')
   } finally {
     t.mock.timers.reset()
   }
 })
 
-test('a rejected PTY write is reported as an error frame, not swallowed', async (t) => {
+test('a rejected PTY write is reported as a non-fatal warning frame, not swallowed', async (t) => {
   if (!requireShell(t)) return
   const host = await openHost(t)
   const { client, frames } = host.connect()
@@ -200,10 +219,29 @@ test('a rejected PTY write is reported as an error frame, not swallowed', async 
   handle.write = function write(data) { this.writes.push(data); return Promise.reject(new Error('broken pipe')) }
 
   client.send(JSON.stringify({ type: 'input', data: 'x' }))
-  await waitFor(() => frames.some(frame => frame.type === 'error'))
-  const error = frames.find(frame => frame.type === 'error')
-  assert.match(error.message, /broken pipe/)
+  await waitFor(() => frames.some(frame => frame.type === 'warning'))
+  const warning = frames.find(frame => frame.type === 'warning')
+  assert.match(warning.message, /broken pipe/)
+  assert.equal(frames.some(frame => frame.type === 'error'), false, 'a rejected write is not fatal')
   assert.ok(host.warnings.some(line => /write failed/i.test(line)), 'the failure is logged')
+})
+
+test('a failed resize is a non-fatal warning, never a fatal error frame', async (t) => {
+  if (!requireShell(t)) return
+  const host = await openHost(t)
+  const { client, frames } = host.connect()
+  await once(client, 'open')
+  await waitFor(() => frames.some(frame => frame.type === 'ready'))
+  const handle = host.handles[0]
+  handle.resize = () => Promise.reject(new Error('resize failed while exiting'))
+
+  client.send(JSON.stringify({ type: 'resize', cols: 100, rows: 30 }))
+  await waitFor(() => frames.some(frame => frame.type === 'warning'))
+  assert.match(frames.find(frame => frame.type === 'warning').message, /resize failed/)
+  assert.equal(frames.some(frame => frame.type === 'error'), false, 'resize failure does not raise the fatal error frame')
+  // The session is still usable.
+  client.send(JSON.stringify({ type: 'input', data: 'still here' }))
+  await waitFor(() => handle.writes.includes('still here'))
 })
 
 test('frames sent while the host awaits settings/spawn are replayed in order once bound', async (t) => {
@@ -235,6 +273,108 @@ test('frames sent while the host awaits settings/spawn are replayed in order onc
   assert.ok(frames.some(frame => frame.type === 'pong' && frame.t === 4242), 'application heartbeat is answered')
 })
 
+test('early frames beyond the queue limit are dropped with a warning, not silently', async (t) => {
+  if (!requireShell(t)) return
+  let release
+  const gate = new Promise(resolve => { release = resolve })
+  const host = await openHost(t, { gate })
+  const { client, frames } = host.connect()
+  await once(client, 'open')
+  await host.spawnStarted
+  client.send(JSON.stringify({ type: 'input', data: 'x'.repeat(70 * 1024) }))
+  await waitFor(() => frames.some(frame => frame.type === 'warning'))
+  assert.match(frames.find(frame => frame.type === 'warning').message, /queue is full/)
+  assert.ok(host.warnings.some(line => /queue is full/.test(line)), 'the overflow is logged')
+  release()
+  await waitFor(() => frames.some(frame => frame.type === 'ready'))
+  const handle = host.handles[0]
+  await new Promise(resolve => realSetTimeout(resolve, 30))
+  assert.deepEqual(handle.writes, [], 'the overflowing early frame was not replayed')
+})
+
+test('a reconnect replays only output after since, never the bytes already on screen', async (t) => {
+  if (!requireShell(t)) return
+  const host = await openHost(t)
+  const clientId = `${host.workspace}::inst-A::term-1`
+  const params = { clientId, instanceId: 'inst-A' }
+  const first = host.connect(params)
+  await once(first.client, 'open')
+  await waitFor(() => first.frames.some(frame => frame.type === 'ready'))
+  const session = first.frames.find(frame => frame.type === 'ready').info.id
+  const handle = host.handles[0]
+
+  const firstLine = 'line1\r\n'
+  handle.output.emit('data', firstLine)
+  await waitFor(() => first.frames.some(frame => frame.type === 'data' && frame.data.includes('line1')))
+  first.client.close()
+  await new Promise(resolve => realSetTimeout(resolve, 50))
+
+  const secondLine = 'line2\r\n'
+  handle.output.emit('data', secondLine)
+  await new Promise(resolve => realSetTimeout(resolve, 50))
+
+  const since = Buffer.byteLength(firstLine, 'utf8')
+  const second = host.connect({ ...params, session, since: String(since) })
+  await once(second.client, 'open')
+  await waitFor(() => second.frames.some(frame => frame.type === 'ready'))
+  const ready = second.frames.find(frame => frame.type === 'ready')
+  assert.equal(ready.reset, false, 'the same session continues without clearing the screen')
+  assert.equal(ready.baseOffset, since, 'the host resumes from the byte offset the tab already has')
+  await waitFor(() => second.frames.some(frame => frame.type === 'data' && frame.data.includes('line2')))
+  const replayed = second.frames.filter(frame => frame.type === 'data').map(frame => frame.data).join('')
+  assert.equal(replayed, secondLine, 'line1 is not replayed a second time')
+  // The same view keeps its xterm buffer across the reconnect: what the two
+  // sockets delivered together must contain every line exactly once.
+  const screen = [...first.frames, ...second.frames]
+    .filter(frame => frame.type === 'data')
+    .map(frame => frame.data)
+    .join('')
+  assert.equal(screen.split('line1').length - 1, 1, 'line1 appears once on screen')
+  assert.equal(screen.split('line2').length - 1, 1, 'line2 appears once on screen')
+})
+
+test('a reattached stalled PTY reports degraded and clears it on input-resumed', async (t) => {
+  if (!requireShell(t)) return
+  const host = await openHost(t)
+  const clientId = `${host.workspace}::inst-A::term-1`
+  const params = { clientId, instanceId: 'inst-A' }
+  const first = host.connect(params)
+  await once(first.client, 'open')
+  await waitFor(() => first.frames.some(frame => frame.type === 'ready'))
+  const session = first.frames.find(frame => frame.type === 'ready').info.id
+  const handle = host.handles[0]
+  let releaseFirst
+  handle.write = function write(data) {
+    this.writes.push(data)
+    return new Promise(resolve => { releaseFirst = resolve })
+  }
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  try {
+    first.client.send(JSON.stringify({ type: 'input', data: 'a' }))
+    await waitImmediate(() => handle.writes.length === 1)
+    t.mock.timers.tick(5000)
+    await waitImmediate(() => first.frames.some(frame => frame.type === 'input-stalled'))
+    first.client.close()
+    await new Promise(resolve => realSetTimeout(resolve, 50))
+
+    const second = host.connect({ ...params, session })
+    await once(second.client, 'open')
+    await waitImmediate(() => second.frames.some(frame => frame.type === 'ready'))
+    assert.equal(second.frames.find(frame => frame.type === 'ready').degraded, true, 'ready carries the degraded flag')
+
+    releaseFirst()
+    await waitImmediate(() => second.frames.some(frame => frame.type === 'input-resumed'))
+    second.client.close()
+    await new Promise(resolve => realSetTimeout(resolve, 50))
+    const third = host.connect({ ...params, session })
+    await once(third.client, 'open')
+    await waitImmediate(() => third.frames.some(frame => frame.type === 'ready'))
+    assert.equal(third.frames.find(frame => frame.type === 'ready').degraded, false, 'input-resumed cleared degraded')
+  } finally {
+    t.mock.timers.reset()
+  }
+})
+
 test('persistent terminals reuse the PTY only for the same instanceId', async (t) => {
   if (!requireShell(t)) return
   const host = await openHost(t)
@@ -245,6 +385,7 @@ test('persistent terminals reuse the PTY only for the same instanceId', async (t
   await once(first.client, 'open')
   await waitFor(() => first.frames.some(frame => frame.type === 'ready'))
   assert.equal(host.spawnCount, 1)
+  const session1 = first.frames.find(frame => frame.type === 'ready').info.id
   const handle1 = host.handles[0]
   handle1.output.emit('data', 'old output')
   await waitFor(() => first.frames.some(frame => frame.type === 'data' && frame.data.includes('old output')))
@@ -252,25 +393,28 @@ test('persistent terminals reuse the PTY only for the same instanceId', async (t
   await new Promise(resolve => realSetTimeout(resolve, 50))
 
   // Same clientId + same instanceId: the PTY is reattached and replayed.
-  const second = host.connect(params)
+  const second = host.connect({ ...params, session: session1, since: '0' })
   await once(second.client, 'open')
   await waitFor(() => second.frames.some(frame => frame.type === 'ready'))
   assert.equal(host.spawnCount, 1, 'the same instance reused the PTY')
   const ready2 = second.frames.find(frame => frame.type === 'ready')
   assert.equal(ready2.resumed, true)
+  assert.equal(ready2.reset, false)
   await waitFor(() => second.frames.some(frame => frame.type === 'data' && frame.data.includes('old output')))
   second.client.close()
   await new Promise(resolve => realSetTimeout(resolve, 50))
 
   // Same clientId, different instanceId: never reuse the old PTY.
-  const third = host.connect({ clientId, instanceId: 'inst-B' })
+  const third = host.connect({ clientId, instanceId: 'inst-B', session: session1 })
   await once(third.client, 'open')
   await waitFor(() => third.frames.some(frame => frame.type === 'ready'))
   assert.equal(host.spawnCount, 2, 'a new page instance spawned a fresh PTY')
   await waitFor(() => handle1.terminated === true)
   const handle2 = host.handles[1]
   assert.notEqual(handle2, handle1)
-  assert.equal(third.frames.find(frame => frame.type === 'ready').resumed, false)
+  const ready3 = third.frames.find(frame => frame.type === 'ready')
+  assert.equal(ready3.resumed, false)
+  assert.equal(ready3.reset, true, 'a new PTY tells the tab to clear its old screen')
 })
 
 /* ── the client: createTerminalConnection against a fake socket + clock ──── */
@@ -301,6 +445,24 @@ function createFakeClock(start = 0) {
         next.fn()
       }
       current = target
+    },
+    /**
+     * Simulate browser timer throttling: `now()` jumps to the target first,
+     * then every overdue timer fires with that same timestamp.
+     */
+    jump(ms) {
+      const target = current + ms
+      current = target
+      for (;;) {
+        let next = null
+        for (const timer of timers.values()) {
+          if (timer.due > target) continue
+          if (next === null || timer.due < next.due || (timer.due === next.due && timer.id < next.id)) next = timer
+        }
+        if (next === null) break
+        timers.delete(next.id)
+        next.fn()
+      }
     },
     pending: () => timers.size,
   }
@@ -357,6 +519,7 @@ function createClientConnection(overrides = {}) {
   const frames = []
   const notices = []
   const urls = []
+  const resets = []
   const clientId = overrides.clientId ?? 'C:\\work\\demo::inst-1::term-1'
   const connection = mod.createTerminalConnection({
     createUrl: () => {
@@ -371,14 +534,17 @@ function createClientConnection(overrides = {}) {
     onStatus: (status) => statuses.push(status),
     onFrame: (frame) => frames.push(frame),
     onNotice: (line) => notices.push(line),
+    onReset: () => resets.push(true),
     ...overrides.options,
   })
-  return { connection, clock, sockets, statuses, frames, notices, urls, clientId }
+  return { connection, clock, sockets, statuses, frames, notices, urls, resets, clientId }
 }
+
+const paramOf = (href, name) => new URL(href).searchParams.get(name)
 
 const READY = { type: 'ready', info: { id: 'pty-1', cwd: 'C:\\work\\demo', shell: { id: 'pwsh', label: 'PowerShell' } } }
 
-test('25 s without any frame closes the socket and reconnects with the same clientId', () => {
+test('no frame for the dead window closes the socket and reconnects with the same clientId', () => {
   const { connection, clock, sockets, statuses, urls, clientId } = createClientConnection()
   connection.start()
   const first = sockets[0]
@@ -393,8 +559,11 @@ test('25 s without any frame closes the socket and reconnects with the same clie
   clock.tick(20_000)
   assert.equal(first.closed, false, 'a frame inside the window keeps the socket alive')
 
-  // Now 25 s pass with no frame at all (not even a pong).
-  clock.tick(5000)
+  // No frame at all after the pong: once the deadline and the outstanding
+  // ping both cover 25 s the session is declared dead.
+  clock.tick(14_999)
+  assert.equal(first.closed, false, 'not dead before the ping window has elapsed')
+  clock.tick(1)
   assert.equal(first.closed, true, 'the dead socket is closed')
   assert.equal(statuses.at(-1), 'reconnecting')
   assert.equal(urls.length, 1)
@@ -402,8 +571,8 @@ test('25 s without any frame closes the socket and reconnects with the same clie
   clock.tick(500)
   assert.equal(sockets.length, 2, 'the first backoff step (0.5 s) opens a new socket')
   const second = sockets[1]
-  assert.equal(second.url, first.url, 'the reconnect keeps the same clientId')
-  assert.ok(second.url.includes(encodeURIComponent(clientId)))
+  assert.equal(paramOf(second.url, 'clientId'), clientId, 'the reconnect keeps the same clientId')
+  assert.equal(paramOf(second.url, 'since'), '0', 'nothing was displayed, so the host replays from 0')
   second.open()
   assert.equal(statuses.at(-1), 'connecting')
   second.message(READY)
@@ -418,7 +587,7 @@ test('input typed while reconnecting is buffered, flushed on ready, and never si
   const first = sockets[0]
   first.open()
   first.message(READY)
-  clock.tick(25_000) // dead -> reconnecting
+  clock.tick(35_000) // dead -> reconnecting
   assert.equal(connection.status(), 'reconnecting')
 
   assert.equal(connection.sendInput('ab'), false, 'offline input is buffered, not sent')
@@ -437,7 +606,7 @@ test('input typed while reconnecting is buffered, flushed on ready, and never si
   assert.equal(connection.pendingInputBytes(), 0)
 
   // Overflow: the buffer is capped at 4 KiB and the user is told.
-  clock.tick(25_000)
+  clock.tick(35_000)
   const big = 'x'.repeat(mod.TERMINAL_INPUT_BUFFER_BYTES)
   connection.sendInput(big)
   connection.sendInput('y')
@@ -452,7 +621,7 @@ test('input typed while reconnecting is buffered, flushed on ready, and never si
   connection.stop()
 })
 
-test('input-stalled marks the session degraded and tells the user how to reconnect', () => {
+test('input-stalled marks the session degraded and tells the user to restart the terminal', () => {
   const { connection, sockets, statuses, notices } = createClientConnection()
   connection.start()
   const first = sockets[0]
@@ -461,7 +630,7 @@ test('input-stalled marks the session degraded and tells the user how to reconne
   first.message({ type: 'input-stalled' })
   assert.equal(connection.status(), 'degraded')
   assert.equal(statuses.at(-1), 'degraded')
-  assert.ok(notices.some(line => /Reconnect/.test(line)), 'the notice names the Reconnect action')
+  assert.ok(notices.some(line => /Restart Terminal/.test(line)), 'the notice names the Restart Terminal action')
   assert.equal(mod.terminalDotClass('degraded'), 'iwb-term-dot iwb-reconnecting')
   assert.equal(mod.terminalDotClass('reconnecting'), 'iwb-term-dot iwb-reconnecting')
   assert.equal(mod.terminalDotClass('connecting'), 'iwb-term-dot iwb-reconnecting')
@@ -473,8 +642,62 @@ test('input-stalled marks the session degraded and tells the user how to reconne
   connection.stop()
 })
 
-test('the manual reconnect closes the current socket and comes back with the same clientId', () => {
+test('a ready frame for a degraded PTY stays degraded; input-resumed clears it', () => {
   const { connection, clock, sockets, statuses } = createClientConnection()
+  connection.start()
+  const first = sockets[0]
+  first.open()
+  first.message(READY)
+  first.message({ type: 'input-stalled' })
+  assert.equal(connection.status(), 'degraded')
+  // Socket blip + reconnect: the host reattaches the same stuck PTY and
+  // reports degraded in ready. The dot must not turn green.
+  first.serverClose()
+  clock.tick(500)
+  const second = sockets[1]
+  second.open()
+  second.message({ ...READY, degraded: true, reset: false, baseOffset: 0 })
+  assert.equal(connection.status(), 'degraded', 'ready of a stalled PTY stays degraded')
+  assert.equal(statuses.at(-1), 'degraded')
+  // When the stalled write settles the host clears it.
+  second.message({ type: 'input-resumed' })
+  assert.equal(connection.status(), 'running')
+  connection.stop()
+})
+
+test('restart disposes the PTY first, then reconnects and clears the screen', async () => {
+  let terminated = 0
+  const { connection, clock, sockets, statuses, resets } = createClientConnection({
+    options: {
+      terminateRemote: async () => { terminated += 1 },
+    },
+  })
+  connection.start()
+  const first = sockets[0]
+  first.open()
+  first.message(READY)
+  first.message({ type: 'input-stalled' })
+  assert.equal(connection.status(), 'degraded')
+  // Input typed while the restart is in flight is buffered, not sent to the doomed PTY.
+  connection.restart()
+  assert.equal(terminated, 1, 'the host PTY is disposed first')
+  assert.equal(connection.sendInput('later'), false)
+  await Promise.resolve()
+  await Promise.resolve()
+  clock.tick(0)
+  assert.equal(sockets.length, 2, 'a fresh connection opens after the PTY was disposed')
+  assert.equal(paramOf(sockets[1].url, 'clientId'), paramOf(first.url, 'clientId'))
+  sockets[1].open()
+  sockets[1].message({ ...READY, info: { ...READY.info, id: 'pty-2' }, reset: true, baseOffset: 0, degraded: false })
+  assert.equal(resets.length, 1, 'the fresh PTY asks the screen to clear')
+  assert.equal(connection.status(), 'running')
+  assert.deepEqual(statuses.slice(-3), ['reconnecting', 'connecting', 'running'])
+  assert.deepEqual(sockets[1].sent.filter(frame => frame.type === 'input').map(frame => frame.data), ['later'])
+  connection.stop()
+})
+
+test('the manual reconnect closes the current socket and comes back with the same clientId', () => {
+  const { connection, clock, sockets, statuses, urls } = createClientConnection()
   connection.start()
   const first = sockets[0]
   first.open()
@@ -484,7 +707,8 @@ test('the manual reconnect closes the current socket and comes back with the sam
   assert.equal(statuses.at(-1), 'reconnecting')
   clock.tick(0)
   assert.equal(sockets.length, 2)
-  assert.equal(sockets[1].url, first.url)
+  assert.equal(paramOf(sockets[1].url, 'clientId'), paramOf(first.url, 'clientId'))
+  assert.equal(urls.length, 2)
   sockets[1].open()
   sockets[1].message(READY)
   assert.deepEqual(statuses.slice(-3), ['reconnecting', 'connecting', 'running'])
@@ -533,6 +757,128 @@ test('the reconnect backoff caps at 8 s and stops after six attempts', () => {
   connection.stop()
 })
 
+test('the client sends since/session and clears the screen when ready asks for a reset', () => {
+  const { connection, clock, sockets, resets } = createClientConnection()
+  connection.start()
+  const first = sockets[0]
+  first.open()
+  first.message({ ...READY, baseOffset: 0, reset: false, degraded: false })
+  assert.equal(connection.receivedBytes(), 0)
+  first.message({ type: 'data', data: 'abc' })
+  first.message({ type: 'data', data: '你好' })
+  assert.equal(connection.receivedBytes(), 9, 'output bytes are counted in UTF-8')
+  first.serverClose()
+  clock.tick(500)
+  const second = sockets[1]
+  assert.equal(paramOf(second.url, 'since'), '9', 'the reconnect says how many bytes the screen already has')
+  assert.equal(paramOf(second.url, 'session'), 'pty-1')
+  second.open()
+  second.message({ ...READY, baseOffset: 9, reset: false, degraded: false })
+  assert.equal(resets.length, 0, 'a suffix replay does not clear the screen')
+  assert.equal(connection.receivedBytes(), 9)
+  second.message({ type: 'data', data: 'def' })
+  assert.equal(connection.receivedBytes(), 12)
+
+  second.serverClose()
+  clock.tick(500)
+  const third = sockets[2]
+  assert.equal(paramOf(third.url, 'since'), '12')
+  third.open()
+  third.message({ ...READY, info: { ...READY.info, id: 'pty-2' }, baseOffset: 0, reset: true, degraded: false })
+  assert.equal(resets.length, 1, 'a fresh PTY clears the old screen')
+  assert.equal(connection.receivedBytes(), 0)
+  third.message({ type: 'data', data: 'new' })
+  assert.equal(connection.receivedBytes(), 3)
+  connection.stop()
+})
+
+test('throttled background timers do not cause a false dead connection', () => {
+  const { connection, clock, sockets, statuses } = createClientConnection()
+  connection.start()
+  const first = sockets[0]
+  first.open()
+  first.message(READY)
+  // A hidden tab wakes its timers in a burst after ~1 minute: both the ping
+  // and the deadline fire with now() = 60 s. That must not kill the socket.
+  clock.jump(60_000)
+  assert.equal(first.closed, false, 'a late timer wakeup alone does not kill the socket')
+  assert.equal(statuses.at(-1), 'running')
+  // The pong arrives on the same wakeup.
+  first.message({ type: 'pong', t: 1 })
+  clock.tick(34_999)
+  assert.equal(first.closed, false, 'a live connection stays alive after the pong')
+  clock.tick(1)
+  assert.equal(first.closed, true, 'a connection that really went silent is still detected')
+  connection.stop()
+})
+
+test('a socket stuck in CONNECTING times out after 10 s', () => {
+  const { connection, clock, sockets, statuses } = createClientConnection()
+  connection.start()
+  const first = sockets[0]
+  clock.tick(mod.TERMINAL_CONNECT_TIMEOUT_MS - 1)
+  assert.equal(first.closed, false)
+  clock.tick(1)
+  assert.equal(first.closed, true, 'the stuck socket is closed')
+  assert.equal(statuses.at(-1), 'reconnecting')
+  clock.tick(500)
+  assert.equal(sockets.length, 2, 'a fresh connection is attempted')
+  connection.stop()
+})
+
+test('a warning frame is non-fatal and leaves the status running', () => {
+  const { connection, sockets, statuses, frames } = createClientConnection()
+  connection.start()
+  const first = sockets[0]
+  first.open()
+  first.message(READY)
+  first.message({ type: 'warning', message: 'resize failed' })
+  assert.equal(connection.status(), 'running')
+  assert.equal(statuses.at(-1), 'running')
+  assert.ok(frames.some(frame => frame.type === 'warning' && frame.message === 'resize failed'))
+  connection.stop()
+})
+
+test('closing a terminal in connecting/degraded/reconnecting still checks running activity', async () => {
+  for (const status of ['connecting', 'degraded', 'reconnecting']) {
+    const store = new WorkbenchStore({ locale: { subscribe: () => () => {} } }, key => key)
+    store.state = {
+      ...store.state,
+      root: 'C:\\work\\demo',
+      workspaceRoot: 'C:\\work\\demo',
+      phase: 'ready',
+      settings: { editor: { openMode: 'auto', editableMaxBytes: 1 << 20 }, shortcuts: {} },
+      terminal: {
+        ...store.state.terminal,
+        sessions: [{ key: 'term-1', id: 'sess-1', status, cwd: 'C:\\work\\demo' }],
+        activeKey: 'term-1',
+      },
+    }
+    const original = globalThis.fetch
+    const methods = []
+    globalThis.fetch = async (url) => {
+      const method = String(url).split('/ide-workbench/api/')[1]
+      methods.push(method)
+      return {
+        ok: true,
+        status: 200,
+        async json() {
+          return { ok: true, value: method === 'terminal.activity' ? { state: 'busy' } : { closed: true } }
+        },
+      }
+    }
+    try {
+      await store.closeTerminal('term-1')
+      assert.ok(methods.includes('terminal.activity'), `${status}: activity is checked`)
+      assert.ok(store.state.terminal.sessions.some(item => item.key === 'term-1'), `${status}: stays open until confirmed`)
+      assert.ok(store.state.confirm !== null, `${status}: asks before closing a busy terminal`)
+    } finally {
+      globalThis.fetch = original
+      store.persist.cancel()
+    }
+  }
+})
+
 /* ── instanceId, clientId and the DOM contract ──────────────────────────── */
 
 test('every store gets its own instanceId and the clientId carries it', () => {
@@ -567,7 +913,7 @@ test('an error is an overlay above the terminal host, which stays in the DOM', (
   assert.match(withError, /class="iwb-term-host"/, 'the xterm host stays mounted while the error is shown')
   assert.match(withError, /class="iwb-term-error-overlay"/)
   assert.match(withError, /iwb-term-reconnect/)
-  assert.match(withError, /terminal\.reconnect/, 'the overlay offers a Reconnect action')
+  assert.match(withError, /terminal\.restart/, 'the overlay offers a Restart Terminal action')
   assert.match(withError, /boom/)
 
   const withoutError = renderToStaticMarkup(React.createElement(mod.TerminalPane, {
@@ -587,18 +933,18 @@ test('the stylesheet paints the reconnecting dot yellow and layers the error ove
   assert.match(stylesSource, /\.iwb-term-error-overlay \{[^}]*position: absolute; inset: 0;/)
 })
 
-test('createPtyWriter times out with the injected clock and releases the queue', async () => {
+test('createPtyWriter queues behind a stalled write, notifies once, and resumes in order', async () => {
   const clock = createFakeClock()
   const writes = []
   const stalls = []
+  const resumed = []
   const errors = []
-  let calls = 0
+  let releaseFirst
   const handle = {
     write(data) {
       writes.push(data)
-      calls += 1
-      // The first write hangs forever, the next one resolves.
-      return calls === 1 ? new Promise(() => {}) : Promise.resolve()
+      if (data === 'a') return new Promise(resolve => { releaseFirst = resolve })
+      return Promise.resolve()
     },
   }
   const writer = createPtyWriter(handle, {
@@ -606,6 +952,7 @@ test('createPtyWriter times out with the injected clock and releases the queue',
     setTimeout: clock.setTimeout,
     clearTimeout: clock.clearTimeout,
     onStall: message => stalls.push(message),
+    onResumed: () => resumed.push(true),
     onError: message => errors.push(message),
   })
   const first = writer.write('a')
@@ -620,10 +967,43 @@ test('createPtyWriter times out with the injected clock and releases the queue',
   await Promise.resolve()
   assert.equal(settled, null, 'not settled before 5 s')
   clock.tick(1)
-  assert.equal(await first, false)
-  assert.equal(await second, true)
-  assert.deepEqual(writes, ['a', 'b'], 'the hanging write does not block the next one')
   assert.equal(stalls.length, 1)
   assert.match(stalls[0], /stalled/)
+  assert.deepEqual(writes, ['a'], 'the queued write does not run concurrently with the stalled one')
+  // Still stalled: no repeated notice, nothing overtakes the hung write.
+  clock.tick(10_000)
+  await Promise.resolve()
+  assert.equal(stalls.length, 1, 'onStall fires once per stall episode')
+  assert.deepEqual(writes, ['a'])
+  assert.equal(settled, null, 'the stalled write is not dropped or rejected at the deadline')
+
+  // The write finally settles: resumed once, then the queue drains in order.
+  releaseFirst()
+  assert.equal(await first, true)
+  assert.equal(await second, true)
+  assert.deepEqual(writes, ['a', 'b'], 'the queued write runs after the stalled write settled')
+  assert.equal(resumed.length, 1)
   assert.equal(errors.length, 0)
+})
+
+test('createPtyWriter reports a rejected write and keeps the queue moving', async () => {
+  const clock = createFakeClock()
+  const writes = []
+  const errors = []
+  const handle = {
+    write(data) {
+      writes.push(data)
+      return data === 'bad' ? Promise.reject(new Error('broken pipe')) : Promise.resolve()
+    },
+  }
+  const writer = createPtyWriter(handle, {
+    timeoutMs: 5000,
+    setTimeout: clock.setTimeout,
+    clearTimeout: clock.clearTimeout,
+    onError: message => errors.push(message),
+  })
+  assert.equal(await writer.write('bad'), false)
+  assert.equal(await writer.write('ok'), true)
+  assert.deepEqual(writes, ['bad', 'ok'])
+  assert.deepEqual(errors, ['broken pipe'], 'the rejection is reported, not swallowed')
 })

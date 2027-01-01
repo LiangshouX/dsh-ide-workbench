@@ -11,7 +11,7 @@
 import React, { useEffect, useRef, useState } from 'react'
 import { Terminal } from '@xterm/xterm'
 import { FitAddon } from '@xterm/addon-fit'
-import { wsUrl } from './api.js'
+import { call as hostCall, wsUrl } from './api.js'
 import {
   IconClose, IconFolder, IconPlus, IconRefresh,
   IconSearch, IconSparkles, IconSplit, IconTerminal,
@@ -83,9 +83,11 @@ export function createTruncationNotice() {
 
 export const TERMINAL_HEARTBEAT_MS = 10_000
 export const TERMINAL_DEAD_MS = 25_000
+export const TERMINAL_CONNECT_TIMEOUT_MS = 10_000
 export const TERMINAL_RECONNECT_DELAYS = Object.freeze([500, 1000, 2000, 4000, 8000, 8000])
 export const TERMINAL_INPUT_BUFFER_BYTES = 4096
 const SOCKET_OPEN = 1
+const SOCKET_CONNECTING = 0
 
 let utf8Encoder = null
 function utf8ByteLength(text) {
@@ -134,7 +136,7 @@ export function terminalDotClass(status) {
   return 'iwb-term-dot iwb-exited'
 }
 
-const DEFAULT_STALLED_MESSAGE = 'Input stalled: the shell is not accepting keystrokes. Choose Reconnect in the terminal toolbar.'
+const DEFAULT_STALLED_MESSAGE = 'Input stalled: the shell is not accepting keystrokes. Choose Restart Terminal in the terminal toolbar.'
 const DEFAULT_DROPPED_MESSAGE = 'Reconnect buffer is full; some input was dropped.'
 const DEFAULT_FAILED_MESSAGE = 'The terminal could not reconnect. Choose Reconnect to try again.'
 
@@ -142,18 +144,21 @@ const DEFAULT_FAILED_MESSAGE = 'The terminal could not reconnect. Choose Reconne
  * Create the connection controller of one terminal session.
  *
  * @param {object} options
- * @param {() => string} options.createUrl builds the WebSocket URL (same query on every attempt)
+ * @param {() => string} options.createUrl builds the base WebSocket URL (since/session are added per attempt)
  * @param {any} [options.WebSocketImpl] WebSocket constructor (tests pass a fake)
  * @param {(status: string) => void} [options.onStatus] status transitions
  * @param {(frame: object) => void} [options.onFrame] every frame except pong
  * @param {(line: string) => void} [options.onNotice] grey notice lines for the terminal
  * @param {() => void} [options.onOpen] socket opened
+ * @param {() => void} [options.onReset] the host asked to clear the terminal before its replay
+ * @param {() => Promise<unknown>} [options.terminateRemote] disposes the PTY on the host (Restart terminal)
  * @param {object} [options.messages] localized notice texts
  * @param {typeof setTimeout} [options.setTimeout] timer injection
  * @param {typeof clearTimeout} [options.clearTimeout] timer injection
  * @param {() => number} [options.now] clock injection
  * @param {number} [options.heartbeatMs]
  * @param {number} [options.deadMs]
+ * @param {number} [options.connectTimeoutMs]
  * @param {number[]} [options.reconnectDelays]
  * @param {number} [options.inputBufferLimit]
  * @returns {object} the connection
@@ -165,6 +170,7 @@ export function createTerminalConnection(options = {}) {
   const now = options.now ?? (() => Date.now())
   const heartbeatMs = options.heartbeatMs ?? TERMINAL_HEARTBEAT_MS
   const deadMs = options.deadMs ?? TERMINAL_DEAD_MS
+  const connectTimeoutMs = options.connectTimeoutMs ?? TERMINAL_CONNECT_TIMEOUT_MS
   const reconnectDelays = options.reconnectDelays ?? TERMINAL_RECONNECT_DELAYS
   const inputLimit = options.inputBufferLimit ?? TERMINAL_INPUT_BUFFER_BYTES
   const messages = {
@@ -176,13 +182,18 @@ export function createTerminalConnection(options = {}) {
   const onFrame = options.onFrame ?? (() => {})
   const onNotice = options.onNotice ?? (() => {})
   const onOpen = options.onOpen ?? (() => {})
+  const onReset = options.onReset ?? (() => {})
+  const terminateRemote = typeof options.terminateRemote === 'function' ? options.terminateRemote : null
 
   let socket = null
   let status = 'starting'
   let disposed = false
   let exitSeen = false
+  let restarting = false
+  let restartSerial = 0
   let reconnectAttempts = 0
   let connectTimer = null
+  let connectDeadlineTimer = null
   let pingTimer = null
   let deadlineTimer = null
   let pendingResize = null
@@ -190,6 +201,12 @@ export function createTerminalConnection(options = {}) {
   let droppedNotified = false
   let inputQueue = []
   let inputBytes = 0
+  /** Output bytes already written to the terminal of this view. */
+  let receivedBytes = 0
+  /** The PTY session the terminal screen belongs to. */
+  let sessionId = ''
+  let lastFrameAt = 0
+  let oldestUnansweredPingAt = null
 
   const setStatus = (next) => {
     if (status === next) return
@@ -200,6 +217,7 @@ export function createTerminalConnection(options = {}) {
   const clearSocketTimers = () => {
     if (pingTimer !== null) { clearTimer(pingTimer); pingTimer = null }
     if (deadlineTimer !== null) { clearTimer(deadlineTimer); deadlineTimer = null }
+    if (connectDeadlineTimer !== null) { clearTimer(connectDeadlineTimer); connectDeadlineTimer = null }
   }
 
   const sendFrame = (frame) => {
@@ -247,14 +265,14 @@ export function createTerminalConnection(options = {}) {
 
   const sendInput = (data) => {
     if (disposed || typeof data !== 'string' || data === '') return false
-    if (sendFrame({ type: 'input', data })) return true
+    if (!restarting && sendFrame({ type: 'input', data })) return true
     bufferInput(data)
     return false
   }
 
   const sendResize = (cols, rows) => {
     if (disposed) return
-    if (sendFrame({ type: 'resize', cols, rows })) {
+    if (!restarting && sendFrame({ type: 'resize', cols, rows })) {
       pendingResize = null
       return
     }
@@ -297,16 +315,41 @@ export function createTerminalConnection(options = {}) {
     scheduleReconnect()
   }
 
-  const armDeadline = () => {
+  const armDeadline = (delayMs = deadMs) => {
     if (deadlineTimer !== null) { clearTimer(deadlineTimer); deadlineTimer = null }
     if (disposed) return
     deadlineTimer = setTimer(() => {
       deadlineTimer = null
       const active = socket
       if (disposed || active === null) return
-      // No frame at all (not even a pong) arrived in the window: half-open.
+      const current = now()
+      if (current - lastFrameAt < deadMs) {
+        armDeadline(Math.max(1, deadMs - (current - lastFrameAt)))
+        return
+      }
+      // A background tab wakes its timers late (and in a burst): the ping
+      // and the deadline can fire in the same wakeup. Only a ping that has
+      // been outstanding for the entire window, with no frame since, proves
+      // the connection is dead.
+      if (oldestUnansweredPingAt === null || current - oldestUnansweredPingAt < deadMs) {
+        const wait = oldestUnansweredPingAt === null ? deadMs : Math.max(1, deadMs - (current - oldestUnansweredPingAt))
+        armDeadline(wait)
+        return
+      }
+      if (lastFrameAt > oldestUnansweredPingAt) {
+        armDeadline(deadMs)
+        return
+      }
       dropAndReconnect(active)
-    }, deadMs)
+    }, delayMs)
+  }
+
+  const sendPing = () => {
+    const active = socket
+    if (disposed || active === null || active.readyState !== SOCKET_OPEN) return false
+    if (!sendFrame({ type: 'ping', t: now() })) return false
+    if (oldestUnansweredPingAt === null) oldestUnansweredPingAt = now()
+    return true
   }
 
   const schedulePing = () => {
@@ -315,7 +358,7 @@ export function createTerminalConnection(options = {}) {
       pingTimer = null
       const active = socket
       if (disposed || active === null || active.readyState !== SOCKET_OPEN) return
-      if (!sendFrame({ type: 'ping', t: now() })) {
+      if (!sendPing()) {
         dropAndReconnect(active)
         return
       }
@@ -326,7 +369,6 @@ export function createTerminalConnection(options = {}) {
   const onSocketMessage = (event) => {
     const active = socket
     if (active === null) return
-    armDeadline()
     let frame
     try {
       frame = JSON.parse(typeof event?.data === 'string' ? event.data : String(event?.data ?? ''))
@@ -334,18 +376,37 @@ export function createTerminalConnection(options = {}) {
       return
     }
     if (frame === null || typeof frame !== 'object') return
+    // Any frame - data, pong, warning, anything - proves the link is alive.
+    lastFrameAt = now()
+    oldestUnansweredPingAt = null
+    armDeadline()
     if (frame.type === 'pong') return
     if (frame.type === 'ready') {
       reconnectAttempts = 0
-      stalledNotified = false
       droppedNotified = false
-      setStatus('running')
+      const baseOffset = Number(frame.baseOffset)
+      if (Number.isFinite(baseOffset) && baseOffset >= 0) receivedBytes = baseOffset
+      if (typeof frame.info?.id === 'string' && frame.info.id !== '') sessionId = frame.info.id
+      const degraded = frame.degraded === true
+      if (!degraded) {
+        stalledNotified = false
+      } else if (!stalledNotified) {
+        // A view remounted onto an already stalled PTY still needs the hint
+        // that tells the user to restart the terminal.
+        stalledNotified = true
+        onNotice(formatTerminalNotice(messages.stalled))
+      }
+      if (frame.reset === true) onReset()
+      setStatus(degraded ? 'degraded' : 'running')
       flushPendingResize()
       flushInputQueue()
       onFrame(frame)
       return
     }
-    if (frame.type === 'input-stalled') {
+    if (frame.type === 'data') {
+      const text = typeof frame.data === 'string' ? frame.data : ''
+      receivedBytes += utf8ByteLength(text)
+    } else if (frame.type === 'input-stalled') {
       if (!stalledNotified) {
         stalledNotified = true
         onNotice(formatTerminalNotice(messages.stalled))
@@ -353,31 +414,41 @@ export function createTerminalConnection(options = {}) {
       setStatus('degraded')
       onFrame(frame)
       return
-    }
-    if (frame.type === 'exit') {
+    } else if (frame.type === 'input-resumed') {
+      stalledNotified = false
+      if (!exitSeen && !restarting) setStatus('running')
+      onFrame(frame)
+      return
+    } else if (frame.type === 'exit') {
       exitSeen = true
       clearSocketTimers()
       setStatus('exited')
       onFrame(frame)
       return
-    }
-    if (frame.type === 'error') {
+    } else if (frame.type === 'error') {
       setStatus('failed')
       onFrame(frame)
       return
     }
+    // `warning`, `truncated` and other non-fatal frames go to the view,
+    // which prints them without touching the status.
     onFrame(frame)
   }
 
   const connect = () => {
-    if (disposed || exitSeen) return
+    if (disposed || exitSeen || restarting) return
     if (typeof WebSocketImpl !== 'function') {
       setStatus('failed')
       return
     }
     let href
     try {
-      href = options.createUrl()
+      const url = new URL(options.createUrl())
+      // Tell the host how much output this screen already has and which PTY
+      // it came from: it replays only the suffix (never the same bytes twice).
+      url.searchParams.set('since', String(receivedBytes))
+      if (sessionId !== '') url.searchParams.set('session', sessionId)
+      href = url.href
     } catch {
       if (reconnectAttempts >= reconnectDelays.length) {
         setStatus('failed')
@@ -398,10 +469,25 @@ export function createTerminalConnection(options = {}) {
       return
     }
     socket = ws
+    // A socket stuck in CONNECTING (neither open nor close) must not leave
+    // the tab in 'reconnecting' forever.
+    if (connectDeadlineTimer !== null) clearTimer(connectDeadlineTimer)
+    connectDeadlineTimer = setTimer(() => {
+      connectDeadlineTimer = null
+      if (socket !== ws || restarting) return
+      if (ws.readyState !== SOCKET_CONNECTING) return
+      dropAndReconnect(ws)
+    }, connectTimeoutMs)
     ws.addEventListener('open', () => {
       if (socket !== ws) return
+      if (connectDeadlineTimer !== null) { clearTimer(connectDeadlineTimer); connectDeadlineTimer = null }
+      lastFrameAt = now()
+      oldestUnansweredPingAt = null
       setStatus('connecting')
       armDeadline()
+      // Ping right away: the liveness deadline then has a real outstanding
+      // ping to measure against, even if timers are throttled later.
+      sendPing()
       schedulePing()
       flushPendingResize()
       onOpen()
@@ -414,7 +500,11 @@ export function createTerminalConnection(options = {}) {
       if (socket !== ws) return
       socket = null
       clearSocketTimers()
-      if (disposed || exitSeen) return
+      if (disposed) return
+      // A restart is waiting for terminateRemote to finish; finishRestart
+      // opens the fresh connection.
+      if (restarting) return
+      if (exitSeen) return
       scheduleReconnect()
     })
     ws.addEventListener('error', () => {
@@ -431,6 +521,8 @@ export function createTerminalConnection(options = {}) {
   /** Close the current socket (if any) and reconnect with the same clientId. */
   const reconnect = () => {
     if (disposed) return
+    restartSerial += 1
+    restarting = false
     exitSeen = false
     reconnectAttempts = 0
     if (connectTimer !== null) { clearTimer(connectTimer); connectTimer = null }
@@ -447,8 +539,56 @@ export function createTerminalConnection(options = {}) {
     }, 0)
   }
 
+  /**
+   * Restart the terminal: dispose the PTY on the host first, then reconnect
+   * with the same clientId so the host spawns a fresh one. Used while the
+   * session is degraded - reattaching the same stuck PTY would not help.
+   */
+  const restart = () => {
+    if (disposed || restarting) return
+    restartSerial += 1
+    const serial = restartSerial
+    restarting = true
+    exitSeen = false
+    reconnectAttempts = 0
+    if (connectTimer !== null) { clearTimer(connectTimer); connectTimer = null }
+    clearSocketTimers()
+    setStatus('reconnecting')
+    const finishRestart = () => {
+      if (serial !== restartSerial || disposed) return
+      restarting = false
+      const active = socket
+      socket = null
+      clearSocketTimers()
+      if (active !== null) {
+        try { active.close() } catch { /* already closed */ }
+      }
+      setStatus('reconnecting')
+      if (connectTimer !== null) clearTimer(connectTimer)
+      connectTimer = setTimer(() => {
+        connectTimer = null
+        connect()
+      }, 0)
+    }
+    if (terminateRemote === null) {
+      // Without the API bridge, ask over the socket and drop it.
+      if (socket !== null && socket.readyState === SOCKET_OPEN) sendFrame({ type: 'terminate' })
+      finishRestart()
+      return
+    }
+    let pending
+    try {
+      pending = Promise.resolve(terminateRemote())
+    } catch {
+      pending = Promise.resolve()
+    }
+    pending.then(finishRestart, finishRestart)
+  }
+
   const stop = () => {
     disposed = true
+    restartSerial += 1
+    restarting = false
     if (connectTimer !== null) { clearTimer(connectTimer); connectTimer = null }
     clearSocketTimers()
     const active = socket
@@ -462,11 +602,14 @@ export function createTerminalConnection(options = {}) {
     start,
     stop,
     reconnect,
+    restart,
     send,
     sendInput,
     sendResize,
     status: () => status,
     pendingInputBytes: () => inputBytes,
+    receivedBytes: () => receivedBytes,
+    sessionId: () => sessionId,
   }
 }
 
@@ -1067,7 +1210,7 @@ export const IME_TRACE_LIMIT = 200
  * the guard is redesigned; the trace is how QA hands it over.
  *
  * @param {any} terminal the xterm instance
- * @param {object} [deps] storage / window / console / clock injection (tests)
+ * @param {object} [deps] storage / window / console / clock / sessionKey injection
  * @returns {{ enabled: boolean, trace?: object[], dispose: () => void }} the trace handle
  */
 export function createImeTrace(terminal, deps = {}) {
@@ -1085,7 +1228,12 @@ export function createImeTrace(terminal, deps = {}) {
   const win = deps.window ?? (typeof window !== 'undefined' ? window : null)
   const log = deps.console ?? (typeof console !== 'undefined' ? console : null)
   const now = deps.now ?? (() => Date.now())
-  const trace = []
+  const sessionKey = typeof deps.sessionKey === 'string' ? deps.sessionKey : ''
+  // One shared ring for all terminal panes: with split terminals the last
+  // pane mounted must not hide the events typed into another one. Every
+  // record names its sessionKey so the reader can tell them apart.
+  let trace = win?.__iwbImeTrace
+  if (!Array.isArray(trace)) trace = []
   if (win !== null && win !== undefined) win.__iwbImeTrace = trace
   const push = (record) => {
     trace.push(record)
@@ -1097,6 +1245,7 @@ export function createImeTrace(terminal, deps = {}) {
     push({
       t: now(),
       type,
+      sessionKey,
       key: typeof event?.key === 'string' ? event.key : '',
       code: typeof event?.code === 'string' ? event.code : '',
       keyCode: Number.isFinite(event?.keyCode) ? event.keyCode : 0,
@@ -1214,6 +1363,7 @@ function TerminalView({ store, session, active, visible, controllersRef }) {
         return lines.slice(-40).join('\n')
       },
       reconnect: () => { connectionRef.current?.reconnect() },
+      restart: () => { connectionRef.current?.restart() },
     })
     return () => { controllersRef.current.delete(session.key) }
   }, [controllersRef, session.key])
@@ -1252,7 +1402,7 @@ function TerminalView({ store, session, active, visible, controllersRef }) {
     }
     // The notice of a truncated output belongs to the session: it is printed
     // once, however often the frame arrives.
-    const noticeOf = createTruncationNotice()
+    let noticeOf = createTruncationNotice()
 
     // The theme of the host is observed in two places: the theme service of
     // the host, when the plugin can see it, and the document, where the host
@@ -1272,7 +1422,7 @@ function TerminalView({ store, session, active, visible, controllersRef }) {
     // switched its language (Issue #3 / R10).
     const imeGuard = createImeGuard(terminal, text => send({ type: 'input', data: text }))
     // Diagnostic trace of the input method, off unless localStorage asks for it.
-    const imeTrace = createImeTrace(terminal)
+    const imeTrace = createImeTrace(terminal, { sessionKey: session.key })
 
     // xterm and the PTY must agree on cols/rows. A fit that runs while the
     // pane is hidden or mid-transition would resize the shell to a few
@@ -1317,7 +1467,9 @@ function TerminalView({ store, session, active, visible, controllersRef }) {
         const curSession = sessionRef.current
         store.patchTerminal(session.key, {
           id: frame.info.id,
-          status: 'running',
+          // A reattached PTY whose input is still stalled stays degraded;
+          // `ready` alone must not turn the dot green again.
+          status: frame.degraded === true ? 'degraded' : 'running',
           cwd: frame.info.cwd,
           shell: frame.info.shell.id,
           title: curSession.titleRenamed === true ? curSession.title : frame.info.shell.label,
@@ -1343,6 +1495,11 @@ function TerminalView({ store, session, active, visible, controllersRef }) {
       } else if (frame.type === 'exit') {
         store.patchTerminal(session.key, { status: 'exited', exitCode: frame.exitCode })
         terminal.write(`\r\n\x1b[90m[process exited${frame.exitCode !== null ? `: ${frame.exitCode}` : ''}]\x1b[0m\r\n`)
+      } else if (frame.type === 'warning') {
+        // Non-fatal (a resize while the shell exits, one rejected write):
+        // print a grey line, never replace the live terminal with an overlay.
+        const message = typeof frame.message === 'string' && frame.message !== '' ? frame.message : t('terminal.failed')
+        terminal.write(formatTerminalNotice(message))
       } else if (frame.type === 'error') {
         setError(frame.message)
         store.patchTerminal(session.key, { status: 'failed', error: frame.message })
@@ -1379,6 +1536,16 @@ function TerminalView({ store, session, active, visible, controllersRef }) {
         applyFit()
         terminal.focus()
       },
+      onReset: () => {
+        // The host is about to replay from byte 0 (a fresh PTY, or a gap
+        // older than its replay ring): clear the old screen first.
+        terminal.reset()
+        recentLinesRef.current = ['']
+        noticeOf = createTruncationNotice()
+      },
+      terminateRemote: () => hostCall('terminal.close', {
+        id: terminalClientId(store.state.root, store.instanceId ?? '', session.key),
+      }),
       messages: {
         stalled: t('terminal.inputStalled'),
         dropped: t('terminal.inputDropped'),
@@ -1530,7 +1697,7 @@ function TerminalView({ store, session, active, visible, controllersRef }) {
     error,
     onReconnect: () => {
       setError(null)
-      connectionRef.current?.reconnect()
+      connectionRef.current?.restart()
     },
     findBar: findOpen
       ? React.createElement('div', { className: 'iwb-term-find' },
@@ -1597,7 +1764,7 @@ export function TerminalPane({ t, active, hostRef, error, onReconnect, findBar }
             type: 'button',
             className: 'iwb-textbtn iwb-primary iwb-term-reconnect',
             onClick: () => onReconnect?.(),
-          }, t('terminal.reconnect')),
+          }, t('terminal.restart')),
         )
       : null,
   )
@@ -1617,6 +1784,10 @@ export function TerminalPanel({ store, state, visible = true }) {
   const controllersRef = useRef(new Map())
   const [renaming, setRenaming] = useState(null)
   const [renameValue, setRenameValue] = useState('')
+  const activeSession = activeKey !== null ? sessions.find(item => item.key === activeKey) : undefined
+  // A degraded PTY still accepts a socket; reconnecting would only attach to
+  // the same stuck PTY. That state needs a real restart, not a reconnect.
+  const activeDegraded = activeSession?.status === 'degraded'
 
   const commitRename = () => {
     if (renaming !== null && renameValue.trim() !== '') {
@@ -1680,9 +1851,12 @@ export function TerminalPanel({ store, state, visible = true }) {
             React.createElement('button', {
               type: 'button',
               className: 'iwb-iconbtn',
-              title: t('terminal.reconnect'),
+              title: activeDegraded ? t('terminal.restart') : t('terminal.reconnect'),
               onClick: () => {
-                if (activeKey !== null) controllersRef.current.get(activeKey)?.reconnect()
+                if (activeKey === null) return
+                const controller = controllersRef.current.get(activeKey)
+                if (activeDegraded) controller?.restart()
+                else controller?.reconnect()
               },
             }, React.createElement(IconRefresh, { width: 13, height: 13 })),
             React.createElement('button', {

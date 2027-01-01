@@ -161,6 +161,43 @@ function sliceUtf8(bytes, room) {
 }
 
 /**
+ * The replay text that starts at the absolute byte offset `fromOffset`.
+ *
+ * `replayChunks` keeps the tail of the session output and `sentBytes` is the
+ * absolute number of committed bytes, so a reconnecting client that already
+ * received `since` bytes only needs the suffix after that offset - the bytes
+ * it has on screen are never sent twice.
+ *
+ * @param {{ text: string, byteSize: number }[]} chunks the retained replay chunks
+ * @param {number} sentBytes total committed bytes
+ * @param {number} replayBytes bytes retained in `chunks`
+ * @param {number} fromOffset absolute byte offset to start from
+ * @returns {string[]} the texts to send, in order
+ */
+function replayTextsFromOffset(chunks, sentBytes, replayBytes, fromOffset) {
+  let cursor = sentBytes - replayBytes
+  const out = []
+  for (const item of chunks) {
+    const end = cursor + item.byteSize
+    if (end > fromOffset) {
+      if (cursor >= fromOffset) {
+        out.push(item.text)
+      } else {
+        const skip = fromOffset - cursor
+        const bytes = Buffer.from(item.text, 'utf8')
+        let start = skip
+        // Do not start in the middle of a multi-byte character.
+        while (start < bytes.length && (bytes[start] & 0xC0) === 0x80) start += 1
+        const text = bytes.subarray(start).toString('utf8')
+        if (text !== '') out.push(text)
+      }
+    }
+    cursor = end
+  }
+  return out
+}
+
+/**
  * Mount the plugin.
  * @param {any} ctx cordis host context
  */
@@ -1763,8 +1800,10 @@ export function apply(ctx) {
   const createTerminalFrameHandler = ({ handle, writer, send, cols, rows, onTerminate }) => {
     let lastCols = cols
     let lastRows = rows
+    // Resize / signal are non-fatal: ConPTY refusing a resize while the shell
+    // exits is common and must not replace the terminal with an error screen.
     const report = (error) => {
-      send({ type: 'error', message: errorMessage(error) })
+      send({ type: 'warning', message: errorMessage(error) })
     }
     return (raw) => {
       const frame = parseTerminalFrame(raw)
@@ -1829,6 +1868,7 @@ export function apply(ctx) {
     let frameHandler = null
     const earlyFrames = []
     let earlyBytes = 0
+    let earlyOverflowNotified = false
     ws.on('message', (raw) => {
       if (frameHandler !== null) {
         frameHandler(raw)
@@ -1836,7 +1876,16 @@ export function apply(ctx) {
       }
       const text = typeof raw === 'string' ? raw : raw.toString('utf8')
       const bytes = Buffer.byteLength(text, 'utf8')
-      if (earlyFrames.length >= TERMINAL_EARLY_MAX_FRAMES || earlyBytes + bytes > TERMINAL_EARLY_MAX_BYTES) return
+      if (earlyFrames.length >= TERMINAL_EARLY_MAX_FRAMES || earlyBytes + bytes > TERMINAL_EARLY_MAX_BYTES) {
+        // Never drop silently: log once and tell the client with a non-fatal warning.
+        if (!earlyOverflowNotified) {
+          earlyOverflowNotified = true
+          const message = 'terminal input arrived before the session was ready and the queue is full; dropped'
+          ctx.logger?.warn?.('dsh-ide-workbench: %s', message)
+          if (ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify({ type: 'warning', message }))
+        }
+        return
+      }
       earlyFrames.push(text)
       earlyBytes += bytes
     })
@@ -1851,6 +1900,10 @@ export function apply(ctx) {
     let handle
     const clientId = (url.searchParams.get('clientId') ?? '').trim()
     const instanceId = (url.searchParams.get('instanceId') ?? '').trim()
+    const sinceNumber = Number(url.searchParams.get('since'))
+    const resumeSince = Number.isFinite(sinceNumber) && sinceNumber >= 0 ? Math.floor(sinceNumber) : 0
+    const knownSession = (url.searchParams.get('session') ?? '').trim()
+    const resumePlan = { since: resumeSince, knownSession }
     let sessionId = randomUUID()
     try {
       const current = await settings.get()
@@ -1872,7 +1925,7 @@ export function apply(ctx) {
           && existing.instanceId === instanceId
           && samePath(existing.root, root)) {
           if (socketClosed || ws.readyState !== WebSocket.OPEN) return
-          existing.attachSocket(ws, cols, rows, bindFrames)
+          existing.attachSocket(ws, cols, rows, bindFrames, resumePlan)
           return
         }
         if (existing !== undefined) existing.dispose()
@@ -1956,7 +2009,7 @@ export function apply(ctx) {
               })
             }
           },
-          attachSocket(socket, nextCols, nextRows, bind) {
+          attachSocket(socket, nextCols, nextRows, bind, resume) {
             if (this.idleTimer !== null) {
               clearTimeout(this.idleTimer)
               this.idleTimer = null
@@ -1966,15 +2019,37 @@ export function apply(ctx) {
             if (previous !== null && previous !== socket && previous.readyState === WebSocket.OPEN) {
               previous.close()
             }
+            // Replay only what this tab has not received yet. `since` is the
+            // number of output bytes the xterm already displayed; `session`
+            // names the PTY it came from. A different PTY or a gap older
+            // than the replay ring resets the screen instead.
+            const ringStart = this.sentBytes - this.replayBytes
+            let reset = false
+            let baseOffset = ringStart
+            if (resume !== undefined && resume !== null) {
+              const since = Number.isFinite(resume.since) ? Math.max(0, resume.since) : 0
+              const knownSession = typeof resume.knownSession === 'string' ? resume.knownSession : ''
+              if (knownSession !== '' && knownSession !== this.id) {
+                reset = true
+              } else if (since > this.sentBytes || since < ringStart) {
+                reset = true
+              } else {
+                baseOffset = since
+              }
+            }
             const resumed = this.replayChunks.length > 0 || this.sentBytes > 0
-            this.send({ type: 'ready', info: this.info, resumed })
-            for (const item of this.replayChunks) {
-              this.send({ type: 'data', data: item.text })
+            this.send({ type: 'ready', info: this.info, resumed, reset, baseOffset, degraded: this.degraded })
+            if (baseOffset < this.sentBytes) {
+              for (const text of replayTextsFromOffset(this.replayChunks, this.sentBytes, this.replayBytes, baseOffset)) {
+                this.send({ type: 'data', data: text })
+              }
             }
             if (this.truncated) {
               this.send({ type: 'truncated', bytes: this.sentBytes, limit: this.limit })
             }
-            void Promise.resolve(this.handle.resize(nextCols, nextRows)).catch((error) => this.reportError(error))
+            void Promise.resolve(this.handle.resize(nextCols, nextRows)).catch((error) => {
+              this.send({ type: 'warning', message: errorMessage(error) })
+            })
             const handleFrame = createTerminalFrameHandler({
               handle: this.handle,
               writer: this.writer,
@@ -2004,10 +2079,17 @@ export function apply(ctx) {
             record.degraded = true
             record.send({ type: 'input-stalled' })
           },
+          onResumed: () => {
+            record.degraded = false
+            record.send({ type: 'input-resumed' })
+          },
           onError: (message) => {
             ctx.logger?.warn?.('dsh-ide-workbench: terminal %s write failed: %s', sessionId, message)
-            record.degraded = true
-            record.send({ type: 'error', message })
+            record.send({ type: 'warning', message })
+          },
+          onOverflow: (message) => {
+            ctx.logger?.warn?.('dsh-ide-workbench: terminal %s %s', sessionId, message)
+            record.send({ type: 'warning', message })
           },
         })
         persistentTerminals.set(clientId, record)
@@ -2048,17 +2130,25 @@ export function apply(ctx) {
           terminals.delete(sessionId)
           active?.close()
         })
-        record.attachSocket(ws, cols, rows, bindFrames)
+        record.attachSocket(ws, cols, rows, bindFrames, resumePlan)
         return
       }
 
       const send = (frame) => {
         if (ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify(frame))
       }
-      send({ type: 'ready', info })
+      // A one-shot session always starts a brand-new PTY: a tab that had a
+      // previous screen clears it when the session id it knew was different.
+      send({
+        type: 'ready',
+        info,
+        resumed: false,
+        reset: knownSession !== '' || resumeSince > 0,
+        baseOffset: 0,
+        degraded: false,
+      })
       let sentBytes = 0
       let truncated = false
-      let degraded = false
       const pump = bindTerminalOutputPump({
         handle,
         getSocket: () => ws,
@@ -2072,17 +2162,21 @@ export function apply(ctx) {
         timeoutMs: PTY_WRITE_TIMEOUT_MS,
         onStall: (message) => {
           ctx.logger?.warn?.('dsh-ide-workbench: terminal %s %s', sessionId, message)
-          degraded = true
           send({ type: 'input-stalled' })
+        },
+        onResumed: () => {
+          send({ type: 'input-resumed' })
         },
         onError: (message) => {
           ctx.logger?.warn?.('dsh-ide-workbench: terminal %s write failed: %s', sessionId, message)
-          degraded = true
-          send({ type: 'error', message })
+          send({ type: 'warning', message })
+        },
+        onOverflow: (message) => {
+          ctx.logger?.warn?.('dsh-ide-workbench: terminal %s %s', sessionId, message)
+          send({ type: 'warning', message })
         },
       })
       const reportError = (error) => {
-        degraded = true
         send({ type: 'error', message: errorMessage(error) })
       }
       handle.output.on('error', (error) => {

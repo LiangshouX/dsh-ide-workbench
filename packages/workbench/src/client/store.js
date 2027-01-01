@@ -4740,7 +4740,10 @@ export class WorkbenchStore {
       this.set({ terminal: { ...this.state.terminal, sessions, activeKey }, layout })
       this.persist()
     }
-    if (session.id !== undefined && session.status === 'running') {
+    // Every live or recovering state may still have a foreground command:
+    // `connecting` / `degraded` / `reconnecting` must ask just like `running`.
+    const liveStates = new Set(['running', 'connecting', 'degraded', 'reconnecting'])
+    if (session.id !== undefined && liveStates.has(session.status)) {
       try {
         const activity = await call('terminal.activity', { id: session.id })
         if (activity.state === 'busy') {

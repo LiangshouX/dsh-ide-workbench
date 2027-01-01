@@ -85,6 +85,7 @@ test('with the flag on, every textarea event is captured and logged', () => {
     window: win,
     console: { debug: (...args) => logs.push(args) },
     now: () => 1234,
+    sessionKey: 'term-1',
   })
   assert.equal(handle.enabled, true)
   assert.equal(win.__iwbImeTrace, handle.trace, 'the live trace is published on the window')
@@ -111,9 +112,10 @@ test('with the flag on, every textarea event is captured and logged', () => {
   const types = handle.trace.map(record => record.type)
   assert.deepEqual(types, ['keydown', 'compositionstart', 'compositionupdate', 'compositionend', 'keyup', 'beforeinput', 'input', 'onData'])
   for (const record of handle.trace) {
-    for (const field of ['t', 'type', 'key', 'code', 'keyCode', 'isComposing', 'data', 'inputType', 'value', 'selStart']) {
+    for (const field of ['t', 'type', 'sessionKey', 'key', 'code', 'keyCode', 'isComposing', 'data', 'inputType', 'value', 'selStart']) {
       assert.ok(field in record, `every record carries ${field}`)
     }
+    assert.equal(record.sessionKey, 'term-1')
   }
   assert.equal(handle.trace[0].keyCode, 229)
   assert.equal(handle.trace[0].key, 'Process')
@@ -147,6 +149,43 @@ test('the trace keeps only the last 200 records', () => {
   assert.equal(win.__iwbImeTrace.length, IME_TRACE_LIMIT)
   assert.equal(handle.trace[0].key, 'k60', 'the oldest records are dropped')
   assert.equal(handle.trace.at(-1).key, 'k259')
+})
+
+test('split terminals share one window trace and record their sessionKey', () => {
+  const win = {}
+  const first = createTraceTerminal()
+  const second = createTraceTerminal()
+  const logs = []
+  const deps = (sessionKey) => ({
+    localStorage: storageWith('1'),
+    window: win,
+    console: { debug: (...args) => logs.push(args) },
+    sessionKey,
+  })
+  const traceA = createImeTrace(first.terminal, deps('term-1'))
+  const traceB = createImeTrace(second.terminal, deps('term-2'))
+  assert.equal(traceA.trace, traceB.trace, 'both terminals write the same array')
+  assert.equal(win.__iwbImeTrace, traceA.trace, 'mounting the second terminal does not replace the array')
+  first.textarea.dispatch('keydown', { key: 'a', code: 'KeyA', keyCode: 65 })
+  second.textarea.dispatch('keydown', { key: 'b', code: 'KeyB', keyCode: 66 })
+  second.terminal.send('b')
+  assert.deepEqual(win.__iwbImeTrace.map(record => [record.type, record.sessionKey]), [
+    ['keydown', 'term-1'],
+    ['keydown', 'term-2'],
+    ['onData', 'term-2'],
+  ])
+  // The shared ring is still bounded as a whole.
+  for (let index = 0; index < 220; index += 1) {
+    first.textarea.dispatch('keydown', { key: `k${index}`, code: 'KeyA', keyCode: 65 })
+  }
+  assert.equal(win.__iwbImeTrace.length, IME_TRACE_LIMIT)
+  traceA.dispose()
+  second.textarea.dispatch('keydown', { key: 'still', code: 'KeyS', keyCode: 83 })
+  assert.equal(win.__iwbImeTrace.length, IME_TRACE_LIMIT, 'the ring stays bounded')
+  const last = win.__iwbImeTrace.at(-1)
+  assert.equal(last.key, 'still', 'the other terminal keeps recording after one is disposed')
+  assert.equal(last.sessionKey, 'term-2')
+  traceB.dispose()
 })
 
 test('dispose removes the listeners and the onData subscription', () => {
