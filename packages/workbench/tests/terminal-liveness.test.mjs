@@ -144,11 +144,33 @@ async function openHost(t, options = {}) {
     workspace,
     handles,
     warnings,
+    routes,
     get spawnCount() { return spawnCount },
     spawnStarted,
     connect,
     setGate: null,
   }
+}
+
+async function callApiRoute(routes, method, body) {
+  const apiRoute = routes.find(route => route.path === '/ide-workbench/api')
+  assert.ok(apiRoute, 'API prefix route must be registered')
+  const payload = Buffer.from(JSON.stringify(body), 'utf8')
+  const req = {
+    method: 'POST',
+    url: `/ide-workbench/api/${method}`,
+    headers: {},
+    async *[Symbol.asyncIterator]() { yield payload },
+  }
+  let status = 200
+  let raw = ''
+  const res = {
+    headersSent: false,
+    writeHead(code) { status = code; this.headersSent = true },
+    end(chunk) { raw = String(chunk ?? '') },
+  }
+  await apiRoute.handler(req, res)
+  return { status, json: JSON.parse(raw) }
 }
 
 function requireShell(t) {
@@ -370,6 +392,93 @@ test('a reattached stalled PTY reports degraded and clears it on input-resumed',
     await once(third.client, 'open')
     await waitImmediate(() => third.frames.some(frame => frame.type === 'ready'))
     assert.equal(third.frames.find(frame => frame.type === 'ready').degraded, false, 'input-resumed cleared degraded')
+  } finally {
+    t.mock.timers.reset()
+  }
+})
+
+test('an old PTY finishing after a restart never removes the new PTY record', async (t) => {
+  if (!requireShell(t)) return
+  const host = await openHost(t)
+  const clientId = `${host.workspace}::inst-A::term-1`
+  const params = { clientId, instanceId: 'inst-A' }
+
+  // First PTY: a restart (terminate) disposes the record while the old
+  // process still takes its 2 s grace period before exiting.
+  const first = host.connect(params)
+  await once(first.client, 'open')
+  await waitFor(() => first.frames.some(frame => frame.type === 'ready'))
+  const handle1 = host.handles[0]
+  first.client.send(JSON.stringify({ type: 'terminate' }))
+  await waitFor(() => handle1.terminated === true)
+
+  // The fresh connection spawns PTY 2 under the same clientId.
+  const second = host.connect(params)
+  await once(second.client, 'open')
+  await waitFor(() => second.frames.some(frame => frame.type === 'ready'))
+  assert.equal(host.spawnCount, 2)
+  const handle2 = host.handles[1]
+
+  // Now the old process finally exits: its done callback must not delete
+  // the new record from persistentTerminals.
+  handle1.finish(0)
+  await new Promise(resolve => realSetTimeout(resolve, 60))
+  assert.equal(handle2.terminated, false, 'the old done callback leaves the new PTY alone')
+  assert.equal(host.spawnCount, 2)
+
+  // The new PTY is still in the table: terminal.close finds and terminates it.
+  const closed = await callApiRoute(host.routes, 'terminal.close', { id: clientId })
+  assert.equal(closed.status, 200)
+  assert.equal(closed.json.value.closed, true, 'terminal.close finds the new PTY record')
+  assert.equal(handle2.terminated, true, 'terminal.close terminates the new PTY')
+
+  // Repeat the collision once more and verify the idle reaper still arms:
+  // PTY 3 replaces the disposed PTY 2, PTY 2's done resolves late, then the
+  // socket of PTY 3 closes - its 30-minute idle timer must be scheduled.
+  const third = host.connect(params)
+  await once(third.client, 'open')
+  await waitFor(() => third.frames.some(frame => frame.type === 'ready'))
+  assert.equal(host.spawnCount, 3)
+  const handle3 = host.handles[2]
+  handle2.finish(0)
+  await new Promise(resolve => realSetTimeout(resolve, 60))
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  try {
+    third.client.close()
+    await new Promise(resolve => realSetTimeout(resolve, 60))
+    assert.equal(handle3.terminated, false)
+    t.mock.timers.tick(30 * 60 * 1000)
+    assert.equal(handle3.terminated, true, 'the idle timer of the new record fires after 30 min')
+  } finally {
+    t.mock.timers.reset()
+  }
+})
+
+test('a coalesced chunk flushed just before a reattach is not sent twice to the new socket', async (t) => {
+  if (!requireShell(t)) return
+  const host = await openHost(t)
+  const clientId = `${host.workspace}::inst-A::term-1`
+  const params = { clientId, instanceId: 'inst-A' }
+  const first = host.connect(params)
+  await once(first.client, 'open')
+  await waitFor(() => first.frames.some(frame => frame.type === 'ready'))
+  const session1 = first.frames.find(frame => frame.type === 'ready').info.id
+  const handle = host.handles[0]
+
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  try {
+    // The pump coalesces output for 4 ms; hold that timer with the fake clock
+    // so the reattach happens exactly inside the coalescing window.
+    handle.output.emit('data', 'coalesced\r\n')
+    const second = host.connect({ ...params, session: session1, since: '0' })
+    await once(second.client, 'open')
+    await waitFor(() => second.frames.some(frame => frame.type === 'ready'))
+    await waitFor(() => second.frames.some(frame => frame.type === 'data' && frame.data.includes('coalesced')))
+    // Fire whatever timer might still be pending (the old coalesce timer must be gone).
+    t.mock.timers.tick(10)
+    await new Promise(resolve => realSetTimeout(resolve, 40))
+    const text = second.frames.filter(frame => frame.type === 'data').map(frame => frame.data).join('')
+    assert.equal(text.split('coalesced').length - 1, 1, 'the pending chunk reaches the new socket exactly once')
   } finally {
     t.mock.timers.reset()
   }
@@ -631,6 +740,10 @@ test('input-stalled marks the session degraded and tells the user to restart the
   assert.equal(connection.status(), 'degraded')
   assert.equal(statuses.at(-1), 'degraded')
   assert.ok(notices.some(line => /Restart Terminal/.test(line)), 'the notice names the Restart Terminal action')
+  assert.ok(
+    notices.some(line => /foreground program|you can wait/i.test(line)),
+    'the notice says a busy foreground program may just need time, not only to restart',
+  )
   assert.equal(mod.terminalDotClass('degraded'), 'iwb-term-dot iwb-reconnecting')
   assert.equal(mod.terminalDotClass('reconnecting'), 'iwb-term-dot iwb-reconnecting')
   assert.equal(mod.terminalDotClass('connecting'), 'iwb-term-dot iwb-reconnecting')

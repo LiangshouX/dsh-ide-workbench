@@ -1997,7 +1997,7 @@ export function apply(ctx) {
               clearTimeout(this.idleTimer)
               this.idleTimer = null
             }
-            persistentTerminals.delete(this.clientId)
+            if (persistentTerminals.get(this.clientId) === this) persistentTerminals.delete(this.clientId)
             terminals.delete(this.id)
             const active = this.ws
             this.ws = null
@@ -2014,6 +2014,12 @@ export function apply(ctx) {
               clearTimeout(this.idleTimer)
               this.idleTimer = null
             }
+            // Flush coalesced output BEFORE switching the socket. The chunk
+            // is already recorded in replayChunks/sentBytes; flushing while
+            // the old socket (or null) is still current means it goes there
+            // or is dropped, and the coalesce timer is cleared - the replay
+            // below is the only copy the new socket receives.
+            this.pump?.flushPending()
             const previous = this.ws
             this.ws = socket
             if (previous !== null && previous !== socket && previous.readyState === WebSocket.OPEN) {
@@ -2115,7 +2121,7 @@ export function apply(ctx) {
           const active = record.ws
           record.ws = null
           if (record.idleTimer !== null) clearTimeout(record.idleTimer)
-          persistentTerminals.delete(clientId)
+          if (persistentTerminals.get(clientId) === record) persistentTerminals.delete(clientId)
           terminals.delete(sessionId)
           active?.close()
         }).catch((error) => {
@@ -2126,7 +2132,7 @@ export function apply(ctx) {
           const active = record.ws
           record.ws = null
           if (record.idleTimer !== null) clearTimeout(record.idleTimer)
-          persistentTerminals.delete(clientId)
+          if (persistentTerminals.get(clientId) === record) persistentTerminals.delete(clientId)
           terminals.delete(sessionId)
           active?.close()
         })

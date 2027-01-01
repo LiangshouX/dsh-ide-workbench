@@ -136,7 +136,7 @@ export function terminalDotClass(status) {
   return 'iwb-term-dot iwb-exited'
 }
 
-const DEFAULT_STALLED_MESSAGE = 'Input stalled: the shell is not accepting keystrokes. Choose Restart Terminal in the terminal toolbar.'
+const DEFAULT_STALLED_MESSAGE = 'Input is not being accepted right now. If a foreground program is still running, you can wait; if it does not recover, choose Restart Terminal in the terminal toolbar.'
 const DEFAULT_DROPPED_MESSAGE = 'Reconnect buffer is full; some input was dropped.'
 const DEFAULT_FAILED_MESSAGE = 'The terminal could not reconnect. Choose Reconnect to try again.'
 
