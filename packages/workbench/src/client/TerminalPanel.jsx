@@ -1047,6 +1047,85 @@ export function createImeGuard(terminal, send, deps = {}) {
   }
 }
 
+/** The number of input-method trace records kept for inspection. */
+export const IME_TRACE_LIMIT = 200
+
+/**
+ * Diagnostic trace of the textarea and xterm input events (Task C step 1).
+ *
+ * Enabled only when `localStorage['iwb.debug.ime'] === '1'`. With the flag
+ * off this reads the flag once and registers nothing - no listeners, no
+ * per-event work, no `onData` subscription. Enabled, it listens in the
+ * capture phase on the hidden textarea of xterm for
+ * `keydown / keyup / compositionstart / compositionupdate / compositionend /
+ * beforeinput / input`, plus xterm's own `onData` stream, records every event
+ * with `{ t, type, key, code, keyCode, isComposing, data, inputType, value,
+ * selStart }`, logs it with `console.debug('[iwb-ime]', record)` and keeps the
+ * latest 200 records in `window.__iwbImeTrace`.
+ *
+ * The real sequence produced by Microsoft Pinyin has to be captured before
+ * the guard is redesigned; the trace is how QA hands it over.
+ *
+ * @param {any} terminal the xterm instance
+ * @param {object} [deps] storage / window / console / clock injection (tests)
+ * @returns {{ enabled: boolean, trace?: object[], dispose: () => void }} the trace handle
+ */
+export function createImeTrace(terminal, deps = {}) {
+  const textarea = terminal?.textarea
+  const storage = deps.localStorage ?? (typeof localStorage !== 'undefined' ? localStorage : null)
+  let enabled = false
+  try {
+    enabled = storage?.getItem?.('iwb.debug.ime') === '1'
+  } catch {
+    enabled = false
+  }
+  if (!enabled || textarea === undefined || textarea === null || typeof textarea.addEventListener !== 'function') {
+    return { enabled: false, dispose() {} }
+  }
+  const win = deps.window ?? (typeof window !== 'undefined' ? window : null)
+  const log = deps.console ?? (typeof console !== 'undefined' ? console : null)
+  const now = deps.now ?? (() => Date.now())
+  const trace = []
+  if (win !== null && win !== undefined) win.__iwbImeTrace = trace
+  const push = (record) => {
+    trace.push(record)
+    if (trace.length > IME_TRACE_LIMIT) trace.splice(0, trace.length - IME_TRACE_LIMIT)
+    try { log?.debug?.('[iwb-ime]', record) } catch { /* console may be unavailable */ }
+  }
+  const record = (type, event, data) => {
+    const selection = textarea.selectionStart
+    push({
+      t: now(),
+      type,
+      key: typeof event?.key === 'string' ? event.key : '',
+      code: typeof event?.code === 'string' ? event.code : '',
+      keyCode: Number.isFinite(event?.keyCode) ? event.keyCode : 0,
+      isComposing: event?.isComposing === true,
+      data: typeof data === 'string' ? data : (typeof event?.data === 'string' ? event.data : ''),
+      inputType: typeof event?.inputType === 'string' ? event.inputType : '',
+      value: typeof textarea.value === 'string' ? textarea.value : '',
+      selStart: typeof selection === 'number' ? selection : null,
+    })
+  }
+  const types = ['keydown', 'keyup', 'compositionstart', 'compositionupdate', 'compositionend', 'beforeinput', 'input']
+  const listeners = types.map((type) => {
+    const listener = event => record(type, event)
+    textarea.addEventListener(type, listener, true)
+    return [type, listener]
+  })
+  const dataDisposable = typeof terminal?.onData === 'function'
+    ? terminal.onData(data => record('onData', null, data))
+    : null
+  return {
+    enabled: true,
+    trace,
+    dispose() {
+      for (const [type, listener] of listeners) textarea.removeEventListener(type, listener, true)
+      dataDisposable?.dispose?.()
+    },
+  }
+}
+
 /**
  * A terminal narrower than this is treated as a transient state (a collapsing
  * sidebar, a hidden pane, a layout animation). Fitting to it would resize the
@@ -1192,6 +1271,8 @@ function TerminalView({ store, session, active, visible, controllersRef }) {
     // The characters of a composition that the input method dropped when it
     // switched its language (Issue #3 / R10).
     const imeGuard = createImeGuard(terminal, text => send({ type: 'input', data: text }))
+    // Diagnostic trace of the input method, off unless localStorage asks for it.
+    const imeTrace = createImeTrace(terminal)
 
     // xterm and the PTY must agree on cols/rows. A fit that runs while the
     // pane is hidden or mid-transition would resize the shell to a few
@@ -1407,6 +1488,7 @@ function TerminalView({ store, session, active, visible, controllersRef }) {
       stopThemeWatch()
       offThemeService?.()
       imeGuard.dispose()
+      imeTrace.dispose()
       connection?.stop()
       if (connectionRef.current === connection) connectionRef.current = null
       scheduleRef.current = null

@@ -45,7 +45,7 @@ export async function loadTerminalModule() {
             TERMINAL_SCROLLBACK,
             relativeLuminance, resolveHostTheme, readThemeEnvironment, readHostTheme,
             readHostThemeService, subscribeHostThemeService,
-            watchHostTheme, applyTerminalTheme, createImeGuard, terminalSlice,
+            watchHostTheme, applyTerminalTheme, createImeGuard, createImeTrace, IME_TRACE_LIMIT, terminalSlice,
             truncatedNotice, createTruncationNotice,
             stripAnsi, parseStackTraceLinks, resolveTerminalFileLink, findBufferMatches,
             createTerminalConnection, terminalClientId, terminalDotClass, formatTerminalNotice,
