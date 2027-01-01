@@ -85,6 +85,16 @@ export class WorkbenchStore {
   constructor(ctx, t, preferredRoot = '') {
     this.ctx = ctx
     this.t = t
+    /**
+     * Identity of this page's store. It scopes terminal clientIds (and is sent
+     * to the host) so a refreshed page can never resume a PTY left behind by
+     * a previous page; within one store - including across DSH Session
+     * switches, which keep the store - it stays the same and the persistent
+     * PTY is reused.
+     */
+    this.instanceId = typeof globalThis.crypto?.randomUUID === 'function'
+      ? globalThis.crypto.randomUUID()
+      : `iwb-${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`
     this.preferredRoot = typeof preferredRoot === 'string' ? preferredRoot : ''
     this.state = initialState()
     this.listeners = new Set()
@@ -1166,7 +1176,7 @@ export class WorkbenchStore {
     this.tabLoadTokens.clear()
     if (this.state.root !== '') {
       for (const session of this.state.terminal?.sessions ?? []) {
-        void call('terminal.close', { id: `${this.state.root}::${session.key}` }).catch(() => {})
+        void call('terminal.close', { id: `${this.state.root}::${this.instanceId}::${session.key}` }).catch(() => {})
       }
     }
     this.deactivate()
@@ -4720,7 +4730,7 @@ export class WorkbenchStore {
     if (session === undefined) return
     const remove = () => {
       if (this.state.root !== '') {
-        void call('terminal.close', { id: `${this.state.root}::${key}` }).catch(() => {})
+        void call('terminal.close', { id: `${this.state.root}::${this.instanceId}::${key}` }).catch(() => {})
       } else if (session.id !== undefined) {
         void call('terminal.close', { id: session.id }).catch(() => {})
       }

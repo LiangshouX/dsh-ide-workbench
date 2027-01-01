@@ -59,6 +59,7 @@ import {
 import { mountReviewTools } from './host/review-tools.js'
 import { StatusCache } from './host/status-cache.js'
 import { guardEmitter } from './host/guard.js'
+import { createPtyWriter, PTY_WRITE_TIMEOUT_MS } from './host/terminal-liveness.js'
 import {
   ApiError, optionalBoolean, optionalInteger, readJsonBody, requireString, stringArray,
   writeError, writeOk,
@@ -108,6 +109,7 @@ const PLUGIN_DIR = dirname(fileURLToPath(import.meta.url)).split(sep).join('/')
  * the public face of the package.
  */
 export { guardEmitter } from './host/guard.js'
+export { createPtyWriter, PTY_WRITE_TIMEOUT_MS } from './host/terminal-liveness.js'
 
 /** Clamp a numeric query parameter. */
 function clamp(value, min, max, fallback) {
@@ -1616,6 +1618,14 @@ export function apply(ctx) {
   /** WebSocket bufferedAmount high/low watermarks for PTY output stream backpressure. */
   const TERMINAL_WS_HIGH_WATERMARK = 512 * 1024
   const TERMINAL_WS_LOW_WATERMARK = 128 * 1024
+  /** Protocol heartbeat of every terminal socket: 15 s ping, 2 missed pongs terminate. */
+  const TERMINAL_PING_INTERVAL_MS = 15 * 1000
+  const TERMINAL_PONG_MISS_LIMIT = 2
+  /** Frames accepted before a socket is bound to its PTY (settings lookup / spawn). */
+  const TERMINAL_EARLY_MAX_FRAMES = 256
+  const TERMINAL_EARLY_MAX_BYTES = 64 * 1024
+  const TERMINAL_SIGNALS = new Set(['SIGINT', 'SIGTERM', 'SIGKILL', 'SIGTSTP', 'SIGHUP'])
+  const errorMessage = (error) => (error instanceof Error ? error.message : String(error))
 
   /**
    * Bind micro-frame output coalescing and WebSocket backpressure around a PTY
@@ -1734,6 +1744,57 @@ export function apply(ctx) {
     return { flushPending, stopPump }
   }
 
+  /** Parse one WebSocket frame; malformed frames are ignored. */
+  const parseTerminalFrame = (raw) => {
+    let frame
+    try {
+      frame = JSON.parse(typeof raw === 'string' ? raw : raw.toString('utf8'))
+    } catch {
+      return null
+    }
+    return frame !== null && typeof frame === 'object' ? frame : null
+  }
+
+  /**
+   * The one frame handler both the persistent and the one-shot session use.
+   * Input goes through the ordered PTY writer; ping/pong is the application
+   * heartbeat the browser needs (its WebSocket API cannot see protocol pongs).
+   */
+  const createTerminalFrameHandler = ({ handle, writer, send, cols, rows, onTerminate }) => {
+    let lastCols = cols
+    let lastRows = rows
+    const report = (error) => {
+      send({ type: 'error', message: errorMessage(error) })
+    }
+    return (raw) => {
+      const frame = parseTerminalFrame(raw)
+      if (frame === null) return
+      if (frame.type === 'input') {
+        if (typeof frame.data === 'string' && frame.data !== '') writer.write(frame.data)
+      } else if (frame.type === 'resize') {
+        lastCols = clamp(frame.cols, 20, 400, lastCols)
+        lastRows = clamp(frame.rows, 5, 200, lastRows)
+        try {
+          void Promise.resolve(handle.resize(lastCols, lastRows)).catch(report)
+        } catch (error) {
+          report(error)
+        }
+      } else if (frame.type === 'signal') {
+        if (TERMINAL_SIGNALS.has(frame.signal)) {
+          try {
+            void Promise.resolve(handle.signalForeground(frame.signal)).catch(report)
+          } catch (error) {
+            report(error)
+          }
+        }
+      } else if (frame.type === 'terminate') {
+        onTerminate?.()
+      } else if (frame.type === 'ping') {
+        send({ type: 'pong', t: frame.t })
+      }
+    }
+  }
+
   /**
    * Serve one terminal socket: allocate (or resume when `clientId` is given) a
    * real PTY, stream output, accept input/resize/signal/terminate frames, and
@@ -1745,8 +1806,51 @@ export function apply(ctx) {
     let socketClosed = false
     ws.once('close', () => { socketClosed = true })
 
+    // ── protocol heartbeat: 15 s ping, 2 consecutive missed pongs terminate ──
+    let missedPongs = 0
+    ws.on('pong', () => { missedPongs = 0 })
+    const pingTimer = setInterval(() => {
+      if (ws.readyState !== WebSocket.OPEN) return
+      if (missedPongs >= TERMINAL_PONG_MISS_LIMIT) {
+        ws.terminate()
+        return
+      }
+      missedPongs += 1
+      try { ws.ping() } catch { /* the socket is going away */ }
+    }, TERMINAL_PING_INTERVAL_MS)
+    pingTimer.unref?.()
+    ws.once('close', () => clearInterval(pingTimer))
+
+    // ── Frames are accepted before the session is bound ────────────────────
+    // settings.get(), the root fence and spawnTerminal all await; anything the
+    // client sends in that window (resize, the first keys) used to be dropped
+    // because ws.on('message') was registered only after the spawn. Queue the
+    // frames here, bounded, and replay them in order once bound.
+    let frameHandler = null
+    const earlyFrames = []
+    let earlyBytes = 0
+    ws.on('message', (raw) => {
+      if (frameHandler !== null) {
+        frameHandler(raw)
+        return
+      }
+      const text = typeof raw === 'string' ? raw : raw.toString('utf8')
+      const bytes = Buffer.byteLength(text, 'utf8')
+      if (earlyFrames.length >= TERMINAL_EARLY_MAX_FRAMES || earlyBytes + bytes > TERMINAL_EARLY_MAX_BYTES) return
+      earlyFrames.push(text)
+      earlyBytes += bytes
+    })
+    const bindFrames = (handler) => {
+      if (frameHandler !== null) return
+      frameHandler = handler
+      const queued = earlyFrames.splice(0, earlyFrames.length)
+      earlyBytes = 0
+      for (const raw of queued) handler(raw)
+    }
+
     let handle
     const clientId = (url.searchParams.get('clientId') ?? '').trim()
+    const instanceId = (url.searchParams.get('instanceId') ?? '').trim()
     let sessionId = randomUUID()
     try {
       const current = await settings.get()
@@ -1759,11 +1863,16 @@ export function apply(ctx) {
       const rows = clamp(url.searchParams.get('rows'), 5, 200, 24)
 
       // ── Resume an existing persistent workspace terminal across DSH Session switches ──
+      // The `instanceId` names one page load of the store: a refreshed page
+      // starts with a new id and must never attach to a PTY a previous page
+      // left behind (its cwd/shell would be ignored and a stuck PTY reused).
       if (clientId !== '') {
         const existing = persistentTerminals.get(clientId)
-        if (existing !== undefined && !existing.exited && samePath(existing.root, root)) {
+        if (existing !== undefined && !existing.exited
+          && existing.instanceId === instanceId
+          && samePath(existing.root, root)) {
           if (socketClosed || ws.readyState !== WebSocket.OPEN) return
-          existing.attachSocket(ws, cols, rows)
+          existing.attachSocket(ws, cols, rows, bindFrames)
           return
         }
         if (existing !== undefined) existing.dispose()
@@ -1783,7 +1892,9 @@ export function apply(ctx) {
         graceMs: 2000,
       })
       if (socketClosed || ws.readyState !== WebSocket.OPEN) {
-        void handle.terminate().catch(() => {})
+        void Promise.resolve(handle.terminate()).catch((error) => {
+          ctx.logger?.warn?.('dsh-ide-workbench: terminal %s terminate failed: %s', sessionId, errorMessage(error))
+        })
         return
       }
       terminals.set(sessionId, handle)
@@ -1794,6 +1905,7 @@ export function apply(ctx) {
         const record = {
           id: sessionId,
           clientId,
+          instanceId,
           root,
           info,
           handle,
@@ -1802,15 +1914,20 @@ export function apply(ctx) {
           sentBytes: 0,
           truncated: false,
           exited: false,
+          degraded: false,
           replayChunks: [],
           replayBytes: 0,
           idleTimer: null,
           pump: null,
-          writeChain: Promise.resolve(),
+          writer: null,
           send(frame) {
             if (this.ws !== null && this.ws.readyState === WebSocket.OPEN) {
               this.ws.send(JSON.stringify(frame))
             }
+          },
+          reportError(error) {
+            this.degraded = true
+            this.send({ type: 'error', message: errorMessage(error) })
           },
           pushReplay(text, byteSize) {
             this.replayChunks.push({ text, byteSize })
@@ -1822,6 +1939,7 @@ export function apply(ctx) {
           },
           dispose() {
             this.pump?.stopPump()
+            this.writer?.dispose()
             if (this.idleTimer !== null) {
               clearTimeout(this.idleTimer)
               this.idleTimer = null
@@ -1833,10 +1951,12 @@ export function apply(ctx) {
             if (active !== null && active.readyState === WebSocket.OPEN) active.close()
             if (!this.exited) {
               this.exited = true
-              void this.handle.terminate().catch(() => {})
+              void this.handle.terminate().catch((error) => {
+                ctx.logger?.warn?.('dsh-ide-workbench: terminal %s terminate failed: %s', sessionId, errorMessage(error))
+              })
             }
           },
-          attachSocket(socket, nextCols, nextRows) {
+          attachSocket(socket, nextCols, nextRows, bind) {
             if (this.idleTimer !== null) {
               clearTimeout(this.idleTimer)
               this.idleTimer = null
@@ -1854,30 +1974,18 @@ export function apply(ctx) {
             if (this.truncated) {
               this.send({ type: 'truncated', bytes: this.sentBytes, limit: this.limit })
             }
-            void this.handle.resize(nextCols, nextRows).catch(() => {})
-            socket.on('message', (raw) => {
-              let frame
-              try {
-                frame = JSON.parse(typeof raw === 'string' ? raw : raw.toString('utf8'))
-              } catch {
-                return
-              }
-              if (frame === null || typeof frame !== 'object') return
-              if (frame.type === 'input') {
-                const data = frame.data
-                if (typeof data === 'string' && data !== '') {
-                  this.writeChain = this.writeChain.then(() => this.handle.write(data)).catch(() => {})
-                }
-              } else if (frame.type === 'resize') {
-                const resizeCols = clamp(frame.cols, 20, 400, nextCols)
-                const resizeRows = clamp(frame.rows, 5, 200, nextRows)
-                void this.handle.resize(resizeCols, resizeRows).catch(() => {})
-              } else if (frame.type === 'signal') {
-                const allowed = new Set(['SIGINT', 'SIGTERM', 'SIGKILL', 'SIGTSTP', 'SIGHUP'])
-                if (allowed.has(frame.signal)) void this.handle.signalForeground(frame.signal).catch(() => {})
-              } else if (frame.type === 'terminate') {
-                this.dispose()
-              }
+            void Promise.resolve(this.handle.resize(nextCols, nextRows)).catch((error) => this.reportError(error))
+            const handleFrame = createTerminalFrameHandler({
+              handle: this.handle,
+              writer: this.writer,
+              send: (frame) => this.send(frame),
+              cols: nextCols,
+              rows: nextRows,
+              onTerminate: () => this.dispose(),
+            })
+            bind((raw) => {
+              if (this.ws !== socket) return
+              handleFrame(raw)
             })
             socket.on('close', () => {
               if (this.ws !== socket) return
@@ -1889,6 +1997,19 @@ export function apply(ctx) {
             })
           },
         }
+        record.writer = createPtyWriter(handle, {
+          timeoutMs: PTY_WRITE_TIMEOUT_MS,
+          onStall: (message) => {
+            ctx.logger?.warn?.('dsh-ide-workbench: terminal %s %s', sessionId, message)
+            record.degraded = true
+            record.send({ type: 'input-stalled' })
+          },
+          onError: (message) => {
+            ctx.logger?.warn?.('dsh-ide-workbench: terminal %s write failed: %s', sessionId, message)
+            record.degraded = true
+            record.send({ type: 'error', message })
+          },
+        })
         persistentTerminals.set(clientId, record)
         record.pump = bindTerminalOutputPump({
           handle,
@@ -1902,10 +2023,11 @@ export function apply(ctx) {
         })
         handle.output.on('error', (error) => {
           record.pump?.flushPending()
-          record.send({ type: 'error', message: error instanceof Error ? error.message : String(error) })
+          record.reportError(error)
         })
         handle.done.then((outcome) => {
           record.pump?.stopPump()
+          record.writer?.dispose()
           record.exited = true
           record.send({ type: 'exit', exitCode: outcome.exitCode, signal: outcome.signal })
           const active = record.ws
@@ -1916,8 +2038,9 @@ export function apply(ctx) {
           active?.close()
         }).catch((error) => {
           record.pump?.stopPump()
+          record.writer?.dispose()
           record.exited = true
-          record.send({ type: 'error', message: error instanceof Error ? error.message : String(error) })
+          record.reportError(error)
           const active = record.ws
           record.ws = null
           if (record.idleTimer !== null) clearTimeout(record.idleTimer)
@@ -1925,7 +2048,7 @@ export function apply(ctx) {
           terminals.delete(sessionId)
           active?.close()
         })
-        record.attachSocket(ws, cols, rows)
+        record.attachSocket(ws, cols, rows, bindFrames)
         return
       }
 
@@ -1935,6 +2058,7 @@ export function apply(ctx) {
       send({ type: 'ready', info })
       let sentBytes = 0
       let truncated = false
+      let degraded = false
       const pump = bindTerminalOutputPump({
         handle,
         getSocket: () => ws,
@@ -1944,55 +2068,69 @@ export function apply(ctx) {
         isTruncated: () => truncated,
         markTruncated: () => { truncated = true },
       })
+      const writer = createPtyWriter(handle, {
+        timeoutMs: PTY_WRITE_TIMEOUT_MS,
+        onStall: (message) => {
+          ctx.logger?.warn?.('dsh-ide-workbench: terminal %s %s', sessionId, message)
+          degraded = true
+          send({ type: 'input-stalled' })
+        },
+        onError: (message) => {
+          ctx.logger?.warn?.('dsh-ide-workbench: terminal %s write failed: %s', sessionId, message)
+          degraded = true
+          send({ type: 'error', message })
+        },
+      })
+      const reportError = (error) => {
+        degraded = true
+        send({ type: 'error', message: errorMessage(error) })
+      }
       handle.output.on('error', (error) => {
         pump.flushPending()
-        send({ type: 'error', message: error instanceof Error ? error.message : String(error) })
+        reportError(error)
       })
       handle.done.then((outcome) => {
         pump.stopPump()
+        writer.dispose()
         send({ type: 'exit', exitCode: outcome.exitCode, signal: outcome.signal })
         ws.close()
       }).catch((error) => {
         pump.stopPump()
-        send({ type: 'error', message: error instanceof Error ? error.message : String(error) })
+        writer.dispose()
+        reportError(error)
         ws.close()
       })
 
-      let writeChain = Promise.resolve()
-      const write = (data) => {
-        if (typeof data !== 'string' || data === '') return
-        writeChain = writeChain.then(() => handle.write(data)).catch(() => {})
-      }
-      ws.on('message', (raw) => {
-        let frame
-        try {
-          frame = JSON.parse(typeof raw === 'string' ? raw : raw.toString('utf8'))
-        } catch {
-          return
-        }
-        if (frame === null || typeof frame !== 'object') return
-        if (frame.type === 'input') write(frame.data)
-        else if (frame.type === 'resize') {
-          const resizeCols = clamp(frame.cols, 20, 400, cols)
-          const resizeRows = clamp(frame.rows, 5, 200, rows)
-          void handle.resize(resizeCols, resizeRows).catch(() => {})
-        } else if (frame.type === 'signal') {
-          const allowed = new Set(['SIGINT', 'SIGTERM', 'SIGKILL', 'SIGTSTP', 'SIGHUP'])
-          if (allowed.has(frame.signal)) void handle.signalForeground(frame.signal).catch(() => {})
-        }
+      const handleFrame = createTerminalFrameHandler({
+        handle,
+        writer,
+        send,
+        cols,
+        rows,
+        onTerminate: () => {
+          // A terminate frame ends this one-shot session: closing the socket
+          // runs the same cleanup path as a client disconnect.
+          ws.close()
+        },
       })
+      bindFrames(handleFrame)
       ws.on('close', () => {
+        writer.dispose()
         pump.stopPump()
         terminals.delete(sessionId)
-        void handle.terminate().catch(() => {})
+        void Promise.resolve(handle.terminate()).catch((error) => {
+          ctx.logger?.warn?.('dsh-ide-workbench: terminal %s terminate failed: %s', sessionId, errorMessage(error))
+        })
       })
     } catch (error) {
-      const message = error instanceof Error ? error.message : String(error)
+      const message = errorMessage(error)
       if (ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify({ type: 'error', message }))
       ws.close()
       if (handle !== undefined) {
         terminals.delete(sessionId)
-        void handle.terminate().catch(() => {})
+        void Promise.resolve(handle.terminate()).catch((terminateError) => {
+          ctx.logger?.warn?.('dsh-ide-workbench: terminal %s terminate failed: %s', sessionId, errorMessage(terminateError))
+        })
       }
     }
   }

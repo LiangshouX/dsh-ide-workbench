@@ -13,7 +13,7 @@ import { Terminal } from '@xterm/xterm'
 import { FitAddon } from '@xterm/addon-fit'
 import { wsUrl } from './api.js'
 import {
-  IconClose, IconFolder, IconPlus,
+  IconClose, IconFolder, IconPlus, IconRefresh,
   IconSearch, IconSparkles, IconSplit, IconTerminal,
 } from './icons.jsx'
 import { ChevronDown, ChevronRight } from './ui.jsx'
@@ -61,6 +61,412 @@ export function createTruncationNotice() {
     if (printed) return null
     printed = true
     return truncatedNotice(frame)
+  }
+}
+
+/* ── the liveness of the terminal socket ───────────────────────────────────
+   The green dot of a tab used to mean only "this WebSocket is OPEN": a
+   half-open socket still looks open, `send()` silently drops what it cannot
+   deliver, and a connection the browser noticed was closed never came back.
+   The connection below owns the socket of one session for its whole life:
+
+   - it pings the host every 10 s on the application layer (the browser
+     WebSocket API does not expose protocol pongs) and treats 25 s without
+     any frame as a dead connection;
+   - a close that was not the shell exiting reconnects with the same
+     clientId (0.5 → 1 → 2 → 4 → 8 → 8 s, six attempts), so the host
+     reattaches the same PTY and replays its output;
+   - input typed while the socket is away goes into a small bounded buffer
+     and is flushed on `ready` instead of being dropped;
+   - `open` is `connecting`; only the host's `ready` makes it `running`;
+     `input-stalled` makes it `degraded`. */
+
+export const TERMINAL_HEARTBEAT_MS = 10_000
+export const TERMINAL_DEAD_MS = 25_000
+export const TERMINAL_RECONNECT_DELAYS = Object.freeze([500, 1000, 2000, 4000, 8000, 8000])
+export const TERMINAL_INPUT_BUFFER_BYTES = 4096
+const SOCKET_OPEN = 1
+
+let utf8Encoder = null
+function utf8ByteLength(text) {
+  if (typeof TextEncoder !== 'undefined') {
+    if (utf8Encoder === null) utf8Encoder = new TextEncoder()
+    return utf8Encoder.encode(text).length
+  }
+  return text.length * 3
+}
+
+/**
+ * Wrap one line of terminal advice in the dim grey of the process notices.
+ * @param {string} text the message
+ * @returns {string} the ANSI line for `terminal.write`
+ */
+export function formatTerminalNotice(text) {
+  return `\r\n\x1b[90m${text}\x1b[0m\r\n`
+}
+
+/**
+ * The clientId of one terminal session, scoped to the page instance.
+ *
+ * The `instanceId` belongs to the store: a refreshed page has a new store and
+ * therefore a new id, so it can never attach to a PTY a previous page left
+ * behind (cwd/shell ignored, possibly stuck). Within one store - including
+ * across DSH Session switches, which keep the store - the id is stable and
+ * the persistent PTY is reused.
+ *
+ * @param {string} root workspace root
+ * @param {string} instanceId store instance id
+ * @param {string} key session key
+ * @returns {string} the clientId
+ */
+export function terminalClientId(root, instanceId, key) {
+  return `${root}::${instanceId}::${key}`
+}
+
+/**
+ * The class of the status dot of a terminal tab.
+ * @param {string} status the session status
+ * @returns {string} the className
+ */
+export function terminalDotClass(status) {
+  if (status === 'running') return 'iwb-term-dot'
+  if (status === 'reconnecting' || status === 'degraded' || status === 'connecting') return 'iwb-term-dot iwb-reconnecting'
+  return 'iwb-term-dot iwb-exited'
+}
+
+const DEFAULT_STALLED_MESSAGE = 'Input stalled: the shell is not accepting keystrokes. Choose Reconnect in the terminal toolbar.'
+const DEFAULT_DROPPED_MESSAGE = 'Reconnect buffer is full; some input was dropped.'
+const DEFAULT_FAILED_MESSAGE = 'The terminal could not reconnect. Choose Reconnect to try again.'
+
+/**
+ * Create the connection controller of one terminal session.
+ *
+ * @param {object} options
+ * @param {() => string} options.createUrl builds the WebSocket URL (same query on every attempt)
+ * @param {any} [options.WebSocketImpl] WebSocket constructor (tests pass a fake)
+ * @param {(status: string) => void} [options.onStatus] status transitions
+ * @param {(frame: object) => void} [options.onFrame] every frame except pong
+ * @param {(line: string) => void} [options.onNotice] grey notice lines for the terminal
+ * @param {() => void} [options.onOpen] socket opened
+ * @param {object} [options.messages] localized notice texts
+ * @param {typeof setTimeout} [options.setTimeout] timer injection
+ * @param {typeof clearTimeout} [options.clearTimeout] timer injection
+ * @param {() => number} [options.now] clock injection
+ * @param {number} [options.heartbeatMs]
+ * @param {number} [options.deadMs]
+ * @param {number[]} [options.reconnectDelays]
+ * @param {number} [options.inputBufferLimit]
+ * @returns {object} the connection
+ */
+export function createTerminalConnection(options = {}) {
+  const WebSocketImpl = options.WebSocketImpl ?? (typeof WebSocket !== 'undefined' ? WebSocket : null)
+  const setTimer = options.setTimeout ?? ((fn, ms) => setTimeout(fn, ms))
+  const clearTimer = options.clearTimeout ?? (handle => clearTimeout(handle))
+  const now = options.now ?? (() => Date.now())
+  const heartbeatMs = options.heartbeatMs ?? TERMINAL_HEARTBEAT_MS
+  const deadMs = options.deadMs ?? TERMINAL_DEAD_MS
+  const reconnectDelays = options.reconnectDelays ?? TERMINAL_RECONNECT_DELAYS
+  const inputLimit = options.inputBufferLimit ?? TERMINAL_INPUT_BUFFER_BYTES
+  const messages = {
+    stalled: options.messages?.stalled ?? DEFAULT_STALLED_MESSAGE,
+    dropped: options.messages?.dropped ?? DEFAULT_DROPPED_MESSAGE,
+    failed: options.messages?.failed ?? DEFAULT_FAILED_MESSAGE,
+  }
+  const onStatus = options.onStatus ?? (() => {})
+  const onFrame = options.onFrame ?? (() => {})
+  const onNotice = options.onNotice ?? (() => {})
+  const onOpen = options.onOpen ?? (() => {})
+
+  let socket = null
+  let status = 'starting'
+  let disposed = false
+  let exitSeen = false
+  let reconnectAttempts = 0
+  let connectTimer = null
+  let pingTimer = null
+  let deadlineTimer = null
+  let pendingResize = null
+  let stalledNotified = false
+  let droppedNotified = false
+  let inputQueue = []
+  let inputBytes = 0
+
+  const setStatus = (next) => {
+    if (status === next) return
+    status = next
+    onStatus(next)
+  }
+
+  const clearSocketTimers = () => {
+    if (pingTimer !== null) { clearTimer(pingTimer); pingTimer = null }
+    if (deadlineTimer !== null) { clearTimer(deadlineTimer); deadlineTimer = null }
+  }
+
+  const sendFrame = (frame) => {
+    const active = socket
+    if (active === null || active.readyState !== SOCKET_OPEN) return false
+    try {
+      active.send(JSON.stringify(frame))
+      return true
+    } catch {
+      return false
+    }
+  }
+
+  const flushPendingResize = () => {
+    if (pendingResize === null) return
+    if (sendFrame({ type: 'resize', cols: pendingResize.cols, rows: pendingResize.rows })) pendingResize = null
+  }
+
+  const bufferInput = (data) => {
+    const bytes = utf8ByteLength(data)
+    if (inputBytes + bytes > inputLimit) {
+      if (!droppedNotified) {
+        droppedNotified = true
+        onNotice(formatTerminalNotice(messages.dropped))
+      }
+      return
+    }
+    inputQueue.push(data)
+    inputBytes += bytes
+  }
+
+  const flushInputQueue = () => {
+    if (inputQueue.length === 0) return
+    const queued = inputQueue
+    inputQueue = []
+    inputBytes = 0
+    for (let index = 0; index < queued.length; index += 1) {
+      if (!sendFrame({ type: 'input', data: queued[index] })) {
+        // The connection dropped mid-flush: keep this and the rest queued.
+        for (let rest = index; rest < queued.length; rest += 1) bufferInput(queued[rest])
+        return
+      }
+    }
+  }
+
+  const sendInput = (data) => {
+    if (disposed || typeof data !== 'string' || data === '') return false
+    if (sendFrame({ type: 'input', data })) return true
+    bufferInput(data)
+    return false
+  }
+
+  const sendResize = (cols, rows) => {
+    if (disposed) return
+    if (sendFrame({ type: 'resize', cols, rows })) {
+      pendingResize = null
+      return
+    }
+    pendingResize = { cols, rows }
+  }
+
+  const send = (frame) => {
+    if (disposed || frame === null || typeof frame !== 'object') return false
+    if (frame.type === 'input') return sendInput(frame.data)
+    if (frame.type === 'resize') {
+      sendResize(frame.cols, frame.rows)
+      return true
+    }
+    return sendFrame(frame)
+  }
+
+  const scheduleReconnect = () => {
+    if (disposed || exitSeen) return
+    if (reconnectAttempts >= reconnectDelays.length) {
+      setStatus('failed')
+      onNotice(formatTerminalNotice(messages.failed))
+      return
+    }
+    setStatus('reconnecting')
+    const delay = reconnectDelays[reconnectAttempts]
+    reconnectAttempts += 1
+    if (connectTimer !== null) { clearTimer(connectTimer); connectTimer = null }
+    connectTimer = setTimer(() => {
+      connectTimer = null
+      connect()
+    }, delay)
+  }
+
+  const dropAndReconnect = (active) => {
+    if (active !== socket) return
+    socket = null
+    clearSocketTimers()
+    try { active.close() } catch { /* the socket was already closing */ }
+    if (disposed || exitSeen) return
+    scheduleReconnect()
+  }
+
+  const armDeadline = () => {
+    if (deadlineTimer !== null) { clearTimer(deadlineTimer); deadlineTimer = null }
+    if (disposed) return
+    deadlineTimer = setTimer(() => {
+      deadlineTimer = null
+      const active = socket
+      if (disposed || active === null) return
+      // No frame at all (not even a pong) arrived in the window: half-open.
+      dropAndReconnect(active)
+    }, deadMs)
+  }
+
+  const schedulePing = () => {
+    if (disposed) return
+    pingTimer = setTimer(() => {
+      pingTimer = null
+      const active = socket
+      if (disposed || active === null || active.readyState !== SOCKET_OPEN) return
+      if (!sendFrame({ type: 'ping', t: now() })) {
+        dropAndReconnect(active)
+        return
+      }
+      schedulePing()
+    }, heartbeatMs)
+  }
+
+  const onSocketMessage = (event) => {
+    const active = socket
+    if (active === null) return
+    armDeadline()
+    let frame
+    try {
+      frame = JSON.parse(typeof event?.data === 'string' ? event.data : String(event?.data ?? ''))
+    } catch {
+      return
+    }
+    if (frame === null || typeof frame !== 'object') return
+    if (frame.type === 'pong') return
+    if (frame.type === 'ready') {
+      reconnectAttempts = 0
+      stalledNotified = false
+      droppedNotified = false
+      setStatus('running')
+      flushPendingResize()
+      flushInputQueue()
+      onFrame(frame)
+      return
+    }
+    if (frame.type === 'input-stalled') {
+      if (!stalledNotified) {
+        stalledNotified = true
+        onNotice(formatTerminalNotice(messages.stalled))
+      }
+      setStatus('degraded')
+      onFrame(frame)
+      return
+    }
+    if (frame.type === 'exit') {
+      exitSeen = true
+      clearSocketTimers()
+      setStatus('exited')
+      onFrame(frame)
+      return
+    }
+    if (frame.type === 'error') {
+      setStatus('failed')
+      onFrame(frame)
+      return
+    }
+    onFrame(frame)
+  }
+
+  const connect = () => {
+    if (disposed || exitSeen) return
+    if (typeof WebSocketImpl !== 'function') {
+      setStatus('failed')
+      return
+    }
+    let href
+    try {
+      href = options.createUrl()
+    } catch {
+      if (reconnectAttempts >= reconnectDelays.length) {
+        setStatus('failed')
+        return
+      }
+      scheduleReconnect()
+      return
+    }
+    let ws
+    try {
+      ws = new WebSocketImpl(href)
+    } catch {
+      if (reconnectAttempts >= reconnectDelays.length) {
+        setStatus('failed')
+        return
+      }
+      scheduleReconnect()
+      return
+    }
+    socket = ws
+    ws.addEventListener('open', () => {
+      if (socket !== ws) return
+      setStatus('connecting')
+      armDeadline()
+      schedulePing()
+      flushPendingResize()
+      onOpen()
+    })
+    ws.addEventListener('message', (event) => {
+      if (socket !== ws) return
+      onSocketMessage(event)
+    })
+    ws.addEventListener('close', () => {
+      if (socket !== ws) return
+      socket = null
+      clearSocketTimers()
+      if (disposed || exitSeen) return
+      scheduleReconnect()
+    })
+    ws.addEventListener('error', () => {
+      // The browser follows an error with close; the close handler owns the
+      // reconnect decision so a transient error does not flash the overlay.
+    })
+  }
+
+  const start = () => {
+    if (disposed) return
+    connect()
+  }
+
+  /** Close the current socket (if any) and reconnect with the same clientId. */
+  const reconnect = () => {
+    if (disposed) return
+    exitSeen = false
+    reconnectAttempts = 0
+    if (connectTimer !== null) { clearTimer(connectTimer); connectTimer = null }
+    const active = socket
+    socket = null
+    clearSocketTimers()
+    if (active !== null) {
+      try { active.close() } catch { /* already closed */ }
+    }
+    setStatus('reconnecting')
+    connectTimer = setTimer(() => {
+      connectTimer = null
+      connect()
+    }, 0)
+  }
+
+  const stop = () => {
+    disposed = true
+    if (connectTimer !== null) { clearTimer(connectTimer); connectTimer = null }
+    clearSocketTimers()
+    const active = socket
+    socket = null
+    if (active !== null) {
+      try { active.close() } catch { /* already closed */ }
+    }
+  }
+
+  return {
+    start,
+    stop,
+    reconnect,
+    send,
+    sendInput,
+    sendResize,
+    status: () => status,
+    pendingInputBytes: () => inputBytes,
   }
 }
 
@@ -666,7 +1072,7 @@ function TerminalView({ store, session, active, visible, controllersRef }) {
   const hostRef = useRef(null)
   const termRef = useRef(null)
   const fitRef = useRef(null)
-  const socketRef = useRef(null)
+  const connectionRef = useRef(null)
   const scheduleRef = useRef(null)
   const findInputRef = useRef(null)
   const recentLinesRef = useRef([''])
@@ -728,6 +1134,7 @@ function TerminalView({ store, session, active, visible, controllersRef }) {
           .filter(line => line !== '')
         return lines.slice(-40).join('\n')
       },
+      reconnect: () => { connectionRef.current?.reconnect() },
     })
     return () => { controllersRef.current.delete(session.key) }
   }, [controllersRef, session.key])
@@ -760,9 +1167,9 @@ function TerminalView({ store, session, active, visible, controllersRef }) {
     // DOM element and not canvas, so it needs the colours of the surface.
     applyTerminalTheme(terminal, theme, terminal.element)
 
+    let connection = null
     const send = (frame) => {
-      const socket = socketRef.current
-      if (socket !== null && socket.readyState === WebSocket.OPEN) socket.send(JSON.stringify(frame))
+      connection?.send(frame)
     }
     // The notice of a truncated output belongs to the session: it is printed
     // once, however often the frame arrives.
@@ -824,79 +1231,81 @@ function TerminalView({ store, session, active, visible, controllersRef }) {
       document.fonts.ready.then(() => scheduleFit(0)).catch(() => {})
     }
 
-    const connect = () => {
-      const url = wsUrl('ide-workbench/ws/terminal')
-      url.searchParams.set('root', store.state.root)
-      url.searchParams.set('clientId', `${store.state.root}::${session.key}`)
-      if (session.cwd !== undefined && session.cwd !== '') url.searchParams.set('cwd', session.cwd)
-      if (session.shell !== undefined && session.shell !== '') url.searchParams.set('shell', session.shell)
-      url.searchParams.set('cols', String(terminal.cols || 80))
-      url.searchParams.set('rows', String(terminal.rows || 24))
-      const socket = new WebSocket(url.href)
-      socketRef.current = socket
-      socket.addEventListener('open', () => {
-        store.patchTerminal(session.key, { status: 'running' })
+    const handleFrame = (frame) => {
+      if (frame.type === 'ready') {
+        const curSession = sessionRef.current
+        store.patchTerminal(session.key, {
+          id: frame.info.id,
+          status: 'running',
+          cwd: frame.info.cwd,
+          shell: frame.info.shell.id,
+          title: curSession.titleRenamed === true ? curSession.title : frame.info.shell.label,
+        })
+        setError(null)
+        if (typeof curSession.pendingCommand === 'string'
+          && curSession.pendingCommand.trim() !== ''
+          && (curSession.commandSeq ?? 0) > lastExecutedSeqRef.current) {
+          lastExecutedSeqRef.current = curSession.commandSeq ?? 1
+          send({ type: 'input', data: `${curSession.pendingCommand}\r` })
+          store.patchTerminal(session.key, { pendingCommand: null })
+        }
+      } else if (frame.type === 'data') {
+        const chunk = typeof frame.data === 'string' ? frame.data : ''
+        recordOutputChunk(chunk)
+        terminal.write(chunk)
+      } else if (frame.type === 'truncated') {
+        // The host stopped forwarding the output of this session: the user
+        // has to know why the terminal went quiet. The notice is printed
+        // once, even if the frame arrives twice.
+        const notice = noticeOf(frame)
+        if (notice !== null) terminal.write(notice)
+      } else if (frame.type === 'exit') {
+        store.patchTerminal(session.key, { status: 'exited', exitCode: frame.exitCode })
+        terminal.write(`\r\n\x1b[90m[process exited${frame.exitCode !== null ? `: ${frame.exitCode}` : ''}]\x1b[0m\r\n`)
+      } else if (frame.type === 'error') {
+        setError(frame.message)
+        store.patchTerminal(session.key, { status: 'failed', error: frame.message })
+      }
+    }
+
+    connection = createTerminalConnection({
+      createUrl: () => {
+        const url = wsUrl('ide-workbench/ws/terminal')
+        const root = store.state.root
+        const instanceId = store.instanceId ?? ''
+        url.searchParams.set('root', root)
+        url.searchParams.set('instanceId', instanceId)
+        url.searchParams.set('clientId', terminalClientId(root, instanceId, session.key))
+        if (session.cwd !== undefined && session.cwd !== '') url.searchParams.set('cwd', session.cwd)
+        if (session.shell !== undefined && session.shell !== '') url.searchParams.set('shell', session.shell)
+        url.searchParams.set('cols', String(terminal.cols || 80))
+        url.searchParams.set('rows', String(terminal.rows || 24))
+        return url.href
+      },
+      WebSocketImpl: typeof WebSocket !== 'undefined' ? WebSocket : undefined,
+      onStatus: (status) => {
+        store.patchTerminal(session.key, { status })
+      },
+      onFrame: handleFrame,
+      onNotice: (line) => {
+        if (typeof line === 'string' && line !== '') terminal.write(line)
+      },
+      onOpen: () => {
         // Reconcile unconditionally: the URL carried the size known at connect
         // time, which may already be stale by the time the socket opens.
         sentCols = 0
         sentRows = 0
         applyFit()
         terminal.focus()
-      })
-      socket.addEventListener('message', (event) => {
-        let frame
-        try { frame = JSON.parse(event.data) } catch { return }
-        if (frame.type === 'ready') {
-          const curSession = sessionRef.current
-          store.patchTerminal(session.key, {
-            id: frame.info.id,
-            status: 'running',
-            cwd: frame.info.cwd,
-            shell: frame.info.shell.id,
-            title: curSession.titleRenamed === true ? curSession.title : frame.info.shell.label,
-          })
-          setError(null)
-          if (typeof curSession.pendingCommand === 'string'
-            && curSession.pendingCommand.trim() !== ''
-            && (curSession.commandSeq ?? 0) > lastExecutedSeqRef.current) {
-            lastExecutedSeqRef.current = curSession.commandSeq ?? 1
-            send({ type: 'input', data: `${curSession.pendingCommand}\r` })
-            store.patchTerminal(session.key, { pendingCommand: null })
-          }
-        } else if (frame.type === 'data') {
-          const chunk = typeof frame.data === 'string' ? frame.data : ''
-          recordOutputChunk(chunk)
-          terminal.write(chunk)
-        } else if (frame.type === 'truncated') {
-          // The host stopped forwarding the output of this session: the user
-          // has to know why the terminal went quiet. The notice is printed
-          // once, even if the frame arrives twice.
-          const notice = noticeOf(frame)
-          if (notice !== null) terminal.write(notice)
-        } else if (frame.type === 'exit') {
-          store.patchTerminal(session.key, { status: 'exited', exitCode: frame.exitCode })
-          terminal.write(`\r\n\x1b[90m[process exited${frame.exitCode !== null ? `: ${frame.exitCode}` : ''}]\x1b[0m\r\n`)
-        } else if (frame.type === 'error') {
-          setError(frame.message)
-          store.patchTerminal(session.key, { status: 'failed', error: frame.message })
-        }
-      })
-      socket.addEventListener('close', () => {
-        if (socketRef.current === socket) socketRef.current = null
-        // Unmounting the React view (e.g. switching DSH Sessions in the same
-        // workspace) detaches the socket while keeping the workspace PTY
-        // running on the host so the session and scrollback resume seamlessly.
-        if (disposed) return
-        const current = store.state.terminal.sessions.find(item => item.key === session.key)
-        if (current !== undefined && current.status === 'running') {
-          store.patchTerminal(session.key, { status: 'exited' })
-        }
-      })
-      socket.addEventListener('error', () => {
-        setError(t('terminal.failed'))
-      })
-    }
-    connect()
+      },
+      messages: {
+        stalled: t('terminal.inputStalled'),
+        dropped: t('terminal.inputDropped'),
+        failed: t('terminal.reconnectFailed'),
+      },
+    })
+    connectionRef.current = connection
+    connection.start()
 
     const linkDisposable = typeof terminal.registerLinkProvider === 'function'
       ? terminal.registerLinkProvider({
@@ -998,9 +1407,8 @@ function TerminalView({ store, session, active, visible, controllersRef }) {
       stopThemeWatch()
       offThemeService?.()
       imeGuard.dispose()
-      const socket = socketRef.current
-      socketRef.current = null
-      if (socket !== null) socket.close()
+      connection?.stop()
+      if (connectionRef.current === connection) connectionRef.current = null
       scheduleRef.current = null
       terminal.dispose()
       termRef.current = null
@@ -1014,10 +1422,9 @@ function TerminalView({ store, session, active, visible, controllersRef }) {
     if (seq > lastExecutedSeqRef.current
       && typeof session.pendingCommand === 'string'
       && session.pendingCommand.trim() !== ''
-      && socketRef.current !== null
-      && socketRef.current.readyState === WebSocket.OPEN) {
+      && connectionRef.current !== null) {
       lastExecutedSeqRef.current = seq
-      socketRef.current.send(JSON.stringify({ type: 'input', data: `${session.pendingCommand}\r` }))
+      connectionRef.current.send({ type: 'input', data: `${session.pendingCommand}\r` })
       store.patchTerminal(session.key, { pendingCommand: null })
     }
   }, [session.commandSeq, session.pendingCommand, session.key, store])
@@ -1034,14 +1441,16 @@ function TerminalView({ store, session, active, visible, controllersRef }) {
     }
   }, [active, visible])
 
-  if (error !== null) {
-    return React.createElement('div', { className: 'iwb-term-pane' },
-      React.createElement('div', { className: 'iwb-term-error' }, `${t('terminal.failed')}\n${error}`),
-    )
-  }
-
-  return React.createElement('div', { className: `iwb-term-pane ${active ? '' : 'iwb-hidden'}` },
-    findOpen
+  return React.createElement(TerminalPane, {
+    t,
+    active,
+    hostRef,
+    error,
+    onReconnect: () => {
+      setError(null)
+      connectionRef.current?.reconnect()
+    },
+    findBar: findOpen
       ? React.createElement('div', { className: 'iwb-term-find' },
           React.createElement('input', {
             ref: findInputRef,
@@ -1083,7 +1492,32 @@ function TerminalView({ store, session, active, visible, controllersRef }) {
           }, React.createElement(IconClose, { width: 12, height: 12 })),
         )
       : null,
+  })
+}
+
+/**
+ * The DOM surface of one terminal pane.
+ *
+ * The `.iwb-term-host` element is always rendered: xterm owns that node for
+ * the life of the session. The old error branch returned a different tree and
+ * detached the host (and the live terminal instance) from the document, so
+ * when the error cleared the terminal was a blank, unfocusable box. An error
+ * is now an overlay above the host with a Reconnect action.
+ */
+export function TerminalPane({ t, active, hostRef, error, onReconnect, findBar }) {
+  return React.createElement('div', { className: `iwb-term-pane ${active ? '' : 'iwb-hidden'}` },
+    findBar ?? null,
     React.createElement('div', { className: 'iwb-term-host', ref: hostRef }),
+    error !== null && error !== undefined
+      ? React.createElement('div', { className: 'iwb-term-error-overlay', role: 'alert' },
+          React.createElement('div', { className: 'iwb-term-error' }, `${t('terminal.failed')}\n${error}`),
+          React.createElement('button', {
+            type: 'button',
+            className: 'iwb-textbtn iwb-primary iwb-term-reconnect',
+            onClick: () => onReconnect?.(),
+          }, t('terminal.reconnect')),
+        )
+      : null,
   )
 }
 
@@ -1133,7 +1567,7 @@ export function TerminalPanel({ store, state, visible = true }) {
               },
             })
           : React.createElement('span', null, session.title),
-        React.createElement('span', { className: `iwb-term-dot ${session.status === 'running' ? '' : 'iwb-exited'}` }),
+        React.createElement('span', { className: terminalDotClass(session.status) }),
         React.createElement('button', {
           type: 'button', className: 'iwb-iconbtn', style: { width: 16, height: 16 }, title: t('terminal.close'),
           onClick: event => { event.stopPropagation(); void store.closeTerminal(session.key) },
@@ -1161,6 +1595,14 @@ export function TerminalPanel({ store, state, visible = true }) {
               title: t('terminal.split'),
               onClick: () => store.toggleTerminalSplit?.(),
             }, React.createElement(IconSplit, { width: 13, height: 13 })),
+            React.createElement('button', {
+              type: 'button',
+              className: 'iwb-iconbtn',
+              title: t('terminal.reconnect'),
+              onClick: () => {
+                if (activeKey !== null) controllersRef.current.get(activeKey)?.reconnect()
+              },
+            }, React.createElement(IconRefresh, { width: 13, height: 13 })),
             React.createElement('button', {
               type: 'button',
               className: 'iwb-iconbtn',

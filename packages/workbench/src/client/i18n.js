@@ -419,6 +419,10 @@ export const en = {
   'terminal.paste': 'Paste',
   'terminal.cwd': 'Working directory',
   'terminal.failed': 'The terminal could not start',
+  'terminal.reconnect': 'Reconnect',
+  'terminal.inputStalled': 'Input stalled: the shell is not accepting keystrokes. Choose Reconnect in the terminal toolbar.',
+  'terminal.inputDropped': 'Reconnect buffer is full; some input was dropped.',
+  'terminal.reconnectFailed': 'The terminal could not reconnect. Choose Reconnect to try again.',
   'terminal.hint': 'Type a command to get started',
 
   'welcome.title': 'IDE Workbench',
@@ -1130,6 +1134,10 @@ export const zh = {
   'terminal.paste': '粘贴',
   'terminal.cwd': '工作目录',
   'terminal.failed': '终端启动失败',
+  'terminal.reconnect': '重新连接',
+  'terminal.inputStalled': '输入已停滞：终端进程不再接收键盘输入。请点击终端工具栏的「重新连接」。',
+  'terminal.inputDropped': '重连缓冲已满，部分输入已被丢弃。',
+  'terminal.reconnectFailed': '终端重新连接失败，请点击「重新连接」重试。',
   'terminal.hint': '输入命令开始使用',
 
   'welcome.title': 'IDE 工作台',

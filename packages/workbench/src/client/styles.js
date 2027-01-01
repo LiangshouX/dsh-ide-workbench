@@ -1430,6 +1430,7 @@ export const CSS = `/*__DSH_FONT_CSS__*/
   box-shadow: var(--iwb-control-shadow);
 }
 .iwb-term-tab .iwb-term-dot { width: 6px; height: 6px; border-radius: 50%; corner-shape: round; background: var(--iwb-success); }
+.iwb-term-tab .iwb-term-dot.iwb-reconnecting { background: var(--iwb-warn); }
 .iwb-term-tab .iwb-term-dot.iwb-exited { background: var(--iwb-ink-3); }
 .iwb-term-actions-sep {
   width: 1px; height: 15px; margin: 0 3px; background: var(--iwb-border-subtle); flex: 0 0 auto;
@@ -1474,6 +1475,14 @@ export const CSS = `/*__DSH_FONT_CSS__*/
   border-radius: 3px;
 }
 .iwb-term-error { padding: 16px; color: var(--iwb-error); font-size: 12px; white-space: pre-wrap; user-select: text; }
+/* An error no longer replaces the pane: it is an overlay above the live
+   terminal host, so the xterm instance (and its DOM node) stays attached. */
+.iwb-term-error-overlay {
+  position: absolute; inset: 0; z-index: 2; display: flex; flex-direction: column;
+  align-items: flex-start; justify-content: center; gap: 10px; padding: 16px;
+  background: color-mix(in srgb, var(--iwb-bg) 86%, transparent);
+}
+.iwb-term-error-overlay .iwb-term-error { padding: 0; }
 
 /*
  * Settings also render outside the .iwb-root pane (the native settings.section
