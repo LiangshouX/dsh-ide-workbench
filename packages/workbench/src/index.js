@@ -638,6 +638,9 @@ export function apply(ctx) {
     'fs.search': async (payload, request) => {
       const env = await repoEnv(payload)
       const query = requireString(payload, 'query')
+      const timeoutMs = Number.isFinite(payload?.timeoutMs)
+        ? clamp(payload.timeoutMs, 100, 30_000, 30_000)
+        : undefined
       return searchFiles(env, {
         query,
         caseSensitive: optionalBoolean(payload, 'caseSensitive', false),
@@ -646,6 +649,7 @@ export function apply(ctx) {
         include: stringArray(payload, 'include'),
         exclude: stringArray(payload, 'exclude'),
         maxResults: optionalInteger(payload, 'maxResults', 2000),
+        timeoutMs,
         // The client aborts a scan that is outdated: the host stops reading
         // the workspace instead of scanning it for an answer nobody reads.
         signal: request?.signal,

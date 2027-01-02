@@ -33,6 +33,7 @@
  *   - the output of the fast paths is read line by line: a scan that stops at
  *     the cap of the hits must not buffer a multi-megabyte stdout first.
  */
+import { readdirSync } from 'node:fs'
 import { open, readdir } from 'node:fs/promises'
 import { join } from 'node:path'
 import { ApiError } from './wire.js'
@@ -46,6 +47,10 @@ import {
 const SKIP_DIRS = new Set([
   '.git', 'node_modules', 'dist', 'build', 'out', 'coverage', '.next', '.nuxt',
   '.cache', '.turbo', '.parcel-cache', 'target', 'vendor', '__pycache__',
+  '.venv', 'venv', 'site-packages', 'dist-packages', '.mypy_cache', '.pytest_cache',
+  '.ruff_cache', '.tox', '.nox', '.pixi', '.codegraph', '.gradle', '.mvn',
+  'cmake-build-debug', 'cmake-build-release', 'Pods', 'DerivedData',
+  'bower_components', '.pnpm-store',
 ])
 /**
  * The directories that are noise for a code search.
@@ -88,6 +93,43 @@ const SEARCH_TIMEOUT_MS = 30_000
 const GIT_TIMEOUT_MS = 10_000
 /** The time the last-resort walk gets when the budget is already spent. */
 const MIN_WALK_MS = 5_000
+
+/**
+ * Fast shallow probe (depth <= 3, <= 400 dir entries, < 1 ms) for embedded
+ * nested `.git` sub-repositories inside a git work tree so `ripgrep` and the
+ * fallback walk match `git grep` / `git ls-files` (which never cross into
+ * nested sub-repositories).
+ *
+ * @param {string} root
+ * @returns {string[]} relative posix directory paths of nested `.git` roots
+ */
+function findNestedSubrepos(root) {
+  const nested = []
+  let visited = 0
+  const visit = (dir, relPrefix, depth) => {
+    if (depth > 3 || visited > 400) return
+    let entries
+    try {
+      entries = readdirSync(dir, { withFileTypes: true })
+    } catch {
+      return
+    }
+    if (depth > 0 && entries.some(e => e.name === '.git')) {
+      nested.push(relPrefix)
+      return
+    }
+    for (const entry of entries) {
+      if (visited > 400) return
+      visited += 1
+      if (!entry.isDirectory() || entry.isSymbolicLink()) continue
+      if (SKIP_DIRS.has(entry.name) || entry.name.startsWith('.')) continue
+      const nextRel = relPrefix === '' ? entry.name : `${relPrefix}/${entry.name}`
+      visit(join(dir, entry.name), nextRel, depth + 1)
+    }
+  }
+  visit(root, '', 0)
+  return nested
+}
 
 function isRepo(env) {
   return env?.isRepo === true || (typeof env?.repoRoot === 'string' && env.repoRoot !== '')
@@ -139,6 +181,7 @@ async function walkFiles(root, options = {}) {
   const maxFiles = Number.isSafeInteger(options.maxFiles) && options.maxFiles > 0
     ? options.maxFiles
     : MAX_FILES
+  const skipNestedRepos = options.skipNestedRepos === true
   const output = []
   let truncated = false
   const walk = async (dir) => {
@@ -152,6 +195,9 @@ async function walkFiles(root, options = {}) {
     } catch {
       return
     }
+    if (skipNestedRepos && dir !== root && entries.some(e => e.name === '.git')) {
+      return
+    }
     for (const entry of entries) {
       if (output.length >= maxFiles) {
         truncated = true
@@ -159,7 +205,7 @@ async function walkFiles(root, options = {}) {
       }
       if (entry.isSymbolicLink()) continue
       if (entry.isDirectory()) {
-        if (SKIP_DIRS.has(entry.name)) continue
+        if (SKIP_DIRS.has(entry.name) || entry.name.startsWith('.git-backup')) continue
         await walk(join(dir, entry.name))
       } else if (entry.isFile()) {
         output.push(toRelative(root, join(dir, entry.name)))
@@ -382,7 +428,7 @@ export async function listFiles(env, options = {}) {
       if (!isGitTimeout(error)) throw error
     }
   }
-  const walked = await walkFiles(env.workspaceRoot ?? env.root, options)
+  const walked = await walkFiles(env.workspaceRoot ?? env.root, { ...options, skipNestedRepos: isRepo(env) })
   const files = [...new Set(walked.files)].sort(comparePaths)
   return { files, tookMs: Date.now() - started, truncated: walked.truncated }
 }
@@ -799,15 +845,20 @@ async function searchWithScanner(env, query, options) {
     : resolveScannerBinary()
   if (binary === null) return null
   const root = env.workspaceRoot ?? env.root
-  const accept = pathFilter(options)
+  const repoBacked = isRepo(env)
+  const nestedSubrepos = repoBacked ? findNestedSubrepos(root) : []
+  const effectiveOptions = nestedSubrepos.length > 0
+    ? { ...options, exclude: [...normalizePatterns(options.exclude), ...nestedSubrepos] }
+    : options
+  const accept = pathFilter(effectiveOptions)
   const args = buildScannerArgs(query, {
     caseSensitive: options.caseSensitive,
     wholeWord: options.wholeWord,
     regexp: options.regexp,
-    isRepo: isRepo(env),
-    excludes: [...SKIP_DIRS],
+    isRepo: repoBacked,
+    excludes: [...SKIP_DIRS, '.git-backup*'],
     userIncludes: normalizePatterns(options.include),
-    userExcludes: normalizePatterns(options.exclude),
+    userExcludes: normalizePatterns(effectiveOptions.exclude),
     contextLines: CONTEXT_LINES,
   })
   const maxResults = options.maxResults ?? MAX_RESULTS

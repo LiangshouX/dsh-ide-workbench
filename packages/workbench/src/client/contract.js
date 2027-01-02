@@ -82,6 +82,7 @@ export function createHostApi(store) {
           })),
         })),
         truncated: result?.truncated === true,
+        tookMs: Number.isFinite(result?.tookMs) ? result.tookMs : 0,
       }
     },
     /**

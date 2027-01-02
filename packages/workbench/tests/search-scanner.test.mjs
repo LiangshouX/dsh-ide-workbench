@@ -298,6 +298,24 @@ test('the scanner of the machine finds the same hits as the walk', async (t) => 
   assert.deepEqual(scanned.files, walked.files)
 })
 
+test('git-backed search excludes embedded nested .git sub-repositories in both scanner and walk paths', async (t) => {
+  const root = await sampleTree(t)
+  await mkdir(join(root, '.git'), { recursive: true })
+  await mkdir(join(root, 'perf', 'repo-60k', '.git'), { recursive: true })
+  await writeFile(join(root, 'perf', 'repo-60k', 'bench.ts'), 'needle inside nested subrepo\n')
+
+  const env = { root, workspaceRoot: root, prefix: '', isRepo: true }
+  const walked = await searchFiles(env, { query: 'needle', scanner: false, git: async () => ({ code: 2, stdout: '', stderr: '' }) })
+  assert.deepEqual(walked.files.map(f => f.path), ['src/a.ts', 'src/c.ts'])
+
+  resetScannerCache()
+  const binary = resolveScannerBinary()
+  if (binary !== null) {
+    const scanned = await searchFiles(env, { query: 'needle' })
+    assert.deepEqual(scanned.files.map(f => f.path), ['src/a.ts', 'src/c.ts'])
+  }
+})
+
 test('the scanner of the machine answers the search', async (t) => {
   const root = await temp(t)
   resetScannerCache()

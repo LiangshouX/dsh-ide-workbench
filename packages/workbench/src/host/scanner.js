@@ -37,7 +37,8 @@
  * so the column is computed again from the text of the line.
  */
 import { spawn } from 'node:child_process'
-import { existsSync } from 'node:fs'
+import { existsSync, readdirSync } from 'node:fs'
+import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { createRequire } from 'node:module'
 
@@ -154,8 +155,55 @@ export function scannerCandidates(options = {}) {
         ]
     for (const tail of tails) candidates.push(join(resourcesPath, ...tail.split('/')))
   }
+  candidates.push(...dshHomeScanners(platform, env, options.env !== undefined))
   candidates.push(...nodeModuleScanners(platform))
   return candidates
+}
+
+/**
+ * Probe `@vscode/ripgrep` shipped inside the local DSH installation (`~/.dsh`),
+ * such as `~/.dsh/dsh-browser/node_modules/.pnpm/@vscode+ripgrep-...`.
+ *
+ * @param {string} platform
+ * @param {Record<string, string|undefined>} env
+ * @param {boolean} explicitEnv true when a test passed a synthetic `options.env`
+ * @returns {string[]}
+ */
+function dshHomeScanners(platform, env, explicitEnv) {
+  const explicitHome = env.DSH_HOME || env.USERPROFILE || env.HOME || ''
+  let dshHome = env.DSH_HOME || ''
+  if (!dshHome) {
+    if (explicitEnv && !explicitHome) return []
+    const baseHome = env.USERPROFILE || env.HOME || homedir()
+    if (!baseHome) return []
+    dshHome = join(baseHome, '.dsh')
+  }
+  const binName = platform === 'win32' ? 'rg.exe' : 'rg'
+  const pkgNames = platform === 'win32'
+    ? ['ripgrep-win32-x64', 'ripgrep-win32-arm64', 'ripgrep']
+    : ['ripgrep']
+  const found = []
+  for (const sub of ['dsh-browser', 'profiles/desktop', 'profiles/web', '.']) {
+    const nmRoot = sub === '.'
+      ? join(dshHome, 'node_modules')
+      : join(dshHome, ...sub.split('/'), 'node_modules')
+    for (const pkg of pkgNames) {
+      found.push(join(nmRoot, '@vscode', pkg, 'bin', binName))
+    }
+    const pnpmDir = join(nmRoot, '.pnpm')
+    try {
+      const entries = readdirSync(pnpmDir)
+      for (const entry of entries) {
+        if (!entry.startsWith('@vscode+ripgrep')) continue
+        for (const pkg of pkgNames) {
+          found.push(join(pnpmDir, entry, 'node_modules', '@vscode', pkg, 'bin', binName))
+        }
+      }
+    } catch {
+      /* directory may not exist */
+    }
+  }
+  return found
 }
 
 /**
@@ -250,6 +298,9 @@ export function buildScannerArgs(query, options = {}) {
     // The noise of an unreadable directory must not reach the answer.
     '--no-messages',
     '--hidden',
+    // Disable UTF-16 BOM auto-transcoding so ripgrep answers the exact same
+    // UTF-8 file set as `git grep` and the built-in walk (PRD-v8 FIND-04).
+    '--encoding=none',
   ]
   if (options.caseSensitive !== true) args.push('--ignore-case')
   if (options.wholeWord === true) args.push('--word-regexp')
