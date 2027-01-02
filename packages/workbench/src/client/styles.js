@@ -1092,6 +1092,15 @@ export const CSS = `/*__DSH_FONT_CSS__*/
   max-height: calc(100vh - 16px); overflow-y: auto; overflow-x: hidden;
 }
 .iwb-menu-sub { z-index: 41; }
+/* Floating layers are clamped to the top of the viewport (ui.jsx, Workbench.jsx,
+   CommitPanel.jsx, CodeMirror tooltips). The host titlebar drag strip spans
+   0-40px regardless of z-index, so any part of a layer pushed up there would
+   drag the window instead of taking the click. Only transient, fixed layers
+   may carry this: they exist only while open, and their scrolled-out rows
+   cover at most a sliver of the strip while they are open. Containers must
+   never carry it - their scrolled-out content would cover the titlebar even
+   when nothing is open. */
+.iwb-menu, .iwb-select-popover, .iwb-branch-popover, .iwb-root .cm-tooltip { -webkit-app-region: no-drag; }
 .iwb-menu .iwb-menu-item {
   display: flex; align-items: center; gap: 7px; width: 100%; min-height: 28px; padding: 4px 8px 4px 6px;
   border-radius: 6px; text-align: left; font-size: 12.5px; color: var(--iwb-fg); white-space: nowrap;

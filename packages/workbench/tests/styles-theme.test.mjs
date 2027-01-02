@@ -21,6 +21,7 @@ import { fileURLToPath } from 'node:url'
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 
 const styles = await readFile(join(root, 'src/client/styles.js'), 'utf8')
+const { CSS } = await import('../src/client/styles.js')
 const editor = await readFile(join(root, 'src/client/CodeEditor.jsx'), 'utf8')
 const ui = await readFile(join(root, 'src/client/ui.jsx'), 'utf8')
 const settingsPanel = await readFile(join(root, 'src/client/SettingsPanel.jsx'), 'utf8')
@@ -396,6 +397,15 @@ test('the stylesheet of the core has no rule of the code intelligence', () => {
   // carry their rules. The Find in Files POPUP is not one of them any more:
   // it is core UX (PRD-v5 FIND-01), and the codeintel keeps its own copy for
   // the text version of Find Usages.
+  //
+  // An app-region-only rule is not a visual rule: the floating layers that
+  // the viewport can clamp into the host titlebar opt out of its drag strip
+  // there (see styles-app-region.test.mjs). Such a rule is stripped before
+  // the markers are looked for; any other declaration on a codeintel selector
+  // still fails here.
+  const visual = CSS
+    .replace(/\/\*[\s\S]*?\*\//g, '')
+    .replace(/[^{}]+\{\s*(?:-webkit-)?app-region\s*:\s*[^;}]+;?\s*\}/g, '')
   for (const marker of [
     '.cm-tooltip',
     '.cm-completion',
@@ -406,7 +416,7 @@ test('the stylesheet of the core has no rule of the code intelligence', () => {
     '.iwb-project-index-badge',
     '.iwb-ctrl-hover-symbol',
   ]) {
-    assert.ok(!styles.includes(marker), `the core stylesheet must not carry ${marker}`)
+    assert.ok(!visual.includes(marker), `the core stylesheet must not carry ${marker}`)
   }
 })
 
