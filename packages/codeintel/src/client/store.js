@@ -976,19 +976,23 @@ export class CodeIntelStore {
       }
     }
 
-    // Backfill preview text for any Tier-1 Hot-LSP hit whose file wasn't in Tier 2/3
+    // Backfill preview text for Tier-1 Hot-LSP hits whose file wasn't in Tier 2/3
+    // (capped to 24 files so large reference sets never spike renderer memory).
+    let backfilledFiles = 0
     for (const fileEntry of filesMap.values()) {
+      if (backfilledFiles >= 24 || token !== this.searchToken) break
       const needsPreview = [...fileEntry.matchesMap.values()].some(m => !m.preview)
       if (!needsPreview) continue
+      backfilledFiles += 1
       const content = await this.readFile(this.resolveProjectPath(fileEntry.path))
-      if (typeof content !== 'string' || content === '') continue
+      if (typeof content !== 'string' || content === '' || content.length > 512 * 1024) continue
       const lines = content.split(/\r?\n/)
       for (const m of fileEntry.matchesMap.values()) {
         if (m.preview) continue
         const idx = Math.max(0, Math.min(lines.length - 1, m.line - 1))
-        m.preview = lines[idx] ?? ''
-        m.before = lines.slice(Math.max(0, idx - 2), idx)
-        m.after = lines.slice(idx + 1, Math.min(lines.length, idx + 3))
+        m.preview = (lines[idx] ?? '').slice(0, 260)
+        m.before = lines.slice(Math.max(0, idx - 2), idx).map(l => l.slice(0, 260))
+        m.after = lines.slice(idx + 1, Math.min(lines.length, idx + 3)).map(l => l.slice(0, 260))
       }
     }
 

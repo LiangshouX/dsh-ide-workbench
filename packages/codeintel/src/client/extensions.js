@@ -28,9 +28,10 @@ import { lspLibrary } from './lsp-lib.js'
 import { ctrlHoverExtensions } from './ctrl-hover.js'
 import {
   hybridFindUsages, hybridGoToDefinition,
+  memberAccessCompletionTrigger,
   sqliteColdCompletionExtension, sqliteColdHoverExtension,
 } from './cold-intel.js'
-import { findUsagesText as runTextUsageSearch, keymapKeyFor, lspClient, lspExtensions, pooledSessionSnapshot } from './lsp-session.js'
+import { findUsagesText as runTextUsageSearch, keymapKeyFor, lspExtensions } from './lsp-session.js'
 import {
   activeLiveEditorView, formatDocumentCommand, nextDiagnosticCommand,
   prevDiagnosticCommand, quickFixCommand, renameSymbolCommand,
@@ -64,7 +65,8 @@ export function codeintelExtensionSlots(activePath = '', store = null) {
     ? [
         sqliteColdHoverExtension(store),
         sqliteColdCompletionExtension(store),
-        ...(lspClient() === null && pooledSessionSnapshot().length === 0
+        memberAccessCompletionTrigger(store),
+        ...(hotLsp.length === 0
           ? ctrlHoverExtensions(view => hybridGoToDefinition(view, store))
           : []),
       ]

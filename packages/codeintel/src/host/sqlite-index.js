@@ -22,6 +22,7 @@
  */
 import { createHash } from 'node:crypto'
 import { existsSync, mkdirSync, readdirSync, readFileSync, statSync } from 'node:fs'
+import { readFile as readFileAsync, stat as statAsync } from 'node:fs/promises'
 import { createRequire } from 'node:module'
 import { dirname, extname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { profileBase } from './settings-store.js'
@@ -291,8 +292,9 @@ export function extractFileStructure(content, lang) {
   const imports = []
   const lines = String(content ?? '').split(/\r?\n/)
 
-  const pushSymbol = (name, kind, lineIdx, col, rawLine, exported = false) => {
+  const pushSymbol = (name, kind, lineIdx, col, rawLine, exported = false, container = '') => {
     if (!name || name.length < 2 || JS_STOP_KEYWORDS.has(name)) return
+    const cleanContainer = typeof container === 'string' ? container.trim() : ''
     symbols.push({
       name,
       nameLower: name.toLowerCase(),
@@ -302,14 +304,22 @@ export function extractFileStructure(content, lang) {
       signature: cleanSignature(rawLine),
       docstring: extractLeadingDoc(lines, lineIdx, lang),
       exported: exported ? 1 : 0,
+      container: cleanContainer,
+      containerLower: cleanContainer.toLowerCase(),
     })
   }
 
   if (lang === 'typescript' || lang === 'tsx' || lang === 'javascript' || lang === 'jsx') {
+    let currentContainer = ''
     for (let i = 0; i < lines.length; i += 1) {
       const raw = lines[i]
+      if (raw.length > 1000) continue
       const trimmed = raw.trim()
       if (trimmed === '' || trimmed.startsWith('//') || trimmed.startsWith('*')) continue
+      if (/^\}/.test(raw)) {
+        currentContainer = ''
+        continue
+      }
 
       // Imports: `import foo, { bar as baz } from './mod'`
       const importMatch = trimmed.match(/^import\s+(?:type\s+)?(.+?)\s+from\s+['"]([^'"]+)['"]/)
@@ -336,40 +346,61 @@ export function extractFileStructure(content, lang) {
       const isExported = /^export\s+/.test(trimmed)
       let match = raw.match(/^(\s*)(?:export\s+)?(?:default\s+)?(?:abstract\s+)?(class|interface|enum|namespace)\s+([A-Za-z_$][\w$]*)/)
       if (match) {
+        currentContainer = match[3]
         pushSymbol(match[3], match[2], i, raw.indexOf(match[3]), raw, isExported)
         continue
       }
       match = raw.match(/^(\s*)(?:export\s+)?type\s+([A-Za-z_$][\w$]*)\s*(?:<|=)/)
       if (match) {
+        if (match[1].length === 0) currentContainer = ''
         pushSymbol(match[2], 'type_alias', i, raw.indexOf(match[2]), raw, isExported)
         continue
       }
       match = raw.match(/^(\s*)(?:export\s+)?(?:default\s+)?(?:async\s+)?function\s*\*?\s*([A-Za-z_$][\w$]*)\s*[<(]/)
       if (match) {
+        if (match[1].length === 0) currentContainer = ''
         pushSymbol(match[2], 'function', i, raw.indexOf(match[2]), raw, isExported)
         continue
       }
-      match = raw.match(/^(\s*)(?:export\s+)?(const|let|var)\s+([A-Za-z_$][\w$]*)\s*(?::[^=]+)?=\s*(?:async\s*)?(?:\([^)]*\)|[A-Za-z_$][\w$]*)\s*=>/)
+      match = raw.match(/^(\s*)(?:export\s+)?(const|let|var)\s+([A-Za-z_$][\w$]*)\s*(?::[^=]{1,120})?=\s*(?:async\s*)?(?:\([^)]{0,200}\)|[A-Za-z_$][\w$]*)\s*=>/)
       if (match) {
+        if (match[1].length === 0) currentContainer = ''
         pushSymbol(match[3], 'function', i, raw.indexOf(match[3]), raw, isExported)
         continue
       }
       match = raw.match(/^(\s*)(?:export\s+)?(const|let|var)\s+([A-Za-z_$][\w$]*)\s*(?::|=)/)
       if (match && (isExported || match[1].length === 0)) {
+        if (match[1].length === 0) currentContainer = ''
         pushSymbol(match[3], match[2] === 'const' ? 'constant' : 'variable', i, raw.indexOf(match[3]), raw, isExported)
         continue
       }
-      // Class method (indented 2..8 spaces)
-      match = raw.match(/^(\s{2,8})(?:public\s+|private\s+|protected\s+|static\s+|readonly\s+|async\s+|get\s+|set\s+)*(#?[A-Za-z_$][\w$]*)\s*\([^;]*\{\s*$/)
+      // Class / interface method or arrow method (indented 2..12 spaces)
+      match = raw.match(/^(\s{2,12})(?:public\s+|private\s+|protected\s+|static\s+|readonly\s+|override\s+|abstract\s+|async\s+|get\s+|set\s+)*(#?[A-Za-z_$][\w$]*)\s*(?:<[^>]{1,100}>)?\s*\([^;]*?(?:\{\s*$|;\s*$)/)
       if (match && match[2] !== 'constructor') {
-        pushSymbol(match[2].replace(/^#/, ''), 'method', i, raw.indexOf(match[2]), raw, false)
+        pushSymbol(match[2].replace(/^#/, ''), 'method', i, raw.indexOf(match[2]), raw, false, currentContainer)
+        continue
+      }
+      if (currentContainer !== '') {
+        match = raw.match(/^(\s{2,12})(?:public\s+|private\s+|protected\s+|static\s+|readonly\s+)+(#?[A-Za-z_$][\w$]*)\s*(?:\??:\s*[^=;]+|=\s*[^;]+)/)
+        if (match) {
+          pushSymbol(match[2].replace(/^#/, ''), 'property', i, raw.indexOf(match[2]), raw, false, currentContainer)
+        }
       }
     }
   } else if (lang === 'python') {
+    let currentContainer = ''
+    let containerIndent = -1
+    const seenProps = new Set()
     for (let i = 0; i < lines.length; i += 1) {
       const raw = lines[i]
+      if (raw.length > 1000) continue
       const trimmed = raw.trim()
       if (trimmed === '' || trimmed.startsWith('#')) continue
+      const indent = raw.length - raw.trimStart().length
+      if (currentContainer !== '' && indent <= containerIndent && !trimmed.startsWith('@')) {
+        currentContainer = ''
+        containerIndent = -1
+      }
 
       const fromImport = trimmed.match(/^from\s+([.\w]+)\s+import\s+(.+)$/)
       if (fromImport) {
@@ -384,65 +415,137 @@ export function extractFileStructure(content, lang) {
       }
       let match = raw.match(/^(\s*)class\s+([A-Za-z_]\w*)\b/)
       if (match) {
+        currentContainer = match[2]
+        containerIndent = match[1].length
+        seenProps.clear()
         pushSymbol(match[2], 'class', i, raw.indexOf(match[2]), raw, match[1].length === 0 && !match[2].startsWith('_'))
         continue
       }
       match = raw.match(/^(\s*)(?:async\s+)?def\s+([A-Za-z_]\w*)\s*\(/)
       if (match) {
         const topLevel = match[1].length === 0
-        pushSymbol(match[2], topLevel ? 'function' : 'method', i, raw.indexOf(match[2]), raw, topLevel && !match[2].startsWith('_'))
+        pushSymbol(
+          match[2],
+          topLevel ? 'function' : 'method',
+          i,
+          raw.indexOf(match[2]),
+          raw,
+          topLevel && !match[2].startsWith('_'),
+          topLevel ? '' : currentContainer,
+        )
         continue
       }
-      match = raw.match(/^([A-Za-z_][A-Za-z0-9_]*)\s*(?::\s*[^=]+)?=\s*/)
+      if (currentContainer !== '') {
+        const selfAttr = trimmed.match(/^self\.([A-Za-z_]\w*)\s*(?::[^=]+)?=/)
+        if (selfAttr && !seenProps.has(selfAttr[1])) {
+          seenProps.add(selfAttr[1])
+          pushSymbol(selfAttr[1], 'property', i, raw.indexOf(selfAttr[1]), raw, false, currentContainer)
+          continue
+        }
+        if (indent === containerIndent + 4 || indent === containerIndent + 2) {
+          const clsAttr = trimmed.match(/^([A-Za-z_]\w*)\s*(?::\s*[^=]+)?=/)
+          if (clsAttr && !seenProps.has(clsAttr[1])) {
+            seenProps.add(clsAttr[1])
+            pushSymbol(clsAttr[1], 'property', i, raw.indexOf(clsAttr[1]), raw, false, currentContainer)
+            continue
+          }
+        }
+      }
+      match = raw.match(/^([A-Za-z_][A-Za-z0-9_]*)\s*(?::\s*[^=]{1,120})?=\s*/)
       if (match) {
         pushSymbol(match[1], match[1] === match[1].toUpperCase() ? 'constant' : 'variable', i, 0, raw, !match[1].startsWith('_'))
       }
     }
   } else if (lang === 'go') {
+    let currentStruct = ''
     for (let i = 0; i < lines.length; i += 1) {
       const raw = lines[i]
-      let match = raw.match(/^func\s+(?:\([^)]+\)\s*)?([A-Za-z_]\w*)\s*[([[]/)
+      if (raw.length > 1000) continue
+      if (/^\}/.test(raw)) { currentStruct = ''; continue }
+      let match = raw.match(/^func\s+(?:\(\s*(?:[A-Za-z_]\w*\s+)?\*?([A-Za-z_]\w*)(?:\[[^\]]*\])?\s*\)\s*)?([A-Za-z_]\w*)\s*[([[]/)
       if (match) {
-        const isMethod = /^func\s+\(/.test(raw)
-        pushSymbol(match[1], isMethod ? 'method' : 'function', i, raw.indexOf(match[1]), raw, /^[A-Z]/.test(match[1]))
+        const recv = match[1] ?? ''
+        const fnName = match[2]
+        pushSymbol(fnName, recv ? 'method' : 'function', i, raw.indexOf(fnName), raw, /^[A-Z]/.test(fnName), recv)
         continue
       }
       match = raw.match(/^type\s+([A-Za-z_]\w*)\s+(struct|interface)\b/)
       if (match) {
+        currentStruct = match[1]
         pushSymbol(match[1], match[2], i, raw.indexOf(match[1]), raw, /^[A-Z]/.test(match[1]))
         continue
       }
       match = raw.match(/^type\s+([A-Za-z_]\w*)\b/)
       if (match) {
         pushSymbol(match[1], 'type_alias', i, raw.indexOf(match[1]), raw, /^[A-Z]/.test(match[1]))
+        continue
+      }
+      if (currentStruct !== '') {
+        match = raw.match(/^\s+([A-Za-z_]\w*)\s+[A-Za-z_*\[\]]/)
+        if (match) {
+          pushSymbol(match[1], 'field', i, raw.indexOf(match[1]), raw, /^[A-Z]/.test(match[1]), currentStruct)
+        }
       }
     }
   } else if (lang === 'rust') {
+    let currentImpl = ''
     for (let i = 0; i < lines.length; i += 1) {
       const raw = lines[i]
+      if (raw.length > 1000) continue
+      if (/^\}/.test(raw)) { currentImpl = ''; continue }
+      const implMatch = raw.match(/^\s*impl(?:\s*<[^>]*>)?\s+(?:[A-Za-z_][\w:<>]*\s+for\s+)?([A-Za-z_]\w*)/)
+      if (implMatch) {
+        currentImpl = implMatch[1]
+        continue
+      }
       const isPub = /^\s*pub\b/.test(raw)
       let match = raw.match(/^\s*(?:pub(?:\([^)]*\))?\s+)?(?:async\s+)?(?:unsafe\s+)?(?:const\s+)?fn\s+([A-Za-z_]\w*)/)
       if (match) {
-        pushSymbol(match[1], 'function', i, raw.indexOf(match[1]), raw, isPub)
+        pushSymbol(match[1], currentImpl ? 'method' : 'function', i, raw.indexOf(match[1]), raw, isPub, currentImpl)
         continue
       }
       match = raw.match(/^\s*(?:pub(?:\([^)]*\))?\s+)?(struct|enum|trait|type|mod|const)\s+([A-Za-z_]\w*)/)
       if (match) {
         const kindMap = { struct: 'struct', enum: 'enum', trait: 'trait', type: 'type_alias', mod: 'module', const: 'constant' }
+        if (match[1] === 'struct' || match[1] === 'trait') currentImpl = match[2]
         pushSymbol(match[2], kindMap[match[1]] ?? 'class', i, raw.indexOf(match[2]), raw, isPub)
       }
     }
   } else if (lang === 'java' || lang === 'c' || lang === 'cpp') {
+    let currentContainer = ''
     for (let i = 0; i < lines.length; i += 1) {
       const raw = lines[i]
+      if (raw.length > 1000) continue
+      const trimmed = raw.trim()
+      if (trimmed === '' || trimmed.startsWith('//') || trimmed.startsWith('*') || trimmed.startsWith('/*')) continue
+      if (/^\}/.test(raw)) {
+        currentContainer = ''
+        continue
+      }
+      if (lang === 'java') {
+        const imp = trimmed.match(/^import\s+(?:static\s+)?([A-Za-z_][\w.]*)\.([A-Za-z_]\w*)\s*;/)
+        if (imp) {
+          imports.push({ symbol: imp[2], fromSpec: `${imp[1]}.${imp[2]}`, line: i + 1 })
+          continue
+        }
+      }
       let match = raw.match(/^\s*(?:public\s+|protected\s+|private\s+|abstract\s+|final\s+|static\s+)*(class|interface|enum|struct|record)\s+([A-Za-z_]\w*)/)
       if (match) {
+        currentContainer = match[2]
         pushSymbol(match[2], match[1] === 'record' ? 'class' : match[1], i, raw.indexOf(match[2]), raw, true)
         continue
       }
-      match = raw.match(/^\s*(?:public\s+|protected\s+|private\s+|static\s+|final\s+|virtual\s+|inline\s+|constexpr\s+)*[A-Za-z_][\w:<>,\s*&]+\s+([A-Za-z_]\w*)\s*\([^;]*\{\s*$/)
+      match = raw.match(/^\s*(?:@[A-Za-z_]\w*(?:\([^)]*\))?\s+)*(?:public\s+|protected\s+|private\s+|static\s+|final\s+|abstract\s+|synchronized\s+|native\s+|default\s+|virtual\s+|inline\s+|constexpr\s+)*(?:<[^>]{1,100}>\s+)?[A-Za-z_][\w:<>,.\[\]\s*&?]{0,120}\s+([A-Za-z_]\w*)\s*\([^;]*?(?:\{\s*$|throws\s+[A-Za-z_]|\)\s*$)/)
       if (match && !JS_STOP_KEYWORDS.has(match[1])) {
-        pushSymbol(match[1], lang === 'java' ? 'method' : 'function', i, raw.indexOf(match[1]), raw, true)
+        pushSymbol(match[1], (lang === 'java' || currentContainer !== '') ? 'method' : 'function', i, raw.indexOf(match[1]), raw, true, currentContainer)
+        continue
+      }
+      if (currentContainer !== '') {
+        match = raw.match(/^\s*(?:public\s+|protected\s+|private\s+|static\s+|final\s+|volatile\s+|transient\s+|constexpr\s+|const\s+)+[A-Za-z_][\w:<>,.\[\]\s*&?]{0,120}\s+([A-Za-z_]\w*)\s*(?:=|;)/)
+        if (match && !JS_STOP_KEYWORDS.has(match[1])) {
+          const isConst = /\bstatic\b/.test(raw) && /\bfinal\b/.test(raw)
+          pushSymbol(match[1], isConst ? 'constant' : 'field', i, raw.indexOf(match[1]), raw, !/\bprivate\b/.test(raw), currentContainer)
+        }
       }
     }
   }
@@ -623,7 +726,7 @@ export class SqliteCodeIndex {
       return null
     }
     const hash = createHash('sha1').update(key).digest('hex').slice(0, 16)
-    const dbFile = join(dir, `${hash}.sqlite`)
+    const dbFile = join(dir, `${hash}-v2.sqlite`)
     let db
     try {
       db = new DatabaseSync(dbFile)
@@ -647,11 +750,14 @@ export class SqliteCodeIndex {
           col INTEGER NOT NULL,
           signature TEXT,
           docstring TEXT,
-          exported INTEGER NOT NULL DEFAULT 0
+          exported INTEGER NOT NULL DEFAULT 0,
+          container TEXT NOT NULL DEFAULT '',
+          container_lower TEXT NOT NULL DEFAULT ''
         );
         CREATE INDEX IF NOT EXISTS idx_symbols_name ON symbols(name);
         CREATE INDEX IF NOT EXISTS idx_symbols_lower ON symbols(name_lower);
         CREATE INDEX IF NOT EXISTS idx_symbols_file ON symbols(rel_path);
+        CREATE INDEX IF NOT EXISTS idx_symbols_container ON symbols(container_lower, name_lower);
         CREATE TABLE IF NOT EXISTS imports (
           rel_path TEXT NOT NULL,
           symbol TEXT NOT NULL,
@@ -661,6 +767,8 @@ export class SqliteCodeIndex {
         CREATE INDEX IF NOT EXISTS idx_imports_file_sym ON imports(rel_path, symbol);
         CREATE INDEX IF NOT EXISTS idx_imports_sym ON imports(symbol);
       `)
+      try { db.exec("ALTER TABLE symbols ADD COLUMN container TEXT NOT NULL DEFAULT ''") } catch { /* already exists */ }
+      try { db.exec("ALTER TABLE symbols ADD COLUMN container_lower TEXT NOT NULL DEFAULT ''") } catch { /* already exists */ }
     } catch {
       try { db?.close() } catch { /* ignore */ }
       return null
@@ -784,7 +892,7 @@ export class SqliteCodeIndex {
     const deleteImpStmt = db.prepare('DELETE FROM imports WHERE rel_path = ?')
     const upsertFileStmt = db.prepare('INSERT OR REPLACE INTO files (rel_path, mtime_ms, size, lang) VALUES (?, ?, ?, ?)')
     const insertSymStmt = db.prepare(
-      'INSERT INTO symbols (name, name_lower, kind, rel_path, line, col, signature, docstring, exported) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)',
+      'INSERT INTO symbols (name, name_lower, kind, rel_path, line, col, signature, docstring, exported, container, container_lower) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
     )
     const insertImpStmt = db.prepare('INSERT INTO imports (rel_path, symbol, from_spec, line) VALUES (?, ?, ?, ?)')
 
@@ -834,6 +942,8 @@ export class SqliteCodeIndex {
               sym.signature || null,
               sym.docstring || null,
               sym.exported,
+              sym.container || '',
+              sym.containerLower || '',
             )
           }
           for (const imp of extracted.imports) {
@@ -1102,7 +1212,7 @@ export class SqliteCodeIndex {
 
     const slot = await this.ensureNativeSynced(absRoot, { awaitInitial: true })
     if (slot === null) return { backend: 'none', references: [] }
-    const refs = this.#queryNativeReferences(slot, absRoot, cleanSymbol)
+    const refs = await this.#queryNativeReferences(slot, absRoot, cleanSymbol)
     return { backend: 'native-sqlite', references: refs }
   }
 
@@ -1177,7 +1287,7 @@ export class SqliteCodeIndex {
     })
   }
 
-  #queryNativeReferences(slot, absRoot, symbol) {
+  async #queryNativeReferences(slot, absRoot, symbol) {
     const { db } = slot
     const seen = new Set()
     const items = []
@@ -1208,19 +1318,30 @@ export class SqliteCodeIndex {
         const ctx = readContextPreview(resolve(absRoot, relP), ln)
         pushSite(relP, ln, Number(d.col) || 0, 'definition', ctx.preview || d.signature || '', ctx.before, ctx.after)
       }
-      trackedFiles = db.prepare('SELECT rel_path FROM files LIMIT 1200').all().map(r => String(r.rel_path))
+      trackedFiles = db.prepare('SELECT rel_path, size FROM files LIMIT 1200')
+        .all()
+        .filter(r => Number(r.size || 0) <= MAX_FILE_BYTES)
+        .map(r => String(r.rel_path))
     } catch {
       return items
     }
 
     const refScanStarted = Date.now()
-    for (const relPath of trackedFiles) {
-      if (items.length >= 150 || Date.now() - refScanStarted > MAX_REF_SCAN_MS) break
+    const REF_BUDGET_MS = Math.min(MAX_REF_SCAN_MS, 700)
+    for (let idx = 0; idx < trackedFiles.length; idx += 1) {
+      if (this.#closed || items.length >= 150 || Date.now() - refScanStarted > REF_BUDGET_MS) break
+      if (idx > 0 && idx % 16 === 0) {
+        await new Promise(resolveSlice => setImmediate(resolveSlice))
+        if (this.#closed || Date.now() - refScanStarted > REF_BUDGET_MS) break
+      }
+      const relPath = trackedFiles[idx]
       const absPath = resolve(absRoot, relPath)
       if (!isInsideRoot(absPath, absRoot)) continue
       let content
       try {
-        content = readFileSync(absPath, 'utf8')
+        const st = await statAsync(absPath)
+        if (!st.isFile() || st.size > MAX_FILE_BYTES) continue
+        content = await readFileAsync(absPath, 'utf8')
       } catch {
         continue
       }
@@ -1228,7 +1349,7 @@ export class SqliteCodeIndex {
       const lines = content.split(/\r?\n/)
       for (let i = 0; i < lines.length; i += 1) {
         const lineText = lines[i]
-        if (!lineText.includes(symbol)) continue
+        if (lineText.length > 1000 || !lineText.includes(symbol)) continue
         const trimmedLine = lineText.trimStart()
         if (trimmedLine.startsWith('//') || trimmedLine.startsWith('#') || trimmedLine.startsWith('/*') || trimmedLine.startsWith('*')) {
           continue
@@ -1253,12 +1374,15 @@ export class SqliteCodeIndex {
   }
 
   /**
-   * Fast prefix-matched project symbol completions from CodeGraph or Native SQLite.
-   * @param {{ root: string, filePath?: string, prefix: string, limit?: number }} params
+   * Fast prefix-matched & member-aware (`class.method`) project symbol completions
+   * from CodeGraph or Native SQLite.
+   * @param {{ root: string, filePath?: string, prefix?: string, receiver?: string, memberAccess?: boolean, limit?: number }} params
    */
-  async completions({ root, filePath = '', prefix = '', limit = 50 }) {
+  async completions({ root, filePath = '', prefix = '', receiver = '', memberAccess = false, limit = 50 }) {
     const cleanPrefix = typeof prefix === 'string' ? prefix.trim() : ''
-    if (!root || cleanPrefix.length < 1 || !this.isAvailable()) {
+    const cleanReceiver = typeof receiver === 'string' ? receiver.trim() : ''
+    const isMember = memberAccess === true || cleanReceiver !== ''
+    if (!root || (!isMember && cleanPrefix.length < 1) || !this.isAvailable()) {
       return { backend: 'none', items: [] }
     }
     const absRoot = resolve(root)
@@ -1267,6 +1391,7 @@ export class SqliteCodeIndex {
       : ''
     const cap = Math.max(10, Math.min(100, Number(limit) || 50))
     const lowerPrefix = cleanPrefix.toLowerCase()
+    const lowerReceiver = cleanReceiver.toLowerCase()
 
     const cg = findCodeGraphDb(absRoot, absFile)
     if (cg !== null) {
@@ -1274,42 +1399,70 @@ export class SqliteCodeIndex {
         const relFile = absFile && isInsideRoot(absFile, cg.cgRoot)
           ? toPosix(relative(cg.cgRoot, absFile))
           : ''
-        // Query both exact-case range and case-insensitive LIKE on indexed `name`.
-        const rows = db.prepare(`
-          SELECT name, kind, file_path, signature, docstring, is_exported
-          FROM nodes
-          WHERE name LIKE ? ESCAPE '\\'
-            AND kind NOT IN ('file', 'import', 'parameter')
-            AND (is_exported = 1 OR file_path = ?)
-          LIMIT 160
-        `).all(`${cleanPrefix.replace(/[\\%_]/g, '\\$&')}%`, relFile)
+        const escapedLike = `${cleanPrefix.replace(/[\\%_]/g, '\\$&')}%`
+        const rows = isMember
+          ? db.prepare(`
+              SELECT n.name AS name,
+                     n.kind AS kind,
+                     n.file_path AS file_path,
+                     n.signature AS signature,
+                     n.docstring AS docstring,
+                     n.is_exported AS is_exported,
+                     COALESCE(p.name, '') AS container
+              FROM nodes n
+              LEFT JOIN edges ce ON ce.target = n.id AND ce.kind = 'contains'
+              LEFT JOIN nodes p ON p.id = ce.source AND p.kind != 'file'
+              WHERE (? = '' OR n.name LIKE ? ESCAPE '\\')
+                AND n.kind IN ('method', 'property', 'field', 'enum_member', 'constant', 'function')
+              LIMIT 220
+            `).all(cleanPrefix, escapedLike)
+          : db.prepare(`
+              SELECT name, kind, file_path, signature, docstring, is_exported, '' AS container
+              FROM nodes
+              WHERE name LIKE ? ESCAPE '\\'
+                AND kind NOT IN ('file', 'import', 'parameter')
+                AND (is_exported = 1 OR file_path = ?)
+              LIMIT 160
+            `).all(escapedLike, relFile)
 
         const dedup = new Map()
+        let hasExactContainerHit = false
         for (const row of rows) {
           const targetAbs = resolve(cg.cgRoot, String(row.file_path))
           if (!isInsideRoot(targetAbs, absRoot)) continue
           const label = String(row.name)
-          if (!label.toLowerCase().startsWith(lowerPrefix)) continue
+          if (lowerPrefix !== '' && !label.toLowerCase().startsWith(lowerPrefix)) continue
           const sameFile = relFile !== '' && row.file_path === relFile
+          const containerName = String(row.container ?? '')
+          const containerMatched = lowerReceiver !== '' && containerName.toLowerCase() === lowerReceiver
+          if (containerMatched) hasExactContainerHit = true
           const key = `${label}::${row.kind}`
-          if (dedup.has(key) && !sameFile) continue
+          const prev = dedup.get(key)
+          if (prev && !containerMatched && (prev.containerMatched || !sameFile)) continue
           dedup.set(key, {
             label,
             kind: String(row.kind ?? 'symbol'),
             lspKind: completionKindNumber(String(row.kind ?? '')),
-            detail: sameFile
-              ? String(row.kind)
-              : toPosix(relative(absRoot, targetAbs)),
+            detail: containerName
+              ? `${containerName}.${label}`
+              : (sameFile ? String(row.kind) : toPosix(relative(absRoot, targetAbs))),
             signature: row.signature ? String(row.signature) : '',
             docstring: row.docstring ? String(row.docstring).slice(0, 300) : '',
             sameFile,
             exported: Number(row.is_exported) === 1,
+            container: containerName,
+            containerMatched,
           })
         }
-        return [...dedup.values()]
+        let values = [...dedup.values()]
+        if (isMember && hasExactContainerHit) {
+          values = values.filter(v => v.containerMatched || v.sameFile)
+        }
+        return values
           .sort((a, b) => {
-            const aExact = a.label.startsWith(cleanPrefix) ? 1 : 0
-            const bExact = b.label.startsWith(cleanPrefix) ? 1 : 0
+            if (a.containerMatched !== b.containerMatched) return (b.containerMatched ? 1 : 0) - (a.containerMatched ? 1 : 0)
+            const aExact = lowerPrefix !== '' && a.label.startsWith(cleanPrefix) ? 1 : 0
+            const bExact = lowerPrefix !== '' && b.label.startsWith(cleanPrefix) ? 1 : 0
             if (aExact !== bExact) return bExact - aExact
             if (a.sameFile !== b.sameFile) return (b.sameFile ? 1 : 0) - (a.sameFile ? 1 : 0)
             return a.label.localeCompare(b.label)
@@ -1328,38 +1481,76 @@ export class SqliteCodeIndex {
       : ''
     let rows = []
     try {
-      rows = slot.db.prepare(`
-        SELECT name, kind, rel_path, signature, docstring, exported
-        FROM symbols
-        WHERE name_lower >= ? AND name_lower < ?
-          AND (exported = 1 OR rel_path = ?)
-        LIMIT 160
-      `).all(lowerPrefix, `${lowerPrefix}\uffff`, relFile)
+      if (isMember) {
+        const rangeStart = lowerPrefix
+        const rangeEnd = lowerPrefix === '' ? '\uffff' : `${lowerPrefix}\uffff`
+        const containerRows = lowerReceiver !== ''
+          ? slot.db.prepare(`
+              SELECT name, kind, rel_path, signature, docstring, exported, container
+              FROM symbols
+              WHERE container_lower = ?
+                AND name_lower >= ? AND name_lower < ?
+              LIMIT 120
+            `).all(lowerReceiver, rangeStart, rangeEnd)
+          : []
+        const memberRows = containerRows.length >= cap
+          ? []
+          : slot.db.prepare(`
+              SELECT name, kind, rel_path, signature, docstring, exported, container
+              FROM symbols
+              WHERE name_lower >= ? AND name_lower < ?
+                AND kind IN ('method', 'property', 'field', 'enum_member', 'constant')
+              LIMIT 160
+            `).all(rangeStart, rangeEnd)
+        rows = [...containerRows, ...memberRows]
+      } else {
+        rows = slot.db.prepare(`
+          SELECT name, kind, rel_path, signature, docstring, exported, container
+          FROM symbols
+          WHERE name_lower >= ? AND name_lower < ?
+            AND (exported = 1 OR rel_path = ?)
+          LIMIT 160
+        `).all(lowerPrefix, `${lowerPrefix}\uffff`, relFile)
+      }
     } catch {
       return { backend: 'native-sqlite', items: [] }
     }
 
     const dedup = new Map()
+    let hasExactContainerHit = false
     for (const row of rows) {
       const label = String(row.name)
       const sameFile = relFile !== '' && row.rel_path === relFile
+      const containerName = String(row.container ?? '')
+      const containerMatched = lowerReceiver !== '' && containerName.toLowerCase() === lowerReceiver
+      if (containerMatched) hasExactContainerHit = true
       const key = `${label}::${row.kind}`
-      if (dedup.has(key) && !sameFile) continue
+      const prev = dedup.get(key)
+      if (prev && !containerMatched && (prev.containerMatched || !sameFile)) continue
       dedup.set(key, {
         label,
         kind: String(row.kind ?? 'symbol'),
         lspKind: completionKindNumber(String(row.kind ?? '')),
-        detail: sameFile ? String(row.kind) : String(row.rel_path),
+        detail: containerName
+          ? `${containerName}`
+          : (sameFile ? String(row.kind) : String(row.rel_path)),
         signature: row.signature ? String(row.signature) : '',
         docstring: row.docstring ? String(row.docstring).slice(0, 300) : '',
         sameFile,
         exported: Number(row.exported) === 1,
+        container: containerName,
+        containerMatched,
       })
     }
-    const items = [...dedup.values()]
+    let values = [...dedup.values()]
+    if (isMember && hasExactContainerHit) {
+      values = values.filter(v => v.containerMatched || v.sameFile)
+    }
+    const items = values
       .sort((a, b) => {
-        const aExact = a.label.startsWith(cleanPrefix) ? 1 : 0
-        const bExact = b.label.startsWith(cleanPrefix) ? 1 : 0
+        if (a.containerMatched !== b.containerMatched) return (b.containerMatched ? 1 : 0) - (a.containerMatched ? 1 : 0)
+        const aExact = lowerPrefix !== '' && a.label.startsWith(cleanPrefix) ? 1 : 0
+        const bExact = lowerPrefix !== '' && b.label.startsWith(cleanPrefix) ? 1 : 0
         if (aExact !== bExact) return bExact - aExact
         if (a.sameFile !== b.sameFile) return (b.sameFile ? 1 : 0) - (a.sameFile ? 1 : 0)
         return a.label.localeCompare(b.label)

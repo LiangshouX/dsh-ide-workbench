@@ -100,6 +100,39 @@ export function CodeIntelStyles() {
  */
 const DEGRADE_GRACE_MS = 1500
 
+let cachedModalBoundary = null
+
+function getModalBoundary() {
+  if (cachedModalBoundary !== null) return cachedModalBoundary
+  const Base = React?.Component
+  if (typeof Base !== 'function' || Base.prototype === undefined) {
+    cachedModalBoundary = ({ children }) => children ?? null
+    return cachedModalBoundary
+  }
+  cachedModalBoundary = class CodeIntelModalBoundary extends Base {
+    constructor(props) {
+      super(props)
+      this.state = { failed: false }
+    }
+    static getDerivedStateFromError() {
+      return { failed: true }
+    }
+    componentDidUpdate(prevProps) {
+      if (this.state.failed && prevProps.resetKey !== this.props.resetKey) {
+        this.setState({ failed: false })
+      }
+    }
+    componentDidCatch(error) {
+      console.error('[dsh-ide-codeintel] popup boundary caught error:', error)
+    }
+    render() {
+      if (this.state.failed) return null
+      return this.props.children
+    }
+  }
+  return cachedModalBoundary
+}
+
 /**
  * The status item of the plugin.
  *
@@ -112,6 +145,9 @@ function CodeIntelStatusItem({ contract, t }) {
   const state = useStoreState(store)
   const [diagnosticsOpen, setDiagnosticsOpen] = useState(false)
   if (store === null || state === null) return null
+  const ModalBoundary = getModalBoundary()
+  const searchResetKey = `${state.searchPopup?.open === true ? '1' : '0'}:${state.searchPopup?.generation ?? 0}`
+  const modalsResetKey = `${state.problemsOpen === true ? '1' : '0'}:${state.quickFixModal ? '1' : '0'}:${state.renameModal ? '1' : '0'}:${state.root ?? ''}`
   return React.createElement(React.Fragment, null,
     React.createElement(ProblemsStatusBadge, { store, state }),
     React.createElement(LspStatus, {
@@ -120,23 +156,29 @@ function CodeIntelStatusItem({ contract, t }) {
       onOpenDiagnostics: () => setDiagnosticsOpen(true),
     }),
     diagnosticsOpen
-      ? React.createElement(LspDiagnosticsModal, {
-          store,
-          state,
-          onClose: () => setDiagnosticsOpen(false),
-        })
+      ? React.createElement(ModalBoundary, { resetKey: 'diag-open' },
+          React.createElement(LspDiagnosticsModal, {
+            store,
+            state,
+            onClose: () => setDiagnosticsOpen(false),
+          }),
+        )
       : null,
-    React.createElement(SearchPopup, { store, state }),
+    React.createElement(ModalBoundary, { resetKey: searchResetKey },
+      React.createElement(SearchPopup, { store, state }),
+    ),
     React.createElement(Toast, { store, state }),
-    React.createElement(ProblemsModal, { store, state }),
-    React.createElement(QuickFixModal, { store, state }),
-    React.createElement(RenameSymbolModal, { store, state }),
-    React.createElement(MissingToolchainPrompt, { store, state }),
-    React.createElement(ImportToolchainModal, { store, state }),
-    // The two questions of the plugin (the index decision and the memory
-    // warning) are drawn by the plugin's own surfaces.
-    React.createElement(IndexDecision, { store, state }),
-    React.createElement(MemoryDecision, { store, state }))
+    React.createElement(ModalBoundary, { resetKey: modalsResetKey },
+      React.createElement(ProblemsModal, { store, state }),
+      React.createElement(QuickFixModal, { store, state }),
+      React.createElement(RenameSymbolModal, { store, state }),
+      React.createElement(MissingToolchainPrompt, { store, state }),
+      React.createElement(ImportToolchainModal, { store, state }),
+      // The two questions of the plugin (the index decision and the memory
+      // warning) are drawn by the plugin's own surfaces.
+      React.createElement(IndexDecision, { store, state }),
+      React.createElement(MemoryDecision, { store, state }),
+    ))
 }
 
 /**

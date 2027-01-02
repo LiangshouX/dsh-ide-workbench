@@ -408,6 +408,8 @@ export function apply(ctx) {
         root: requiredRootOf(payload),
         filePath: typeof payload?.filePath === 'string' ? payload.filePath : '',
         prefix: typeof payload?.prefix === 'string' ? payload.prefix : '',
+        receiver: typeof payload?.receiver === 'string' ? payload.receiver : '',
+        memberAccess: payload?.memberAccess === true,
         limit: Number.isFinite(Number(payload?.limit)) ? Number(payload.limit) : 50,
       }),
 

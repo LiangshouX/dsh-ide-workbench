@@ -31,6 +31,20 @@ const IDENTIFIER_NODE_NAMES = new Set([
   'VariableDefinition', 'PrivatePropertyName', 'JSXIdentifier', 'MethodName',
   'ScopedIdentifier', 'FieldName', 'DefName', 'TypeIdentifier', 'FieldIdentifier',
   'ScopeIdentifier', 'IdName', 'PseudoClassName', 'NamespaceName', 'Label',
+  'PropertyDefinition', 'TypeDefinition', 'Definition', 'FunctionDefinition',
+  'NamespaceIdentifier',
+])
+
+const PLAIN_SKIP_KEYWORDS = new Set([
+  'if', 'else', 'for', 'while', 'do', 'switch', 'case', 'break', 'continue',
+  'return', 'throw', 'try', 'catch', 'finally', 'true', 'false', 'null',
+  'undefined', 'void', 'typeof', 'instanceof', 'new', 'in', 'of',
+  'elif', 'pass', 'lambda', 'yield', 'None', 'True', 'False',
+])
+
+const COMMENT_OR_STRING_NODES = new Set([
+  'LineComment', 'BlockComment', 'Comment', 'DocComment',
+  'String', 'TemplateString', 'FormatString', 'CharLiteral', 'RegExp',
 ])
 
 /**
@@ -91,6 +105,23 @@ export function ctrlHoverField() {
   return lazy.field
 }
 
+function plainIdentifierRangeAt(state, pos) {
+  const line = state.doc.lineAt(pos)
+  const text = line.text
+  if (text.length > 1000) return null
+  const col = Math.min(pos - line.from, text.length)
+  const beforeSlice = text.slice(0, col)
+  if (/^\s*(?:\/\/|#)/.test(text) || /(?:^|\s)\/\//.test(beforeSlice)) return null
+  let start = col
+  let end = col
+  while (start > 0 && /[A-Za-z0-9_$]/.test(text[start - 1])) start -= 1
+  while (end < text.length && /[A-Za-z0-9_$]/.test(text[end])) end += 1
+  if (end <= start) return null
+  const word = text.slice(start, end)
+  if (/^\d/.test(word) || PLAIN_SKIP_KEYWORDS.has(word)) return null
+  return { from: line.from + start, to: line.from + end }
+}
+
 /**
  * The range of the identifier at one position.
  *
@@ -103,26 +134,43 @@ export function ctrlHoverField() {
 export function identifierRangeAt(state, pos) {
   if (state === null || state === undefined) return null
   if (!Number.isInteger(pos) || pos < 0 || pos > state.doc.length) return null
-  let node = null
+  let tree = null
   try {
     // `ensureSyntaxTree` and not `syntaxTree`: the background parser works
     // on a time budget, so on a busy machine the tree around the cursor can
     // still be incomplete - and then the identifier is not found at all, so a
     // Ctrl+click would silently do nothing.
-    const tree = ensureSyntaxTree(state, pos, 1000)
-    if (tree === null || tree === undefined) return null
-    node = tree.resolveInner(pos, 1)
+    tree = ensureSyntaxTree(state, pos, 250)
   } catch {
+    tree = null
+  }
+  if (tree !== null && tree !== undefined && tree.length > 0) {
+    for (const side of [1, -1]) {
+      let node = null
+      try {
+        node = tree.resolveInner(pos, side)
+      } catch {
+        node = null
+      }
+      if (node !== null && COMMENT_OR_STRING_NODES.has(node.name)) {
+        if (side === 1) continue
+        return null
+      }
+      for (let depth = 0; node !== null && node !== undefined && depth < 3; depth += 1) {
+        if (COMMENT_OR_STRING_NODES.has(node.name)) return null
+        if (IDENTIFIER_NODE_NAMES.has(node.name)) {
+          if (node.to > node.from && pos >= node.from && pos <= node.to) {
+            return { from: node.from, to: node.to }
+          }
+        }
+        node = node.parent
+      }
+    }
     return null
   }
-  for (let depth = 0; node !== null && node !== undefined && depth < 3; depth += 1) {
-    if (IDENTIFIER_NODE_NAMES.has(node.name)) {
-      if (node.to <= node.from) return null
-      return { from: node.from, to: node.to }
-    }
-    node = node.parent
-  }
-  return null
+  // When no grammar has finished loading yet (async language chunk), fall back
+  // to lexical identifier boundaries so immediate Ctrl+Click never drops out.
+  return plainIdentifierRangeAt(state, pos)
 }
 
 /**
@@ -203,23 +251,32 @@ export function ctrlHoverRangeAt(view, pointer) {
  */
 export function handleCtrlClick(event, view, options = {}) {
   if (event === null || event === undefined) return false
+  if (typeof event.button === 'number' && event.button !== 0) return false
   if (!(event.ctrlKey === true || event.metaKey === true)) return false
   if (view === null || view === undefined) return false
   const pos = view.posAtCoords({ x: event.clientX, y: event.clientY })
   if (typeof pos !== 'number') return false
   if (identifierAt(view.state, pos) === null) return false
+  if (typeof options.trigger !== 'function' && typeof options.coldFallback === 'function') {
+    event.preventDefault()
+    view.dispatch({ selection: { anchor: pos } })
+    highlightCtrlHover(view, null)
+    return options.coldFallback(view) !== false
+  }
   const library = lspLibrary()
   const hasLspPlugin = library !== null && library.LSPPlugin.get(view) !== null
   if (options.requirePlugin !== false && !hasLspPlugin) {
     if (typeof options.coldFallback === 'function') {
       event.preventDefault()
       view.dispatch({ selection: { anchor: pos } })
+      highlightCtrlHover(view, null)
       return options.coldFallback(view) !== false
     }
     return false
   }
   event.preventDefault()
   view.dispatch({ selection: { anchor: pos } })
+  highlightCtrlHover(view, null)
   const trigger = options.trigger ?? (library === null ? null : library.jumpToDefinition)
   if (trigger !== null) trigger(view)
   return true
@@ -231,21 +288,82 @@ export function handleCtrlClick(event, view, options = {}) {
  * The handler of the mouse is a CodeMirror extension: the seam of the core
  * installs the extensions of the contributors, and the editor of the core
  * knows nothing about the plugin.
- * @param {((view: any) => boolean) | null} [coldFallback] optional SQLite cold jump fallback
+ * @param {((view: any) => boolean) | null} [coldFallback] hybrid Go-to-Definition handler
  * @returns {Array<any>} the extensions
  */
 export function ctrlHoverExtensions(coldFallback = null) {
   /** The last pointer position over the editor. */
   let pointer = null
+  let rafId = null
+  let lastView = null
+  let lastModifier = false
+  let suppressMouseUpUntil = 0
+
+  const flushHover = () => {
+    rafId = null
+    if (lastView === null) return
+    highlightCtrlHover(lastView, lastModifier ? ctrlHoverRangeAt(lastView, pointer) : null)
+  }
+
   return [
     ctrlHoverField(),
     EditorView.domEventHandlers({
       mousemove: (event, view) => {
         pointer = { x: event.clientX, y: event.clientY }
-        highlightCtrlHover(view, (event.ctrlKey || event.metaKey) ? ctrlHoverRangeAt(view, pointer) : null)
+        lastView = view
+        lastModifier = Boolean(event.ctrlKey || event.metaKey)
+        if (!lastModifier) {
+          if (rafId !== null && typeof cancelAnimationFrame === 'function') {
+            cancelAnimationFrame(rafId)
+            rafId = null
+          }
+          highlightCtrlHover(view, null)
+          return false
+        }
+        if (typeof requestAnimationFrame === 'function') {
+          if (rafId === null) rafId = requestAnimationFrame(flushHover)
+        } else {
+          flushHover()
+        }
         return false
       },
-      mousedown: (event, view) => handleCtrlClick(event, view, coldFallback ? { coldFallback } : {}),
+      mouseleave: (_event, view) => {
+        if (rafId !== null && typeof cancelAnimationFrame === 'function') {
+          cancelAnimationFrame(rafId)
+          rafId = null
+        }
+        highlightCtrlHover(view, null)
+        return false
+      },
+      keyup: (event, view) => {
+        if (event.key === 'Control' || event.key === 'Meta') {
+          highlightCtrlHover(view, null)
+        }
+        return false
+      },
+      mousedown: (event, view) => {
+        const handled = handleCtrlClick(event, view, coldFallback ? { coldFallback } : {})
+        if (handled) {
+          suppressMouseUpUntil = Date.now() + 450
+        }
+        return handled
+      },
+      mouseup: (event) => {
+        if (suppressMouseUpUntil > 0 && Date.now() <= suppressMouseUpUntil) {
+          suppressMouseUpUntil = 0
+          event.preventDefault()
+          return true
+        }
+        return false
+      },
+      click: (event) => {
+        if ((event.ctrlKey || event.metaKey) && suppressMouseUpUntil > 0 && Date.now() <= suppressMouseUpUntil) {
+          suppressMouseUpUntil = 0
+          event.preventDefault()
+          return true
+        }
+        return false
+      },
     }),
   ]
 }

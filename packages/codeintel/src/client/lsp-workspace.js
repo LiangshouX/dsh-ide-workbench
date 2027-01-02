@@ -648,7 +648,8 @@ function workspaceClass() {
       if (registry === null || registry === undefined) return null
       if (typeof registry.waitForEditorView === 'function') {
         try {
-          return await registry.waitForEditorView(uri, VIEW_WAIT_MS)
+          const waitMs = /\.(?:md|markdown|mdx|svg)$/i.test(absolute) ? 350 : VIEW_WAIT_MS
+          return await registry.waitForEditorView(uri, waitMs)
         } catch {
           return null
         }

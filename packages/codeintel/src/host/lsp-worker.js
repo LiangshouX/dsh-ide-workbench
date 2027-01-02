@@ -215,7 +215,9 @@ export function answeredIdOf(text) {
       text: typeof document.text === 'string' ? document.text : undefined,
     }
   }
-  // textDocument/didChange: only a full-document change carries the new text.
+  // textDocument/didChange: full-document changes carry `text` directly;
+  // incremental changes carry `{ range, text }` entries so the host can keep
+  // its reopened document table accurately synchronized across hibernation/restart.
   const changes = Array.isArray(params.contentChanges) ? params.contentChanges : []
   const last = changes.length > 0 ? changes[changes.length - 1] : null
   const full = last !== null && typeof last === 'object' && last.range === undefined && typeof last.text === 'string'
@@ -225,6 +227,7 @@ export function answeredIdOf(text) {
     uri,
     version: Number.isFinite(document.version) ? document.version : undefined,
     text: full ? last.text : undefined,
+    changes: !full && changes.length > 0 ? changes : undefined,
   }
 }
 

@@ -2009,6 +2009,60 @@ function snapshotOf(entry) {
  * the single source of truth for the client: the client never derives
  * "indexing" or "ready" on its own, it reads `lsp.status` / `lsp.index`.
  */
+/**
+ * Apply LSP `textDocument/didChange` `contentChanges` (both full-document and
+ * incremental UTF-16 `{ range, text }` patches) onto `baseText` so the host's
+ * tracked document table stays byte-accurate across hibernation wakes and
+ * crash restarts even for files `>= 1,024` chars.
+ *
+ * @param {string} baseText
+ * @param {Array<{ range?: { start?: { line?: number, character?: number }, end?: { line?: number, character?: number } }, text?: string }>} changes
+ * @returns {string}
+ */
+export function applyLspContentChanges(baseText, changes) {
+  let current = typeof baseText === 'string' ? baseText : ''
+  if (!Array.isArray(changes) || changes.length === 0) return current
+
+  const offsetAt = (text, pos) => {
+    const targetLine = Math.max(0, Math.trunc(Number(pos?.line) || 0))
+    const targetChar = Math.max(0, Math.trunc(Number(pos?.character) || 0))
+    let line = 0
+    let idx = 0
+    const len = text.length
+    while (line < targetLine && idx < len) {
+      const code = text.charCodeAt(idx)
+      if (code === 13) {
+        idx += (idx + 1 < len && text.charCodeAt(idx + 1) === 10) ? 2 : 1
+        line += 1
+      } else if (code === 10) {
+        idx += 1
+        line += 1
+      } else {
+        idx += 1
+      }
+    }
+    let lineEnd = idx
+    while (lineEnd < len) {
+      const c = text.charCodeAt(lineEnd)
+      if (c === 10 || c === 13) break
+      lineEnd += 1
+    }
+    return Math.min(lineEnd, idx + targetChar)
+  }
+
+  for (const change of changes) {
+    if (!change || typeof change.text !== 'string') continue
+    if (!change.range || typeof change.range !== 'object') {
+      current = change.text
+      continue
+    }
+    const start = offsetAt(current, change.range.start)
+    const end = Math.max(start, offsetAt(current, change.range.end))
+    current = current.slice(0, start) + change.text + current.slice(end)
+  }
+  return current
+}
+
 export class LspManager {
   #ctx
   #getSettings
@@ -4129,7 +4183,7 @@ export class LspManager {
     // protocol (the client does not re-open the documents itself).
     const announced = new Set(entry.documents.keys())
     try {
-      await this.#spawn(entry, session, resolution)
+      await this.#spawn(entry, session, resolution, announced)
     } catch (error) {
       // The session may have been cancelled while the process was starting:
       // the cancel owns the state now, the failure does not overwrite it.
@@ -4149,10 +4203,6 @@ export class LspManager {
     // decision of the user and stays (PRD-v5.1 §5.2).
     entry.languageId = language
     entry.languagePinned = pinned || requested !== null
-    // The documents of the project are announced to the new server. This is
-    // what the wake needs (IDLE-02): the host kept its document table over
-    // the idle exit, and the fresh server knows nothing about them.
-    this.#reopenDocuments(entry, session, announced)
     this.#transition(session, 'building', 'building the program')
     session.lastActivityAt = this.#now()
     this.#armIdleTimer(entry, session)
@@ -4269,7 +4319,7 @@ export class LspManager {
    * @param {object} session the session
    * @param {object} resolution the resolved executable
    */
-  async #spawn(entry, session, resolution) {
+  async #spawn(entry, session, resolution, announced = null) {
     // The process of the previous generation is stopped before the new one
     // starts, and its callbacks are fenced off by the generation counter.
     const previous = session.handle
@@ -4503,6 +4553,13 @@ export class LspManager {
     // announced. The payload is the one the browser sent.
     if (typeof entry.handshake === 'string' && entry.handshake !== '') {
       worker.postMessage({ type: 'send', text: entry.handshake, origin: 'client' })
+    }
+    // Announce previously open documents BEFORE replaying queued client
+    // payloads (`didChange`, `completion`, `definition`) that triggered the
+    // wake/restart; otherwise `rehandshakeQueue` would flush `didChange` and
+    // `completion` for an unopened document before `didOpen`!
+    if (announced !== null) {
+      this.#reopenDocuments(entry, session, announced)
     }
     // Then the payloads that arrived while there was no server at all.
     this.#replayPending(entry, session)
@@ -5013,7 +5070,11 @@ export class LspManager {
     if (message.action === 'change') {
       const document = entry.documents.get(uri)
       if (document === undefined) return
-      if (typeof message.text === 'string') document.text = message.text
+      if (typeof message.text === 'string') {
+        document.text = message.text
+      } else if (Array.isArray(message.changes) && message.changes.length > 0) {
+        document.text = applyLspContentChanges(document.text, message.changes)
+      }
       if (Number.isFinite(message.version)) document.version = message.version
     }
   }
@@ -5941,7 +6002,7 @@ export class LspManager {
     // `#reopenDocuments`).
     const announced = new Set(entry.documents.keys())
     try {
-      await this.#spawn(entry, session, session.resolution)
+      await this.#spawn(entry, session, session.resolution, announced)
     } catch (error) {
       this.#degrade(session, DEGRADE_CAUSES.crash, `the language server could not be restarted: ${messageOf(error)}`)
       return
@@ -5954,7 +6015,6 @@ export class LspManager {
     this.#transition(session, 'building', 'building the program')
     session.startedAt = this.#now()
     session.lastActivityAt = this.#now()
-    this.#reopenDocuments(entry, session, announced)
     this.#armIdleTimer(entry, session)
     this.#armWatchdog(entry, session)
   }
