@@ -39,12 +39,12 @@
 import React, { useEffect, useRef, useState } from 'react'
 import { EditorState, Compartment, StateEffect, StateField } from '@codemirror/state'
 import {
-  Decoration, EditorView, keymap, lineNumbers, highlightActiveLine, highlightActiveLineGutter,
+  Decoration, EditorView, ViewPlugin, keymap, lineNumbers, highlightActiveLine, highlightActiveLineGutter,
   drawSelection, dropCursor, rectangularSelection, crosshairCursor, highlightSpecialChars,
 } from '@codemirror/view'
 import { defaultKeymap, history, historyField, historyKeymap, indentWithTab, insertNewline } from '@codemirror/commands'
 import { forEachDiagnostic } from '@codemirror/lint'
-import { SearchQuery, setSearchQuery, search, selectNextOccurrence } from '@codemirror/search'
+import { SearchCursor, SearchQuery, setSearchQuery, search, selectNextOccurrence } from '@codemirror/search'
 import {
   bracketMatching, codeFolding, foldEffect, foldGutter, foldKeymap, foldAll, foldedRanges, unfoldAll,
   indentOnInput, syntaxHighlighting, HighlightStyle, language,
@@ -133,6 +133,85 @@ const jumpArrivalField = StateField.define({
     return next
   },
   provide: field => EditorView.decorations.from(field),
+})
+
+const ASCII_WORD_CHAR = /[A-Za-z0-9_$]/
+const ASCII_WORD_ONLY = /^[A-Za-z0-9_$]+$/
+const MAX_SELECTION_MATCHES = 250
+const selectionMatchMark = Decoration.mark({ class: 'cm-selectionMatch' })
+
+function isAsciiWordBoundary(doc, from, to) {
+  const before = from > 0 ? doc.sliceString(from - 1, from) : ''
+  const after = to < doc.length ? doc.sliceString(to, to + 1) : ''
+  return (before === '' || !ASCII_WORD_CHAR.test(before))
+    && (after === '' || !ASCII_WORD_CHAR.test(after))
+}
+
+/**
+ * Collect visible occurrences matching the active single-line selection
+ * (Notepad++-style smart chunk/identifier highlighting).
+ *
+ * - Pure ASCII identifier selections bounded by word boundaries match whole
+ *   identifiers only (so selecting `count` or `id` does not light up `account`
+ *   or `void`).
+ * - Arbitrary chunk sequences (`running.get()`, `count == 10`), sub-word
+ *   slices, and CJK text match all identical character sequences.
+ * - Pure whitespace, multi-line selections, and selections outside [2, 200]
+ *   chars are ignored; scanning is strictly bounded to `visibleRanges`.
+ *
+ * @param {EditorState} state
+ * @param {ReadonlyArray<{ from: number, to: number }>} [visibleRanges]
+ * @param {number} [maxMatches]
+ * @returns {Array<{ from: number, to: number }>}
+ */
+export function collectSelectionMatchRanges(state, visibleRanges, maxMatches = MAX_SELECTION_MATCHES) {
+  if (!state?.selection || state.selection.ranges.length !== 1) return []
+  const main = state.selection.main
+  if (main.empty) return []
+  const len = main.to - main.from
+  if (len < 2 || len > 200) return []
+  const query = state.sliceDoc(main.from, main.to)
+  if (query.trim() === '' || query.includes('\n') || query.includes('\r')) return []
+  const wholeAsciiWord = ASCII_WORD_ONLY.test(query) && isAsciiWordBoundary(state.doc, main.from, main.to)
+  const ranges = Array.isArray(visibleRanges) && visibleRanges.length > 0
+    ? visibleRanges
+    : [{ from: 0, to: state.doc.length }]
+  const matches = []
+  let lastTo = -1
+  for (const part of ranges) {
+    const start = Math.max(0, part.from)
+    const end = Math.min(state.doc.length, part.to)
+    if (end <= start) continue
+    const cursor = new SearchCursor(state.doc, query, start, end)
+    while (!cursor.next().done) {
+      const { from, to } = cursor.value
+      if (from < lastTo) continue
+      if (from < main.to && to > main.from) continue
+      if (wholeAsciiWord && !isAsciiWordBoundary(state.doc, from, to)) continue
+      matches.push({ from, to })
+      lastTo = to
+      if (matches.length > maxMatches) return []
+    }
+  }
+  return matches
+}
+
+const selectionMatchHighlighter = ViewPlugin.fromClass(class {
+  constructor(view) {
+    this.decorations = this.compute(view)
+  }
+  update(update) {
+    if (update.selectionSet || update.docChanged || update.viewportChanged) {
+      this.decorations = this.compute(update.view)
+    }
+  }
+  compute(view) {
+    const hits = collectSelectionMatchRanges(view.state, view.visibleRanges)
+    if (hits.length === 0) return Decoration.none
+    return Decoration.set(hits.map(hit => selectionMatchMark.range(hit.from, hit.to)))
+  }
+}, {
+  decorations: plugin => plugin.decorations,
 })
 
 /**
@@ -363,7 +442,16 @@ export const EDITOR_THEME_RULES = {
     backgroundColor: 'color-mix(in srgb, var(--iwb-accent) 25%, transparent)',
     outline: '1px solid color-mix(in srgb, var(--iwb-accent) 50%, transparent)',
   },
+  '.cm-selectionMatch': {
+    backgroundColor: 'color-mix(in srgb, var(--iwb-success) 26%, transparent)',
+    outline: '1px solid color-mix(in srgb, var(--iwb-success) 52%, transparent)',
+    borderRadius: '2px',
+  },
   '.cm-searchMatch': { backgroundColor: 'color-mix(in srgb, var(--iwb-warn) 28%, transparent)' },
+  '.cm-searchMatch .cm-selectionMatch, .cm-selectionMatch.cm-searchMatch': {
+    backgroundColor: 'transparent',
+    outline: 'none',
+  },
   '.cm-searchMatch.cm-searchMatch-selected': {
     backgroundColor: 'color-mix(in srgb, var(--iwb-accent) 45%, transparent)',
     outline: '1px solid var(--iwb-accent)',
@@ -654,6 +742,7 @@ export function editorExtensions(options = {}) {
     // The extension supplies match highlighting; its default panel is never
     // opened. FindBar drives the query through the controller below.
     search({ top: false }),
+    selectionMatchHighlighter,
     // The extensions of the plugins (and the automatic closing of the
     // brackets of the core) live in their own compartment: they come and go
     // while the editor is open, and a reconfiguration must not rebuild the
@@ -816,22 +905,45 @@ export function CodeEditor({
   // is what caught it.
   useEffect(() => {
     if (seam === null || seam === undefined) return undefined
-    return seam.subscribe(() => {
+    let disposed = false
+    let pendingReconfig = false
+    const applyReconfig = () => {
+      pendingReconfig = false
+      if (disposed) return
+      const currentView = viewRef.current
+      if (currentView === null) return
+      try {
+        currentView.dispatch({
+          effects: [
+            extensionCompartment.reconfigure(seam.extensionSlots),
+            keymapCompartment.reconfigure(keymap.of(seam.keymap)),
+          ],
+        })
+      } catch (err) {
+        if (!disposed && !pendingReconfig && String(err?.message ?? '').includes('update is in progress')) {
+          pendingReconfig = true
+          queueMicrotask(applyReconfig)
+        }
+      }
+    }
+    const off = seam.subscribe(() => {
       const view = viewRef.current
       if (view !== null) {
-        try {
-          view.dispatch({
-            effects: [
-              extensionCompartment.reconfigure(seam.extensionSlots),
-              keymapCompartment.reconfigure(keymap.of(seam.keymap)),
-            ],
-          })
-        } catch {
-          /* the editor may already be gone */
+        if (view.viewState?.updating || view.updating) {
+          if (!pendingReconfig) {
+            pendingReconfig = true
+            queueMicrotask(applyReconfig)
+          }
+        } else {
+          applyReconfig()
         }
       }
       setSeamVersion(version => version + 1)
     })
+    return () => {
+      disposed = true
+      off()
+    }
   }, [seam])
 
   // The commands of the plugins. They are ordinary menu entries; a plugin

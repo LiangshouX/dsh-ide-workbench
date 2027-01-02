@@ -3648,7 +3648,10 @@ export class WorkbenchStore {
     const tab = this.state.tabs.find(item => item.id === id)
     if (tab === undefined || tab.kind !== 'file') return
     const nextView = view === 'preview' || view === 'split' ? view : 'code'
-    this.#updateTab(id, { view: nextView })
+    this.#updateTab(id, {
+      view: nextView,
+      ...(nextView === 'preview' && tab.editing === true ? { editing: false } : {}),
+    })
   }
 
   /**
@@ -4419,9 +4422,16 @@ export class WorkbenchStore {
     if (this.state.root === '') return
     try {
       const result = await call('git.branches', { root: this.gitRoot })
-      this.patch('git', { branches: result.names ?? [] })
+      const locals = Array.isArray(result?.locals)
+        ? result.locals
+        : (result?.names ?? result?.branches ?? [])
+      const remotes = Array.isArray(result?.remotes) ? result.remotes : []
+      const names = Array.isArray(result?.names)
+        ? result.names
+        : [...locals, ...remotes.filter(item => !locals.includes(item))]
+      this.patch('git', { branches: names, remoteBranches: remotes })
     } catch {
-      this.patch('git', { branches: [] })
+      this.patch('git', { branches: [], remoteBranches: [] })
     }
   }
 
@@ -4633,12 +4643,13 @@ export class WorkbenchStore {
 
   async checkout(ref) {
     try {
-      await call('git.checkout', { root: this.gitRoot, ref })
-      this.toast('success', this.t('git.branchSwitched'), ref)
-      const detached = /^[0-9a-f]{7,40}$/i.test(ref)
+      const result = await call('git.checkout', { root: this.gitRoot, ref })
+      const activeBranch = typeof result?.branch === 'string' && result.branch !== '' ? result.branch : ref
+      this.toast('success', this.t('git.branchSwitched'), activeBranch)
+      const detached = /^[0-9a-f]{7,40}$/i.test(ref) && !(typeof result?.branch === 'string' && result.branch !== '')
       this.patch('git', {
         branchInitialized: true,
-        filters: { ...this.state.git.filters, branch: detached ? '' : ref },
+        filters: { ...this.state.git.filters, branch: detached ? '' : activeBranch },
         selectedHash: null,
         detail: null,
         detailHash: null,

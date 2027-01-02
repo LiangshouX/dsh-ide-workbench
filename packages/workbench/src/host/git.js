@@ -928,28 +928,100 @@ export async function log(env, options = {}) {
   return [...commits, ...head.filter(commit => !seen.has(commit.hash))]
 }
 
-/** Local branch names plus the current one. */
+/** Local and remote-tracking branch names plus the current branch. */
 export async function branches(env) {
   const [current, list] = await Promise.all([
     runGit(env, ['branch', '--show-current'], { allowFailure: true }),
-    runGit(env, ['for-each-ref', '--format=%(refname:short)', 'refs/heads']),
+    runGit(env, ['for-each-ref', '--format=%(refname)\t%(symref)', 'refs/heads', 'refs/remotes']),
   ])
+  const locals = []
+  const remotes = []
+  for (const rawLine of list.stdout.split('\n')) {
+    const line = rawLine.replace(/\r$/, '')
+    if (line === '') continue
+    const tab = line.indexOf('\t')
+    const full = (tab >= 0 ? line.slice(0, tab) : line).trim()
+    const symref = (tab >= 0 ? line.slice(tab + 1) : '').trim()
+    if (full.startsWith('refs/heads/')) {
+      const short = full.slice('refs/heads/'.length)
+      if (short !== '') locals.push(short)
+    } else if (full.startsWith('refs/remotes/')) {
+      if (symref !== '' || full.endsWith('/HEAD')) continue
+      const short = full.slice('refs/remotes/'.length)
+      if (short !== '' && short.includes('/')) remotes.push(short)
+    }
+  }
+  const seen = new Set(locals)
+  const names = [...locals]
+  for (const remote of remotes) {
+    if (!seen.has(remote)) {
+      seen.add(remote)
+      names.push(remote)
+    }
+  }
   return {
     current: current.stdout.trim() || undefined,
-    names: list.stdout.split('\n').map(item => item.trim()).filter(Boolean),
+    names,
+    locals,
+    remotes,
   }
 }
 
-/** Check out a branch, or detach at a commit. */
+/**
+ * Derive the local tracking branch name for a remote-tracking ref like
+ * `origin/feature/login` -> `feature/login`.
+ */
+async function localBranchNameForRemoteRef(env, remoteShortRef) {
+  const remotesOut = await runGit(env, ['remote'], { allowFailure: true })
+  const remoteNames = remotesOut.stdout
+    .split('\n')
+    .map(item => item.trim())
+    .filter(Boolean)
+    .sort((a, b) => b.length - a.length)
+  for (const remoteName of remoteNames) {
+    const prefix = `${remoteName}/`
+    if (remoteShortRef.startsWith(prefix) && remoteShortRef.length > prefix.length) {
+      return remoteShortRef.slice(prefix.length)
+    }
+  }
+  const slash = remoteShortRef.indexOf('/')
+  return slash >= 0 ? remoteShortRef.slice(slash + 1) : remoteShortRef
+}
+
+/** Check out a local branch, create/switch a tracking branch for a remote ref, or detach at a commit. */
 export async function checkout(env, ref) {
   const clean = assertSafeGitRef(ref, 'ref')
-  const isHash = /^[0-9a-f]{7,40}$/i.test(clean)
+  const [localCheck, remoteCheck] = await Promise.all([
+    runGit(env, ['show-ref', '--verify', '--quiet', `refs/heads/${clean}`], { allowFailure: true }),
+    runGit(env, ['show-ref', '--verify', '--quiet', `refs/remotes/${clean}`], { allowFailure: true }),
+  ])
+  const hasLocalExact = localCheck.code === 0
+  const hasRemoteExact = !hasLocalExact && remoteCheck.code === 0
+
+  if (hasRemoteExact) {
+    const localName = assertSafeGitRef(await localBranchNameForRemoteRef(env, clean), 'branch')
+    const existingLocal = await runGit(
+      env,
+      ['show-ref', '--verify', '--quiet', `refs/heads/${localName}`],
+      { allowFailure: true },
+    )
+    const args = existingLocal.code === 0
+      ? ['checkout', localName]
+      : ['checkout', '-b', localName, '--track', `refs/remotes/${clean}`]
+    const result = await runGit(env, args, { allowFailure: true })
+    if (result.code !== 0) {
+      throw new ApiError('git-checkout-failed', (result.stderr || result.stdout).trim() || 'checkout failed')
+    }
+    return { stdout: result.stdout, stderr: result.stderr, branch: localName, trackedRemote: clean }
+  }
+
+  const isHash = !hasLocalExact && /^[0-9a-f]{7,40}$/i.test(clean)
   const args = isHash ? ['checkout', '--detach', clean] : ['checkout', clean]
   const result = await runGit(env, args, { allowFailure: true })
   if (result.code !== 0) {
     throw new ApiError('git-checkout-failed', (result.stderr || result.stdout).trim() || 'checkout failed')
   }
-  return { stdout: result.stdout, stderr: result.stderr }
+  return { stdout: result.stdout, stderr: result.stderr, ...(isHash ? {} : { branch: clean }) }
 }
 
 /** Revert one commit into a new commit. */

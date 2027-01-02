@@ -681,6 +681,62 @@ function ChangedFileTree({ store, hash, files, width }) {
 }
 
 /**
+ * Viewport-aware placement for fixed Git popovers (Branch / Stash / Repo).
+ *
+ * The Git tool window typically sits in the bottom dock near the bottom edge
+ * of the viewport: placing a tall popover strictly below `rect.bottom + 4`
+ * clips its lower rows off screen and prevents scrolling to the end. When
+ * space below cannot fit `desiredHeight` and there is more room above the
+ * trigger, the popover flips above the trigger (anchored by `bottom` so live
+ * search filtering keeps it flush with the button) and clamps `maxHeight` to
+ * the available viewport space.
+ *
+ * @param {{ x: number, y: number, anchorTop?: number, anchorBottom?: number,
+ *   desiredHeight?: number, width?: number, viewportWidth?: number, viewportHeight?: number }} options
+ * @returns {{ left: string, top?: string, bottom?: string, maxHeight: string, flipped: boolean }}
+ */
+export function computePopoverPlacement(options = {}) {
+  const pad = 8
+  const vw = Number.isFinite(options.viewportWidth) && options.viewportWidth > 0
+    ? options.viewportWidth
+    : (typeof window !== 'undefined' && window.innerWidth > 0 ? window.innerWidth : 1280)
+  const vh = Number.isFinite(options.viewportHeight) && options.viewportHeight > 0
+    ? options.viewportHeight
+    : (typeof window !== 'undefined' && window.innerHeight > 0 ? window.innerHeight : 800)
+  const boxWidth = Math.min(options.width ?? 340, Math.max(160, vw - pad * 2))
+  const rawX = Number.isFinite(options.x) ? options.x : pad
+  const left = Math.max(pad, Math.min(rawX, vw - boxWidth - pad))
+  const desired = options.desiredHeight ?? 320
+  const hasAnchor = Number.isFinite(options.anchorTop) && Number.isFinite(options.anchorBottom)
+  const belowTop = hasAnchor ? options.anchorBottom + 4 : (Number.isFinite(options.y) ? options.y : pad)
+  const spaceBelow = vh - belowTop - pad
+  if (!hasAnchor) {
+    return {
+      left: `${Math.round(left)}px`,
+      top: `${Math.round(Math.max(pad, belowTop))}px`,
+      maxHeight: `${Math.round(Math.max(110, spaceBelow))}px`,
+      flipped: false,
+    }
+  }
+  const aboveBottomEdge = options.anchorTop - 4
+  const spaceAbove = aboveBottomEdge - pad
+  if (spaceBelow < desired && spaceAbove > spaceBelow) {
+    return {
+      left: `${Math.round(left)}px`,
+      bottom: `${Math.round(Math.max(pad, vh - aboveBottomEdge))}px`,
+      maxHeight: `${Math.round(Math.max(110, spaceAbove))}px`,
+      flipped: true,
+    }
+  }
+  return {
+    left: `${Math.round(left)}px`,
+    top: `${Math.round(Math.max(pad, belowTop))}px`,
+    maxHeight: `${Math.round(Math.max(110, spaceBelow))}px`,
+    flipped: false,
+  }
+}
+
+/**
  * The rows of the branch picker (pure, so the choices can be driven directly
  * in a test - the same seam the repository picker has).
  *
@@ -689,17 +745,24 @@ function ChangedFileTree({ store, hash, files, width }) {
  * readable somewhere.
  *
  * @param {string[]} names the branches to offer
- * @param {{ current: string, index: number, onHover?: Function, onChoose: Function }} options
+ * @param {{ current: string, index: number, onHover?: Function, onChoose: Function,
+ *   onDelete?: Function, deleteTitle?: string, remoteSet?: Set<string>, remoteLabel?: string }} options
  * @returns {Array<React.ReactElement>}
  */
 export function branchRows(names, options) {
+  const hasRemoteSet = options.remoteSet instanceof Set
   return names.map((name, position) => {
-    const canDelete = options.onDelete !== undefined && name !== options.current && !name.includes('/')
+    const isRemote = hasRemoteSet ? options.remoteSet.has(name) : false
+    const canDelete = options.onDelete !== undefined
+      && name !== options.current
+      && (hasRemoteSet ? !isRemote : !name.includes('/'))
     return React.createElement(canDelete ? 'div' : 'button', {
       key: name,
       type: canDelete ? undefined : 'button',
       role: canDelete ? 'button' : undefined,
       tabIndex: canDelete ? 0 : undefined,
+      'data-branch-index': position,
+      'data-branch-remote': isRemote ? 'true' : undefined,
       className: `iwb-branch-row ${position === options.index ? 'iwb-selected' : ''}`,
       title: name,
       onMouseEnter: () => options.onHover?.(position),
@@ -708,6 +771,9 @@ export function branchRows(names, options) {
       React.createElement('span', { className: 'iwb-branch-check' },
         name === options.current ? React.createElement(IconCheck, { width: 12, height: 12 }) : ''),
       React.createElement('span', { className: 'iwb-branch-name' }, name),
+      isRemote
+        ? React.createElement('span', { className: 'iwb-branch-remote-tag' }, options.remoteLabel ?? 'Remote')
+        : null,
       canDelete
         ? React.createElement('button', {
             type: 'button',
@@ -723,20 +789,42 @@ export function branchRows(names, options) {
   })
 }
 
-function BranchPopover({ store, branches, currentBranch, x, y, onClose }) {
+function BranchPopover({ store, branches, remoteBranches, currentBranch, x, y, anchorTop, anchorBottom, onClose }) {
   const t = store.t
   const [query, setQuery] = useState('')
   const [index, setIndex] = useState(0)
   const inputRef = useRef(null)
+  const listRef = useRef(null)
+  const remoteSet = useMemo(() => new Set(Array.isArray(remoteBranches) ? remoteBranches : []), [remoteBranches])
+  const allBranches = useMemo(() => {
+    const locals = Array.isArray(branches) ? branches : []
+    const remotes = Array.isArray(remoteBranches) ? remoteBranches : []
+    if (remotes.length === 0) return locals
+    const seen = new Set(locals)
+    const merged = [...locals]
+    for (const remote of remotes) {
+      if (!seen.has(remote)) {
+        seen.add(remote)
+        merged.push(remote)
+      }
+    }
+    return merged
+  }, [branches, remoteBranches])
   const names = useMemo(() => {
     const value = query.trim().toLowerCase()
-    return branches.filter(name => value === '' || name.toLowerCase().includes(value))
-  }, [query, branches])
+    return allBranches.filter(name => value === '' || name.toLowerCase().includes(value))
+  }, [query, allBranches])
   useEffect(() => { inputRef.current?.focus() }, [])
   useEffect(() => { setIndex(0) }, [query])
+  useEffect(() => {
+    const listEl = listRef.current
+    if (listEl === null) return
+    const activeEl = listEl.querySelector?.('.iwb-branch-row.iwb-selected') ?? null
+    activeEl?.scrollIntoView?.({ block: 'nearest' })
+  }, [index, names.length])
   const choose = (name) => { onClose(); store.requestCheckout(name) }
   const trimmed = query.trim()
-  const canCreate = trimmed !== '' && !branches.includes(trimmed) && !/\s/.test(trimmed)
+  const canCreate = trimmed !== '' && !allBranches.includes(trimmed) && !/\s/.test(trimmed)
   const createNew = () => {
     if (!canCreate) return
     onClose()
@@ -751,15 +839,25 @@ function BranchPopover({ store, branches, currentBranch, x, y, onClose }) {
       () => { void store.deleteBranch?.(name, { force: false }) },
     )
   }
+  const placement = computePopoverPlacement({
+    x, y, anchorTop, anchorBottom,
+    width: 340,
+    desiredHeight: Math.min(340, 56 + (canCreate ? 28 : 0) + Math.max(1, names.length) * 26),
+  })
+  const style = {
+    left: placement.left,
+    maxHeight: placement.maxHeight,
+    ...(placement.bottom !== undefined ? { bottom: placement.bottom } : { top: placement.top }),
+  }
   return React.createElement('div', {
     className: 'iwb-branch-popover',
-    style: { left: `${x}px`, top: `${y}px` },
+    style,
     onMouseDown: event => event.stopPropagation(),
   },
     React.createElement('input', {
       ref: inputRef,
       className: 'iwb-input',
-      style: { width: '100%' },
+      style: { width: '100%', flex: '0 0 auto' },
       placeholder: t('git.searchBranch'),
       value: query,
       onChange: event => setQuery(event.target.value),
@@ -777,13 +875,14 @@ function BranchPopover({ store, branches, currentBranch, x, y, onClose }) {
       ? React.createElement('button', {
           type: 'button',
           className: 'iwb-branch-row iwb-branch-create',
+          style: { flex: '0 0 auto' },
           onClick: createNew,
         },
           React.createElement('span', { className: 'iwb-branch-check' }, React.createElement(IconPlus, { width: 11, height: 11 })),
           React.createElement('span', { className: 'iwb-branch-name' }, `${t('git.newBranch')}: ${trimmed}`),
         )
       : null,
-    React.createElement('div', { className: 'iwb-branch-list' },
+    React.createElement('div', { className: 'iwb-branch-list', ref: listRef },
       names.length === 0 && !canCreate
         ? React.createElement('div', { className: 'iwb-quick-empty' }, t('quickOpen.empty'))
         : branchRows(names, {
@@ -793,18 +892,30 @@ function BranchPopover({ store, branches, currentBranch, x, y, onClose }) {
             onChoose: choose,
             onDelete: deleteBranch,
             deleteTitle: t('git.deleteBranch'),
+            remoteSet,
+            remoteLabel: label(t, 'git.remoteBranch', 'Remote'),
           }),
     ),
   )
 }
 
-function StashPopover({ store, stashes, stashing, x, y, onClose }) {
+function StashPopover({ store, stashes, stashing, x, y, anchorTop, anchorBottom, onClose }) {
   const t = store.t
   const [message, setMessage] = useState('')
   const list = Array.isArray(stashes) ? stashes : []
+  const placement = computePopoverPlacement({
+    x, y, anchorTop, anchorBottom, width: 300,
+    desiredHeight: Math.min(320, 64 + Math.max(1, list.length) * 28),
+  })
+  const style = {
+    left: placement.left,
+    width: 300,
+    maxHeight: placement.maxHeight,
+    ...(placement.bottom !== undefined ? { bottom: placement.bottom } : { top: placement.top }),
+  }
   return React.createElement('div', {
     className: 'iwb-branch-popover iwb-stash-popover',
-    style: { left: `${Math.max(6, x)}px`, top: `${y}px`, width: 300 },
+    style,
     onMouseDown: event => event.stopPropagation(),
   },
     React.createElement('div', { style: { display: 'flex', gap: 6, marginBottom: 6 } },
@@ -892,12 +1003,13 @@ export function repoRows(repos, options) {
  * candidates come from `state.gitRepos`; choosing one only moves the Git
  * panel — the file tree and the open tabs stay untouched.
  */
-export function RepoPopover({ store, x, y, onClose }) {
+export function RepoPopover({ store, x, y, anchorTop, anchorBottom, onClose }) {
   const t = store.t
   const slice = useStoreSlice(store, repoSlice, shallowEqual)
   const [query, setQuery] = useState('')
   const [index, setIndex] = useState(0)
   const inputRef = useRef(null)
+  const listRef = useRef(null)
   const repos = useMemo(() => gitRepoCandidates(slice), [slice])
   const names = useMemo(() => {
     const value = query.trim().toLowerCase()
@@ -907,16 +1019,31 @@ export function RepoPopover({ store, x, y, onClose }) {
   }, [query, repos])
   useEffect(() => { inputRef.current?.focus() }, [])
   useEffect(() => { setIndex(0) }, [query])
+  useEffect(() => {
+    const listEl = listRef.current
+    if (listEl === null) return
+    const activeEl = listEl.querySelector?.('.iwb-branch-row.iwb-selected') ?? null
+    activeEl?.scrollIntoView?.({ block: 'nearest' })
+  }, [index, names.length])
   const choose = (path) => { onClose(); store.setGitRepoRoot(path) }
+  const placement = computePopoverPlacement({
+    x, y, anchorTop, anchorBottom, width: 340,
+    desiredHeight: Math.min(340, 56 + Math.max(1, names.length) * 26),
+  })
+  const style = {
+    left: placement.left,
+    maxHeight: placement.maxHeight,
+    ...(placement.bottom !== undefined ? { bottom: placement.bottom } : { top: placement.top }),
+  }
   return React.createElement('div', {
     className: 'iwb-branch-popover iwb-repo-popover',
-    style: { left: `${x}px`, top: `${y}px` },
+    style,
     onMouseDown: event => event.stopPropagation(),
   },
     React.createElement('input', {
       ref: inputRef,
       className: 'iwb-input',
-      style: { width: '100%' },
+      style: { width: '100%', flex: '0 0 auto' },
       placeholder: label(t, 'git.searchRepo', 'Search repository'),
       value: query,
       onChange: event => setQuery(event.target.value),
@@ -927,7 +1054,7 @@ export function RepoPopover({ store, x, y, onClose }) {
         else if (event.key === 'Escape') { event.preventDefault(); onClose() }
       },
     }),
-    React.createElement('div', { className: 'iwb-branch-list' },
+    React.createElement('div', { className: 'iwb-branch-list', ref: listRef },
       names.length === 0
         ? React.createElement('div', { className: 'iwb-quick-empty' }, t('quickOpen.empty'))
         : repoRows(names, {
@@ -1257,8 +1384,9 @@ export function GitPanel({ store, state }) {
         React.createElement('button', {
           type: 'button', className: 'iwb-branch-switch iwb-branch-pick', title: t('git.switchBranchTitle'),
           onClick: event => {
+            void store.loadBranches?.()
             const rect = event.currentTarget.getBoundingClientRect()
-            setBranchMenu({ x: rect.left, y: rect.bottom + 4 })
+            setBranchMenu({ x: rect.left, y: rect.bottom + 4, anchorTop: rect.top, anchorBottom: rect.bottom })
           },
         },
           React.createElement(IconBranch, { width: 13, height: 13 }),
@@ -1383,7 +1511,7 @@ export function GitPanel({ store, state }) {
                 void store.loadStashes?.()
                 const rect = event.currentTarget.getBoundingClientRect()
                 const w = typeof window !== 'undefined' ? window.innerWidth : 1200
-                setStashMenu({ x: Math.min(rect.left, w - 310), y: rect.bottom + 4 })
+                setStashMenu({ x: Math.min(rect.left, w - 310), y: rect.bottom + 4, anchorTop: rect.top, anchorBottom: rect.bottom })
               },
             },
               React.createElement(IconStash, { width: 12, height: 12 }),
@@ -1438,7 +1566,7 @@ export function GitPanel({ store, state }) {
                             type: 'button', className: 'iwb-textbtn iwb-primary iwb-small',
                             onClick: event => {
                               const rect = event.currentTarget.getBoundingClientRect()
-                              setRepoMenu({ x: rect.left, y: rect.bottom + 4 })
+                              setRepoMenu({ x: rect.left, y: rect.bottom + 4, anchorTop: rect.top, anchorBottom: rect.bottom })
                             },
                           }, t('project.chooseRepo'))
                         : React.createElement('div', { className: 'iwb-git-detail-dim' },
@@ -1503,8 +1631,15 @@ export function GitPanel({ store, state }) {
     menu !== null ? React.createElement(ContextMenu, { x: menu.x, y: menu.y, items: menuItems, onClose: () => setMenu(null) }) : null,
     branchMenu !== null
       ? React.createElement(BranchPopover, {
-          store, branches: git.branches, currentBranch: slice.branch,
-          x: branchMenu.x, y: branchMenu.y, onClose: () => setBranchMenu(null),
+          store,
+          branches: git.branches,
+          remoteBranches: git.remoteBranches,
+          currentBranch: slice.branch,
+          x: branchMenu.x,
+          y: branchMenu.y,
+          anchorTop: branchMenu.anchorTop,
+          anchorBottom: branchMenu.anchorBottom,
+          onClose: () => setBranchMenu(null),
         })
       : null,
     stashMenu !== null
@@ -1514,6 +1649,8 @@ export function GitPanel({ store, state }) {
           stashing: git.stashing,
           x: stashMenu.x,
           y: stashMenu.y,
+          anchorTop: stashMenu.anchorTop,
+          anchorBottom: stashMenu.anchorBottom,
           onClose: () => setStashMenu(null),
         })
       : null,
@@ -1522,7 +1659,12 @@ export function GitPanel({ store, state }) {
     // yet, and the window has to offer a way to pick one.
     repoMenu !== null
       ? React.createElement(RepoPopover, {
-          store, x: repoMenu.x, y: repoMenu.y, onClose: () => setRepoMenu(null),
+          store,
+          x: repoMenu.x,
+          y: repoMenu.y,
+          anchorTop: repoMenu.anchorTop,
+          anchorBottom: repoMenu.anchorBottom,
+          onClose: () => setRepoMenu(null),
         })
       : null,
   )

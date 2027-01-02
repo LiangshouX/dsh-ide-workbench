@@ -284,6 +284,7 @@ export function initialState() {
       error: null,
       filters: { branch: '', author: '', query: '', path: '', since: '' },
       branches: [],
+      remoteBranches: [],
       branchInitialized: false,
       selectedHash: null,
       compare: [],

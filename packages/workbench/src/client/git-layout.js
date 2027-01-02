@@ -83,7 +83,10 @@ export function sinceCutoffMs(since, now) {
  */
 function refNamesBranch(ref, branch) {
   if (typeof ref !== 'string' || ref === '' || branch === '') return false
-  return ref === branch || ref === `HEAD -> ${branch}` || ref === `refs/heads/${branch}`
+  return ref === branch
+    || ref === `HEAD -> ${branch}`
+    || ref === `refs/heads/${branch}`
+    || ref === `refs/remotes/${branch}`
 }
 
 /**

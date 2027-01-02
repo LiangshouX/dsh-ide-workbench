@@ -226,9 +226,11 @@ export function MarkdownView({
       ? React.createElement(DomFindBar, { containerRef, t, seed, onClose: () => onCloseFind?.() })
       : null,
     React.createElement('div', { className: 'iwb-markdown', ref: containerRef },
-      MarkdownText !== null
-        ? React.createElement(MarkdownText, { text, labels: markdownLabels(labels) })
-        : React.createElement(FallbackMarkdown, { text }),
+      React.createElement('div', { className: 'iwb-markdown-inner' },
+        MarkdownText !== null
+          ? React.createElement(MarkdownText, { text, labels: markdownLabels(labels) })
+          : React.createElement(FallbackMarkdown, { text }),
+      ),
     ),
     outlineOpen === true
       ? React.createElement('div', { className: 'iwb-outline', role: 'navigation', 'aria-label': labels.outline ?? 'Outline', ref: outlineRef },

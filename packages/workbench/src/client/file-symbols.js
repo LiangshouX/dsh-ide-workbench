@@ -9,6 +9,7 @@
 import { syntaxTree } from '@codemirror/language'
 
 function readIdentifierFromLine(lineText) {
+  if (typeof lineText !== 'string' || lineText.length === 0 || lineText.length > 300) return ''
   const m = /(?:class|interface|type|enum|function|def|func|fn|struct|trait)\s*\*?\s+([A-Za-z_$][\w$]*)/.exec(lineText)
   if (m) return m[1]
   const m2 = /^\s*(?:export\s+)?(?:const|let|var|async|public|private|protected|static|get|set)?\s*([A-Za-z_$][\w$]*)\s*(?:=|\(|:)/.exec(lineText)

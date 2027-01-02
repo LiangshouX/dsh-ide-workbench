@@ -991,7 +991,7 @@ function EditorToolbar({ store, tab }) {
     // compact switch compares its natural width with the width of the bar.
     React.createElement('div', { className: 'iwb-toolbar-actions', ref: actionsRef },
       payload?.truncated === true ? React.createElement('span', { style: { color: 'var(--iwb-warn)' } }, t('editor.truncated')) : null,
-      isText && dualView && (!editing || view === 'split')
+      isText && dualView
         ? React.createElement('div', { className: 'iwb-seg' },
             React.createElement('button', {
               type: 'button', className: view === 'preview' ? 'iwb-on' : '', title: t('editor.preview'),

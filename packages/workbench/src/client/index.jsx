@@ -450,10 +450,14 @@ function BoundWorkbench({ getStore, sessionId, useTabInfo, ctx, reportVisible, s
   }, [sessionId, isMounted, tab.visible, fileLink, review, reportVisible])
 
   if (fileLink) {
-    return React.createElement(FileLinkBridge, { store, tab, ctx, suppressSelf })
+    return React.createElement(ErrorBoundary, { resetKey: String(tab.contentId ?? sessionId), fallback: null },
+      React.createElement(FileLinkBridge, { store, tab, ctx, suppressSelf }),
+    )
   }
   if (review) {
-    return React.createElement(ChangesReviewBridge, { store, tab, ctx, suppressSelf })
+    return React.createElement(ErrorBoundary, { resetKey: String(tab.contentId ?? sessionId) },
+      React.createElement(ChangesReviewBridge, { store, tab, ctx, suppressSelf }),
+    )
   }
   if (!isMounted) return null
   // `renderSlot` is the face of the four child slots of the contract: the
@@ -465,7 +469,9 @@ function BoundWorkbench({ getStore, sessionId, useTabInfo, ctx, reportVisible, s
 
 function BoundSettings({ store }) {
   const state = useWorkbench(store)
-  return React.createElement(SettingsSection, { store, state })
+  return React.createElement(ErrorBoundary, { resetKey: state?.root ?? 'settings' },
+    React.createElement(SettingsSection, { store, state }),
+  )
 }
 
 function OpenButton({ open, t }) {
@@ -831,7 +837,7 @@ export function apply(ctx) {
   ctx.effect(() => ctx.slots.inject('conversation.session.header.utilities', () => ctx.slots.register({
     name: 'conversation.session.header.utilities', id: PANEL_ID, order: 30,
     label: () => t('panelLabel'),
-  }, () => React.createElement(React.Fragment, null,
+  }, () => React.createElement(ErrorBoundary, { fallback: null },
     React.createElement(Styles), React.createElement(OpenButton, { open: toggle, t }),
   ))), 'dsh-ide-workbench: sidebar entry')
 
@@ -841,14 +847,16 @@ export function apply(ctx) {
   ctx.effect(() => ctx.slots.inject('conversation.hero.options', () => ctx.slots.register({
     name: 'conversation.hero.options', id: PANEL_ID, order: 40,
     label: () => t('panelLabel'),
-  }, () => React.createElement(React.Fragment, null,
+  }, () => React.createElement(ErrorBoundary, { fallback: null },
     React.createElement(Styles), React.createElement(OpenButton, { open, t }),
   ))), 'dsh-ide-workbench: new-session entry')
 
   ctx.effect(() => ctx.slots.inject('conversation.input.dock', () => ctx.slots.register({
     name: 'conversation.input.dock', id: 'ide-workbench-chat-input', order: 80,
     label: () => t('chat.sendToChat'),
-  }, props => React.createElement(ChatInputBridge, props))), 'dsh-ide-workbench: composer chat bridge')
+  }, props => React.createElement(ErrorBoundary, { fallback: null },
+    React.createElement(ChatInputBridge, props),
+  ))), 'dsh-ide-workbench: composer chat bridge')
 
   // PRD-v8 ENTRY-01: the entry in the FOOTER of the left Sidebar is gone.
   //

@@ -686,10 +686,21 @@ export const CSS = `/*__DSH_FONT_CSS__*/
 .iwb-codemirror { flex: 1; min-height: 0; min-width: 0; display: flex; }
 .iwb-codemirror .cm-content, .iwb-codemirror .cm-line { user-select: text; }
 .iwb-codemirror > .cm-editor { flex: 1; min-width: 0; height: 100%; }
-.iwb-markdown-wrap { flex: 1; min-height: 0; min-width: 0; position: relative; display: flex; }
+.iwb-markdown-wrap { flex: 1; min-height: 0; min-width: 0; position: relative; display: flex; flex-direction: column; }
+.iwb-markdown-wrap > .iwb-dom-findbar { position: relative; flex: 0 0 auto; }
+/* Keep padding-top: 0 on the scroll container itself so sticky code-block
+   toolbars inside the host MarkdownText sit flush against the top edge with
+   zero bleed-through gap above them; vertical breathing room lives on the
+   inner non-scrolling wrapper (.iwb-markdown-inner). */
 .iwb-markdown {
-  flex: 1; min-width: 0; overflow: auto; padding: 22px max(24px, calc((100% - 920px) / 2)) 80px;
+  flex: 1; min-width: 0; overflow: auto; padding: 0 max(24px, calc((100% - 920px) / 2));
   font-size: 13.5px; line-height: 1.72; color: var(--iwb-fg); user-select: text;
+}
+.iwb-markdown-inner { padding: 22px 0 80px; }
+.iwb-markdown [style*="sticky"] { top: 0 !important; }
+.iwb-markdown .md-code-block > div:has(> [data-code-block-banner]) {
+  top: 0;
+  background-color: var(--iwb-bg);
 }
 .iwb-markdown img { max-width: 100%; height: auto; }
 .iwb-markdown table { border-collapse: collapse; }
@@ -882,9 +893,9 @@ export const CSS = `/*__DSH_FONT_CSS__*/
   color: var(--iwb-ink-2); font-size: 10.5px; font-weight: 500; font-family: var(--iwb-mono); white-space: nowrap;
 }
 
-/* The bottom dock is a direct child of .iwb-root, so it spans the whole
-   workbench width. Its content keeps a 44px left gutter so it never slides
-   under the tool-window stripe. */
+/* The bottom dock is a direct child of .iwb-root below .iwb-body, so it spans
+   the full workbench width flush with the left edge (it never overlaps the
+   tool-window stripe inside .iwb-body). */
 .iwb-bottom {
   position: relative; flex: 0 0 auto; display: flex; flex-direction: column; min-height: 90px;
   border-top: 1px solid var(--iwb-border); background: var(--iwb-panel);
@@ -894,7 +905,7 @@ export const CSS = `/*__DSH_FONT_CSS__*/
 }
 .iwb-bottom-resizer:hover { background: color-mix(in srgb, var(--iwb-accent) 22%, transparent); }
 .iwb-bottom-tabs {
-  height: 32px; flex: 0 0 32px; display: flex; align-items: stretch; gap: 4px; padding: 0 10px 0 48px;
+  height: 32px; flex: 0 0 32px; display: flex; align-items: stretch; gap: 4px; padding: 0 10px;
   border-bottom: 1px solid var(--iwb-border-subtle); background: var(--iwb-canvas-subtle);
 }
 .iwb-bottom-tab {
@@ -921,7 +932,7 @@ export const CSS = `/*__DSH_FONT_CSS__*/
 .iwb-bottom-tabs .iwb-dock-repo-dot {
   width: 6px; height: 6px; border-radius: 50%; corner-shape: round; flex: none; background: var(--iwb-brand);
 }
-.iwb-bottom-body { flex: 1; min-height: 0; display: flex; padding-left: 44px; }
+.iwb-bottom-body { flex: 1; min-height: 0; display: flex; padding: 0; }
 .iwb-bottom-content { flex: 1; min-width: 0; min-height: 0; display: flex; flex-direction: column; }
 .iwb-bottom-hidden { min-height: 0 !important; border-top: 0 !important; overflow: hidden; }
 .iwb-bottom-hidden .iwb-bottom-body { display: none; }
@@ -1178,7 +1189,9 @@ export const CSS = `/*__DSH_FONT_CSS__*/
   content: ''; width: 8px; height: 2px; border-radius: 1px; background: #fff;
 }
 .iwb-commit-checkbox:disabled { opacity: .42; cursor: not-allowed; }
-.iwb-groups { flex: 1; min-height: 0; overflow: auto; padding: 4px 0 10px; background: var(--iwb-bg); }
+/* Keep padding-top: 0 on .iwb-groups so sticky .iwb-group-header rows pin
+   flush to the top border without scrolled file rows peeking above them. */
+.iwb-groups { flex: 1; min-height: 0; overflow: auto; padding: 0 0 10px; background: var(--iwb-bg); }
 .iwb-group + .iwb-group { border-top: 1px solid var(--iwb-border-subtle); margin-top: 4px; padding-top: 2px; }
 .iwb-group-header {
   display: flex; align-items: center; gap: 7px; height: 28px; padding: 0 10px; color: var(--iwb-ink-2);
@@ -1447,7 +1460,7 @@ export const CSS = `/*__DSH_FONT_CSS__*/
   max-width: 340px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
 }
 .iwb-term-panes { flex: 1; min-height: 0; position: relative; background: var(--iwb-bg); }
-.iwb-term-pane { position: absolute; inset: 0; padding: 8px 6px 4px 14px; }
+.iwb-term-pane { position: absolute; inset: 0; padding: 8px 6px 4px 14px; background: var(--iwb-term-bg, var(--iwb-bg)); }
 .iwb-term-pane.iwb-hidden { visibility: hidden; pointer-events: none; }
 .iwb-term-host { width: 100%; height: 100%; }
 .iwb-term-host .xterm { height: 100%; }
@@ -1786,7 +1799,7 @@ label.iwb-settings-title { cursor: pointer; }
 .iwb-settings-footer {
   display: flex; align-items: center; gap: 12px; margin-top: 12px; padding: 8px 0 4px;
   border-top: 1px solid var(--iwb-divider);
-  position: sticky; bottom: 0; z-index: 2; background: transparent;
+  position: sticky; bottom: 0; z-index: 2; background: var(--iwb-bg);
 }
 .iwb-settings-saved { margin-left: auto; color: var(--iwb-success); font-size: var(--iwb-text-label); }
 .iwb-settings-saved-failed { color: var(--iwb-error); }
@@ -2344,11 +2357,19 @@ label.iwb-settings-title { cursor: pointer; }
 }
 .iwb-branch-caret { color: var(--iwb-muted); font-size: 9px; display: inline-flex; align-items: center; }
 .iwb-branch-popover {
-  position: fixed; z-index: 42; width: min(340px, calc(100vw - 24px)); padding: 6px; border-radius: 10px;
+  position: fixed; z-index: 42; width: min(340px, calc(100vw - 16px)); max-height: calc(100vh - 16px);
+  display: flex; flex-direction: column; overflow: hidden; padding: 6px; border-radius: 10px;
   border: 1px solid var(--iwb-border-crisp); background: var(--iwb-elevated);
   box-shadow: var(--iwb-popover-shadow);
 }
-.iwb-branch-list { max-height: 280px; overflow: auto; margin-top: 5px; }
+.iwb-branch-list {
+  flex: 1 1 auto; min-height: 0; max-height: 280px; overflow-y: auto; overscroll-behavior: contain; margin-top: 5px;
+}
+.iwb-branch-remote-tag {
+  flex: 0 0 auto; padding: 1px 5px; border-radius: var(--iwb-radius-xs);
+  border: 1px solid var(--iwb-border-subtle); background: var(--iwb-canvas-subtle);
+  color: var(--iwb-ink-3); font-size: 10px; line-height: 1.3;
+}
 .iwb-branch-row {
   display: flex; align-items: center; gap: 6px; width: 100%; min-height: 25px; padding: 0 6px;
   border-radius: 5px; text-align: left; font-size: 12px;

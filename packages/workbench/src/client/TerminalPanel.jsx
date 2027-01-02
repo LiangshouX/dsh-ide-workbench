@@ -1085,6 +1085,13 @@ export function applyTerminalTheme(terminal, theme, element = null) {
     // down - xterm ships it with a hard-coded black background.
     target.style.setProperty('--iwb-term-bg', palette.background)
     target.style.setProperty('--iwb-term-fg', palette.foreground)
+    // Propagate the resolved terminal surface up to `.iwb-term-pane` so its
+    // padding seamlessly matches the xterm canvas even on warm-tinted host themes.
+    const pane = target.closest?.('.iwb-term-pane') ?? target.parentElement?.parentElement ?? null
+    if (pane !== null && pane !== undefined && typeof pane.style?.setProperty === 'function') {
+      pane.style.setProperty('--iwb-term-bg', palette.background)
+      pane.style.setProperty('--iwb-term-fg', palette.foreground)
+    }
   }
   return palette
 }
