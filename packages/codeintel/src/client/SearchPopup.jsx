@@ -85,8 +85,8 @@ export function SearchPopup({ store, state }) {
    * the open - a search with the old value would be a full-project run the
    * user never asked for (PRD-v5 review R14).
    */
-  const [seeded, setSeeded] = useState(false)
-  const skipNextAutoRun = useRef(false)
+  const [seededGen, setSeededGen] = useState(-1)
+  const lastDispatchedKey = useRef('')
 
   /** The files that matched, in the order the host returned them. */
   const files = useMemo(() => (search.results ?? []).filter(file => (file.matches ?? []).length > 0), [search.results])
@@ -113,39 +113,48 @@ export function SearchPopup({ store, state }) {
   // (PRD-v5 review R14). The popup takes them from the live store every
   // time it opens and never keeps the values of an earlier run.
   useEffect(() => {
-    if (popup.open !== true) return
+    if (popup.open !== true) {
+      if (timer.current !== null) {
+        clearTimeout(timer.current)
+        timer.current = null
+      }
+      return
+    }
     const live = store.state?.search ?? search
-    setQuery(live.query ?? '')
-    setCaseSensitive(live.caseSensitive === true)
-    setWholeWord(live.wholeWord === true)
-    setRegexp(live.regexp === true)
-    // When opened directly by Semantic Find Usages (`semanticMode: true`) or
-    // `findUsagesText` (`textMatch: true`), the store itself already started
-    // the search for this generation — do not clobber its results 220 ms later!
-    skipNextAutoRun.current = live.semanticMode === true || live.textMatch === true
-    setSeeded(true)
+    const nextQuery = live.query ?? ''
+    const nextCase = live.caseSensitive === true
+    const nextWord = live.wholeWord === true
+    const nextReg = live.regexp === true
+    // Record the store-seeded signature for this `generation` so opening
+    // Semantic Find Usages (`semanticMode: true`), `findUsagesText`, or
+    // `openSearchPopup(seed)` never fires a duplicate/clobbering 220 ms
+    // `store.runSearch` across repeated opens of the persistent popup.
+    lastDispatchedKey.current = `${nextQuery}\u0000${nextCase}\u0000${nextWord}\u0000${nextReg}`
+    setQuery(nextQuery)
+    setCaseSensitive(nextCase)
+    setWholeWord(nextWord)
+    setRegexp(nextReg)
+    setSeededGen(generation)
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [generation, popup.open])
 
   useEffect(() => {
     if (popup.open !== true) return undefined
-    // The search waits for the seed: the value the store reset in the same
-    // tick as the open must not start a run (PRD-v5 review R14).
-    if (seeded !== true) return undefined
-    if (skipNextAutoRun.current) {
-      skipNextAutoRun.current = false
-      return undefined
-    }
+    // Wait until the seed effect for the active `generation` has committed.
+    if (seededGen !== generation) return undefined
+    const key = `${query}\u0000${caseSensitive}\u0000${wholeWord}\u0000${regexp}`
+    if (key === lastDispatchedKey.current) return undefined
     if (timer.current !== null) clearTimeout(timer.current)
     timer.current = setTimeout(() => {
       timer.current = null
+      lastDispatchedKey.current = key
       void store.runSearch(query, { caseSensitive, wholeWord, regexp, textMatch: false })
     }, query === '' ? 0 : 220)
     return () => {
       if (timer.current !== null) clearTimeout(timer.current)
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [query, caseSensitive, wholeWord, regexp, seeded, popup.open])
+  }, [query, caseSensitive, wholeWord, regexp, seededGen, generation, popup.open])
 
   if (popup.open !== true) return null
 
@@ -248,7 +257,9 @@ export function SearchPopup({ store, state }) {
       ),
       React.createElement('div', { className: 'iwb-search-popup-meta' },
         search.loading === true
-          ? t('search.searching')
+          ? (totals.matches > 0
+              ? `${t('search.searching')} · ${interpolate(t('nav.usagesCount'), { count: totals.matches })}`
+              : t('search.searching'))
           : (query === ''
             ? t('search.empty')
             : (search.error !== null

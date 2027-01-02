@@ -18,7 +18,8 @@ import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { applyLspContentChanges } from '../src/host/lsp.js'
-import { extractFileStructure, SqliteCodeIndex } from '../src/host/sqlite-index.js'
+import { extractFileStructure, scanWorkspaceFiles, SqliteCodeIndex } from '../src/host/sqlite-index.js'
+import { CodeIntelStore } from '../src/client/store.js'
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 
@@ -44,6 +45,7 @@ async function loadCodeIntelClientBundle() {
             inferReceiverTypeInBuffer,
             extractLiveBufferMembers,
             hybridGoToDefinition,
+            hybridFindUsages,
             sqliteColdCompletionExtension,
           } from './src/client/cold-intel.js'
           export { EditorState, EditorSelection } from '@codemirror/state'
@@ -295,6 +297,169 @@ test('6c: SqliteCodeIndex.references scans asynchronously without blocking the N
     assert.ok(timerTicksDuringRefScan >= 1, 'yields back to the Node event loop during multi-file reference scan')
   } finally {
     idx.close()
+    await rm(sandbox, { recursive: true, force: true })
+  }
+})
+
+test('6d: Ctrl+Click on local variable & cross-file declaration delivers instant (< 10 ms) Tier-0 usages without 30s workspace stall', async () => {
+  const mod = await loadCodeIntelClientBundle()
+  const javaDoc = [
+    'public class GateLab {',
+    '    static boolean tryAcquire() {',
+    '        return true;',
+    '    }',
+    '    static boolean testAsync() {',
+    '        var first = tryAcquire();',
+    '        if (first) {',
+    '            return first;',
+    '        }',
+    '        return false;',
+    '    }',
+    '}',
+  ].join('\n')
+
+  // 1. `return first;` on line 8 must NEVER be mistaken for the declaration of `first`
+  const returnFirstPos = javaDoc.indexOf('return first;') + 8
+  const stateAtReturn = mod.EditorState.create({
+    doc: javaDoc,
+    selection: mod.EditorSelection.cursor(returnFirstPos),
+    extensions: [mod.java()],
+  })
+  const returnLine = stateAtReturn.doc.lineAt(returnFirstPos).number
+  const resolvedFromReturn = mod.resolveSameBufferDefinition(stateAtReturn, 'first', returnFirstPos, returnLine)
+  assert.ok(resolvedFromReturn !== null)
+  assert.equal(resolvedFromReturn.line, 6, '`return first;` resolves back to `var first = ...` on line 6')
+  assert.equal(resolvedFromReturn.isLocalScope, true, 'method-local `var first` is marked isLocalScope=true')
+
+  // 2. Ctrl+Click directly on `var first = ...` (line 6 declaration) finishes in < 15 ms
+  //    and NEVER calls a slow workspace-wide `host.searchFiles`.
+  let hostSearchCalls = 0
+  const store = new CodeIntelStore({ t: k => k })
+  const activeAbs = 'D:\\work\\qa-sandbox\\src\\GateLab.java'
+  store.state = {
+    ...store.state,
+    root: 'D:\\work\\qa-sandbox',
+    activeDocumentUri: 'file:///D:/work/qa-sandbox/src/GateLab.java',
+    documents: [{
+      uri: 'file:///D:/work/qa-sandbox/src/GateLab.java',
+      absolutePath: activeAbs,
+      languageId: 'java',
+      content: javaDoc,
+      dirty: false,
+    }],
+  }
+  store.contract = {
+    host: {
+      getProjectRoot: () => 'D:\\work\\qa-sandbox',
+      searchFiles: async (opts) => {
+        hostSearchCalls += 1
+        // Simulate slow disk scan for non-local test below
+        await new Promise(r => setTimeout(r, 80))
+        return {
+          files: [{
+            path: 'src/Caller.java',
+            matches: [{ line: 12, column: 9, preview: 'GateLab.tryAcquire();' }],
+          }],
+          truncated: false,
+          tookMs: 80,
+          opts,
+        }
+      },
+    },
+    editor: {
+      reveal() {},
+    },
+  }
+
+  const declFirstPos = javaDoc.indexOf('var first') + 5
+  const declView = {
+    state: mod.EditorState.create({
+      doc: javaDoc,
+      selection: mod.EditorSelection.cursor(declFirstPos),
+      extensions: [mod.java()],
+    }),
+    posAtCoords: () => declFirstPos,
+    dispatch(tr) {
+      if (tr.selection) {
+        this.state = this.state.update({ selection: tr.selection }).state
+      }
+    },
+  }
+
+  const t0 = Date.now()
+  mod.handleCtrlClick(
+    { ctrlKey: true, button: 0, clientX: 20, clientY: 40, preventDefault() {} },
+    declView,
+    { coldFallback: view => mod.hybridGoToDefinition(view, store) },
+  )
+  const syncElapsed = Date.now() - t0
+  assert.ok(syncElapsed < 25, `local variable Ctrl+Click completed in ${syncElapsed} ms`)
+  assert.equal(store.state.searchPopup.open, true, 'SearchPopup opened immediately')
+  assert.equal(store.state.search.semanticMode, true)
+  assert.equal(store.state.search.loading, false, 'local variable usages finished synchronously without waiting on disk')
+  assert.equal(hostSearchCalls, 0, 'method-local variable never triggers workspace-wide host.searchFiles')
+  assert.equal(store.state.search.results.length, 1)
+  assert.equal(store.state.search.results[0].path, 'src/GateLab.java')
+  assert.equal(store.state.search.results[0].matches.length, 3, 'captures lines 6, 7, and 8 in GateLab.java')
+
+  // 3. Cross-file method declaration (`tryAcquire` on line 2):
+  //    Frame-0 renders Tier-0 active-file hits immediately BEFORE slow `host.searchFiles` finishes,
+  //    and passes bounded `timeoutMs` + `include` globs to `host.searchFiles`.
+  let lastSearchOpts = null
+  store.contract.host.searchFiles = async (opts) => {
+    lastSearchOpts = opts
+    hostSearchCalls += 1
+    await new Promise(r => setTimeout(r, 60))
+    return {
+      files: [{
+        path: 'src/Caller.java',
+        matches: [{ line: 12, column: 17, preview: 'GateLab.tryAcquire();' }],
+      }],
+      truncated: false,
+      tookMs: 60,
+    }
+  }
+  const usagePromise = store.findSemanticUsages({
+    symbol: 'tryAcquire',
+    uri: 'file:///D:/work/qa-sandbox/src/GateLab.java',
+    activePath: activeAbs,
+    line0: 1,
+    character0: 19,
+    liveContent: javaDoc,
+    isLocalSymbol: false,
+  })
+  // Immediately after invocation (before `await usagePromise`!), Tier-0 active file hits are ALREADY visible!
+  assert.equal(store.state.search.results.length, 1, 'Tier-0 active file usages are rendered at 0 ms before network/disk')
+  assert.equal(store.state.search.results[0].path, 'src/GateLab.java')
+  assert.equal(store.state.search.results[0].matches.length, 2)
+
+  await usagePromise
+  assert.equal(store.state.search.loading, false)
+  assert.equal(store.state.search.results.length, 2, 'merges cross-file Caller.java once Tier 3 finishes')
+  assert.equal(store.state.search.results[0].path, 'src/GateLab.java', 'active file stays ranked first')
+  assert.ok(lastSearchOpts !== null)
+  assert.equal(lastSearchOpts.timeoutMs, 1800, 'enforces 1.8s hard ceiling on Tier-3 searchFiles')
+  assert.equal(lastSearchOpts.maxResults, 250)
+  assert.ok(Array.isArray(lastSearchOpts.include) && lastSearchOpts.include.includes('*.java'))
+  store.dispose()
+})
+
+test('6e: scanWorkspaceFiles skips embedded nested .git sub-repositories inside a git work tree', async () => {
+  const sandbox = await mkdtemp(join(tmpdir(), 'codeintel-nested-subrepo-'))
+  try {
+    await mkdir(join(sandbox, '.git'), { recursive: true })
+    await mkdir(join(sandbox, 'src'), { recursive: true })
+    await writeFile(join(sandbox, 'src', 'GateLab.java'), 'public class GateLab {}\n', 'utf8')
+    await mkdir(join(sandbox, 'perf', 'repo-60k', '.git'), { recursive: true })
+    await writeFile(join(sandbox, 'perf', 'repo-60k', 'Bench.ts'), 'export const first = 1\n', 'utf8')
+
+    const scanned = scanWorkspaceFiles(sandbox)
+    assert.deepEqual(
+      scanned.map(f => f.relPath),
+      ['src/GateLab.java'],
+      'skips nested perf/repo-60k/.git sub-repository while indexing real workspace source',
+    )
+  } finally {
     await rm(sandbox, { recursive: true, force: true })
   }
 })

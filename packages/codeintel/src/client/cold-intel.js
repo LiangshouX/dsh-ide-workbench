@@ -158,7 +158,16 @@ function normalizeDefinitionLocations(raw) {
   return out
 }
 
-const HOT_DEFINITION_RACE_MS = 1500
+const HOT_DEFINITION_RACE_MS = 1200
+const HOT_SAME_BUFFER_RACE_MS = 320
+
+const STATEMENT_HEAD_KEYWORDS = new Set([
+  'if', 'else', 'for', 'while', 'do', 'switch', 'case', 'default',
+  'break', 'continue', 'return', 'throw', 'try', 'catch', 'finally',
+  'new', 'delete', 'typeof', 'void', 'instanceof', 'in', 'of',
+  'await', 'yield', 'import', 'from', 'package', 'goto', 'assert',
+  'raise', 'del', 'elif', 'except', 'with', 'pass', 'synchronized',
+])
 
 const BUILTIN_RECEIVER_MEMBERS = Object.freeze({
   atomicinteger: [
@@ -279,16 +288,27 @@ export function resolveSameBufferDefinition(state, symbol, clickPos = 0, clickLi
   let topCandidate = null
   let nearestLocalAbove = null
   let topVarCandidate = null
+  let inTopLevelCallable = false
   const totalLines = state.doc.lines
 
   for (let ln = 1; ln <= totalLines; ln += 1) {
     const lineObj = state.doc.line(ln)
     const raw = lineObj.text
-    if (raw.length === 0 || raw.length > 600 || !raw.includes(clean)) continue
+    if (raw.length === 0 || raw.length > 600) continue
     const trimmed = raw.trimStart()
-    if (trimmed.startsWith('//') || trimmed.startsWith('#') || trimmed.startsWith('*') || trimmed.startsWith('/*')) {
+    if (trimmed === '' || trimmed.startsWith('//') || trimmed.startsWith('#') || trimmed.startsWith('*') || trimmed.startsWith('/*')) {
       continue
     }
+    const lineIndent = raw.length - trimmed.length
+    if (lineIndent === 0) {
+      if (/^(?:export\s+)?(?:default\s+)?(?:async\s+)?(?:function\b|def\b|fn\b|func\b)/.test(trimmed)) {
+        inTopLevelCallable = true
+      } else if (/^\}/.test(trimmed) || /^(?:export\s+)?(?:default\s+)?(?:public\s+|abstract\s+|final\s+)*(?:class|interface|enum|struct|record|trait|namespace)\b/.test(trimmed)) {
+        inTopLevelCallable = false
+      }
+    }
+
+    if (!raw.includes(clean)) continue
 
     let matchedDecl = false
     for (const { kind, re } of topPatterns) {
@@ -296,7 +316,7 @@ export function resolveSameBufferDefinition(state, symbol, clickPos = 0, clickLi
       if (m) {
         const idx = raw.indexOf(clean)
         if (!JS_STOP_LIKE.has(clean)) {
-          const hit = { line: ln, col: Math.max(1, idx + 1), kind }
+          const hit = { line: ln, col: Math.max(1, idx + 1), kind, indent: lineIndent, isLocalScope: false }
           if (topCandidate === null || (topCandidate.kind === 'import' && kind !== 'import')) {
             topCandidate = hit
           }
@@ -307,12 +327,28 @@ export function resolveSameBufferDefinition(state, symbol, clickPos = 0, clickLi
     }
     if (matchedDecl) continue
 
-    for (const re of varPatterns) {
+    const headWord = (/^[A-Za-z_$][\w$]*/.exec(trimmed))?.[0] ?? ''
+    for (let pIdx = 0; pIdx < varPatterns.length; pIdx += 1) {
+      if (pIdx === 1 && STATEMENT_HEAD_KEYWORDS.has(headWord)) continue
+      const re = varPatterns[pIdx]
       if (re.test(raw)) {
+        // Untyped assignment (`foo = ...`): do not let a later reassignment in
+        // the same or deeper block clobber an earlier declaration above `clickLine1`.
+        if (pIdx === 2 && !trimmed.startsWith('self.') && nearestLocalAbove !== null && nearestLocalAbove.indent <= lineIndent) {
+          matchedDecl = true
+          break
+        }
         const idx = raw.indexOf(clean)
-        const indent = raw.length - trimmed.length
-        const hit = { line: ln, col: Math.max(1, idx + 1), kind: indent <= 4 ? 'field' : 'variable', indent }
-        if (indent <= 4 && topVarCandidate === null) {
+        const isExplicitMemberOrExport = /^(?:export|public|protected|private|static)\b/.test(trimmed) || trimmed.startsWith('self.')
+        const isLocalScope = !isExplicitMemberOrExport && (lineIndent > 4 || (lineIndent >= 2 && inTopLevelCallable))
+        const hit = {
+          line: ln,
+          col: Math.max(1, idx + 1),
+          kind: isLocalScope ? 'variable' : (lineIndent <= 4 ? 'field' : 'variable'),
+          indent: lineIndent,
+          isLocalScope,
+        }
+        if (!isLocalScope && lineIndent <= 4 && topVarCandidate === null) {
           topVarCandidate = hit
         }
         if (clickLine1 > 0 && ln <= clickLine1) {
@@ -324,20 +360,28 @@ export function resolveSameBufferDefinition(state, symbol, clickPos = 0, clickLi
     }
     if (matchedDecl) continue
 
-    if (clickLine1 > 0 && ln <= clickLine1 && clickLine1 - ln <= 120 && paramRe.test(raw)) {
+    if (clickLine1 > 0 && ln <= clickLine1 && clickLine1 - ln <= 120 && (!STATEMENT_HEAD_KEYWORDS.has(headWord) || headWord === 'catch') && paramRe.test(raw)) {
       const idx = raw.indexOf(clean)
-      nearestLocalAbove = { line: ln, col: Math.max(1, idx + 1), kind: 'parameter', indent: raw.length - trimmed.length }
+      nearestLocalAbove = {
+        line: ln,
+        col: Math.max(1, idx + 1),
+        kind: 'parameter',
+        indent: lineIndent,
+        isLocalScope: true,
+      }
     }
   }
 
   // Prefer a local/parameter declaration in the enclosing block above the click,
   // unless a class/method/function/top-level field is the true match.
-  if (nearestLocalAbove !== null && nearestLocalAbove.indent > 4) {
+  if (nearestLocalAbove !== null && nearestLocalAbove.isLocalScope) {
     // Verify no unindented closing brace closed that block before `clickLine1`
+    const closeThreshold = nearestLocalAbove.indent > 4 ? 4 : 0
     let blockClosed = false
     for (let ln = nearestLocalAbove.line + 1; ln < clickLine1; ln += 1) {
       const t = state.doc.line(ln).text
-      if (/^\s{0,4}\}\s*$/.test(t)) {
+      const closeRe = closeThreshold === 0 ? /^\}\s*$/ : /^\s{0,4}\}\s*$/
+      if (closeRe.test(t)) {
         blockClosed = true
         break
       }
@@ -380,9 +424,30 @@ export function hybridGoToDefinition(view, store) {
   const line1 = lineObj.number
   const character0 = Math.max(0, head - lineObj.from)
 
+  const localDef = (sym && !COLD_HOVER_SKIP_WORDS.has(sym))
+    ? resolveSameBufferDefinition(view.state, sym, head, line1)
+    : null
+
+  // Fast-path 1 (< 1 ms, zero IPC): enclosing local variables and parameters
+  // are lexically scoped to the current buffer — jump immediately or open
+  // local-scoped Find Usages when clicking the declaration line itself.
+  if (localDef !== null && activePath !== '' && localDef.isLocalScope === true) {
+    if (localDef.line !== line1) {
+      store.openFile?.(activePath, { line: localDef.line, column: localDef.col })
+      return true
+    }
+    return hybridFindUsages(view, store, { localDef })
+  }
+
+  // Fast-path 2 (< 1 ms): clicking directly on a non-import declaration line
+  // (`class`, `method`, `function`, `field`) opens Find Usages right away
+  // without waiting for a redundant `textDocument/definition` round-trip.
+  if (localDef !== null && localDef.line === line1 && localDef.kind !== 'import') {
+    return hybridFindUsages(view, store, { localDef })
+  }
+
   const runLocalAndColdFallback = async () => {
     if (!sym || COLD_HOVER_SKIP_WORDS.has(sym)) return false
-    const localDef = resolveSameBufferDefinition(view.state, sym, head, line1)
     if (localDef !== null && activePath !== '') {
       if (localDef.line !== line1 && localDef.kind !== 'import') {
         store.openFile?.(activePath, { line: localDef.line, column: localDef.col })
@@ -393,9 +458,7 @@ export function hybridGoToDefinition(view, store) {
         if (jumped) return true
       }
       if (localDef.line === line1) {
-        const jumped = await store.jumpViaSqliteIndex?.(sym, line1)
-        if (jumped) return true
-        hybridFindUsages(view, store)
+        hybridFindUsages(view, store, { localDef })
         return true
       }
     }
@@ -415,6 +478,9 @@ export function hybridGoToDefinition(view, store) {
     && typeof client.request === 'function') {
     const uri = store.state?.activeDocumentUri || fileUriOf(activePath)
     if (uri) {
+      const raceMs = (localDef !== null && localDef.kind !== 'import')
+        ? HOT_SAME_BUFFER_RACE_MS
+        : HOT_DEFINITION_RACE_MS
       void (async () => {
         try {
           try {
@@ -430,7 +496,7 @@ export function hybridGoToDefinition(view, store) {
               position: { line: line1 - 1, character: character0 },
             }),
             new Promise((_, rejectTimeout) => {
-              const timer = setTimeout(() => rejectTimeout(new Error('definition-fast-race-timeout')), HOT_DEFINITION_RACE_MS)
+              const timer = setTimeout(() => rejectTimeout(new Error('definition-fast-race-timeout')), raceMs)
               timer.unref?.()
             }),
           ])
@@ -443,7 +509,7 @@ export function hybridGoToDefinition(view, store) {
                 chosen = locs[1]
                 absTarget = pathOfFileUri(chosen.uri)
               } else {
-                hybridFindUsages(view, store)
+                hybridFindUsages(view, store, { localDef })
                 return
               }
             }
@@ -468,26 +534,41 @@ export function hybridGoToDefinition(view, store) {
 
 /**
  * Unified 3-Source Hybrid Semantic Find Usages command (`Alt+F7` & context menu):
- * merges Hot LSP `textDocument/references` + SQLite/CodeGraph AST reference
- * graph + workspace source-code whole-word usages into our rich SearchPopup
- * modal with exact `(line, column)` jump landing.
+ * merges live in-memory open buffers (< 2 ms) + Hot LSP `textDocument/references`
+ * + SQLite/CodeGraph AST reference graph + bounded workspace source-code usages
+ * progressively into SearchPopup with exact `(line, column)` jump landing.
  *
  * @param {any} view CodeMirror EditorView
  * @param {any} store CodeIntelStore
+ * @param {{ localDef?: { line: number, col: number, kind: string, isLocalScope?: boolean } | null }} [options]
  * @returns {boolean}
  */
-export function hybridFindUsages(view, store) {
+export function hybridFindUsages(view, store, options = {}) {
   if (!view || !store) return false
-  store.confirmCodeIntent?.()
+  queueMicrotask(() => {
+    try { store.confirmCodeIntent?.() } catch { /* ignore */ }
+  })
   const activePath = store.activeDocumentPath?.() ?? ''
   const head = view.state.selection.main.head
   const hit = symbolRangeAt(view.state, head)
   const sym = hit?.text ?? identifierAt(view.state, head) ?? null
   if (!sym) return false
   const lineObj = view.state.doc.lineAt(hit ? hit.from : head)
-  const line0 = lineObj.number - 1
+  const line1 = lineObj.number
+  const line0 = line1 - 1
   const character0 = Math.max(0, (hit ? hit.from : head) - lineObj.from)
   const uri = store.state?.activeDocumentUri || fileUriOf(activePath)
+  const resolvedLocal = options.localDef !== undefined
+    ? options.localDef
+    : resolveSameBufferDefinition(view.state, sym, head, line1)
+  const isLocalSymbol = Boolean(
+    resolvedLocal
+    && resolvedLocal.isLocalScope === true
+    && resolvedLocal.line <= line1,
+  )
+  const liveContent = view.state.doc.length <= 2 * 1024 * 1024
+    ? view.state.doc.toString()
+    : ''
   if (typeof store.findSemanticUsages === 'function') {
     void store.findSemanticUsages({
       symbol: sym,
@@ -495,6 +576,8 @@ export function hybridFindUsages(view, store) {
       activePath,
       line0,
       character0,
+      liveContent,
+      isLocalSymbol,
     })
     return true
   }

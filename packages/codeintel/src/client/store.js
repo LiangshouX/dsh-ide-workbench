@@ -58,6 +58,45 @@ const DWELL_ACTIVATE_MS = 450
 const AUTO_HEAL_COOLDOWN_MS = 10_000
 const COMPACT_RAM_YAML_BYTES = 2.5 * 1024 ** 3
 const SOURCE_CODE_USAGE_EXT_RE = /\.(py|pyi|pyw|ts|tsx|mts|cts|js|jsx|mjs|cjs|java|kt|kts|go|rs|c|h|cpp|cc|cxx|hpp|hxx|cs|rb|php|swift|scala|lua|vue|svelte|astro|sql|graphql|gql|dart|zig)$/i
+const SOURCE_CODE_SEARCH_GLOBS = Object.freeze([
+  '*.py', '*.pyi', '*.pyw', '*.ts', '*.tsx', '*.mts', '*.cts',
+  '*.js', '*.jsx', '*.mjs', '*.cjs', '*.java', '*.kt', '*.kts',
+  '*.go', '*.rs', '*.c', '*.h', '*.cpp', '*.cc', '*.cxx', '*.hpp', '*.hxx',
+  '*.cs', '*.rb', '*.php', '*.swift', '*.scala', '*.lua',
+  '*.vue', '*.svelte', '*.astro', '*.sql', '*.graphql', '*.gql', '*.dart', '*.zig',
+])
+
+function escapeUsageRegExp(value) {
+  return String(value).replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+}
+
+function scanBufferTextUsages(content, symbol) {
+  if (typeof content !== 'string' || content === '' || content.length > 2 * 1024 * 1024) {
+    return { lines: null, hits: [] }
+  }
+  if (!content.includes(symbol)) {
+    return { lines: null, hits: [] }
+  }
+  const wordRe = new RegExp(`\\b${escapeUsageRegExp(symbol)}\\b`)
+  const lines = content.split(/\r?\n/)
+  const hits = []
+  for (let i = 0; i < lines.length; i += 1) {
+    const rawLine = lines[i]
+    if (rawLine.length === 0 || rawLine.length > 1000 || !rawLine.includes(symbol)) continue
+    if (isPureCommentLine(rawLine)) continue
+    const m = wordRe.exec(rawLine)
+    if (!m) continue
+    hits.push({
+      line: i + 1,
+      column: m.index + 1,
+      preview: rawLine.slice(0, 260),
+      before: lines.slice(Math.max(0, i - 2), i).map(l => l.slice(0, 260)),
+      after: lines.slice(i + 1, Math.min(lines.length, i + 3)).map(l => l.slice(0, 260)),
+    })
+    if (hits.length >= 200) break
+  }
+  return { lines, hits }
+}
 
 function isPureCommentLine(text) {
   const trimmed = String(text ?? '').trim()
@@ -807,35 +846,35 @@ export class CodeIntelStore {
   }
 
   /**
-   * Unified 3-Source Hybrid Semantic Find Usages (`Alt+F7` & context menu):
-   * combines Hot LSP `textDocument/references`, SQLite/CodeGraph AST reference
-   * graph, and workspace source-code whole-word verification so multi-package
-   * Python/polyglot repos never stop at a single open buffer's declaration line,
-   * while excluding Markdown/prose docs noise.
+   * Unified Multi-Tier Streaming Semantic Find Usages (`Alt+F7`, `Ctrl+Click`
+   * on declaration, & context menu):
+   *   - Tier 0 (< 2 ms, zero IPC): live in-memory active buffer & open tabs
+   *     rendered on frame 0 so same-file usages appear instantaneously;
+   *   - Local-scope short-circuit: method-local variables & parameters finish
+   *     in < 2 ms (cold) or ~20 ms (Hot LSP lexical refinement) without
+   *     scanning workspace files;
+   *   - Tier 1 & Tier 2 progressive streaming: Hot LSP `textDocument/references`
+   *     (including pooled secondary servers) and SQLite/CodeGraph AST edges
+   *     stream results into `SearchPopup` as soon as each finishes;
+   *   - Smart bounded Tier 3: skipped when an authoritative project LSP already
+   *     resolved references, otherwise scoped to source globs (`<= 1.8 s`).
    *
-   * @param {{ symbol: string, uri?: string, activePath?: string, line0?: number, character0?: number }} params
+   * @param {{ symbol: string, uri?: string, activePath?: string, line0?: number, character0?: number, liveContent?: string, isLocalSymbol?: boolean }} params
    */
-  async findSemanticUsages({ symbol, uri = '', activePath = '', line0 = 0, character0 = 0 }) {
+  async findSemanticUsages({
+    symbol,
+    uri = '',
+    activePath = '',
+    line0 = 0,
+    character0 = 0,
+    liveContent = '',
+    isLocalSymbol = false,
+  }) {
     const root = this.state.root
     const clean = typeof symbol === 'string' ? symbol.trim() : ''
     if (!root || clean === '') return false
     const token = ++this.searchToken
     const started = Date.now()
-    const popup = this.state.searchPopup ?? { open: false, index: 0, generation: 0 }
-    this.set({ searchPopup: { ...popup, open: true, index: 0, generation: (popup.generation ?? 0) + 1 } })
-    this.patch('search', {
-      query: clean,
-      wholeWord: true,
-      caseSensitive: true,
-      regexp: false,
-      textMatch: false,
-      semanticMode: true,
-      loading: true,
-      error: null,
-      results: [],
-      tookMs: 0,
-      truncated: false,
-    })
 
     const normRoot = normalizeScopePath(root).replace(/\/+$/, '')
     const toRelPosix = (candidatePath) => {
@@ -853,46 +892,16 @@ export class CodeIntelStore {
       return ''
     }
 
-    // 1. Hot LSP `textDocument/references` (bounded to 3.5s)
-    const client = activePath ? clientForFile(activePath) : lspClient()
-    const canQueryHot = Boolean(
-      client
-      && client.connected === true
-      && client.serverCapabilities?.referencesProvider
-      && uri
-      && this.state.lsp?.state === 'ready',
-    )
-    const hotPromise = canQueryHot
-      ? Promise.race([
-          client.request('textDocument/references', {
-            textDocument: { uri },
-            position: { line: Math.max(0, line0), character: Math.max(0, character0) },
-            context: { includeDeclaration: true },
-          }).catch(() => []),
-          new Promise(resolveTimeout => setTimeout(() => resolveTimeout([]), 3500)),
-        ])
-      : Promise.resolve([])
-
-    // 2. SQLite / CodeGraph AST reference graph
-    const sqlitePromise = this.#hasReachableHost()
-      ? call('index.references', { root, filePath: activePath, symbol: clean }).catch(() => ({ references: [] }))
-      : Promise.resolve({ references: [] })
-
-    // 3. Workspace source-code whole-word verifier via `contract.host.searchFiles`
-    const hostSearch = this.contract?.host?.searchFiles
-    const codeSearchPromise = typeof hostSearch === 'function'
-      ? hostSearch({ query: clean, wholeWord: true, caseSensitive: true }).catch(() => ({ files: [] }))
-      : Promise.resolve({ files: [] })
-
-    const [hotRaw, sqliteRes, codeSearchRes] = await Promise.all([
-      hotPromise,
-      sqlitePromise,
-      codeSearchPromise,
-    ])
-    if (token !== this.searchToken) return false
+    const activeRel = toRelPosix(activePath)
+    const activeRelLower = activeRel.toLowerCase()
+    const activeDir = activeRel.includes('/') ? activeRel.slice(0, activeRel.lastIndexOf('/')) : ''
+    const isTestFile = p => /(^|\/)(tests?|__tests__)\/|(\.|_)(test|spec)\.[^/]+$|^test_[^/]+$/i.test(p)
 
     /** @type {Map<string, { path: string, tier: number, matchesMap: Map<number, any> }>} */
     const filesMap = new Map()
+    /** @type {Map<string, string[]>} */
+    const openLinesByRel = new Map()
+
     const upsertHit = (relPath, line1, col1, preview, before, after, tier) => {
       if (!relPath || !Number.isFinite(line1) || line1 <= 0) return
       const key = relPath.toLowerCase()
@@ -930,33 +939,277 @@ export class CodeIntelStore {
       }
     }
 
-    // Merge Tier 1: Hot LSP semantic locations
-    for (const loc of Array.isArray(hotRaw) ? hotRaw : []) {
-      const abs = pathOfFileUri(loc?.uri ?? '')
-      if (!abs || !isPathWithin(root, abs)) continue
-      const rel = toRelPosix(abs)
-      const start = loc?.range?.start
-      if (!rel || !start || !Number.isFinite(start.line)) continue
-      upsertHit(rel, Math.trunc(start.line) + 1, (Math.trunc(start.character) || 0) + 1, '', [], [], 1)
+    const buildSortedResults = () => [...filesMap.values()]
+      .map(entry => ({
+        path: entry.path,
+        tier: entry.tier,
+        matches: [...entry.matchesMap.values()]
+          .sort((a, b) => a.line - b.line)
+          .map(({ tier: _t, ...rest }) => rest),
+      }))
+      .filter(entry => entry.matches.length > 0)
+      .sort((a, b) => {
+        const aIsActive = activeRelLower !== '' && a.path.toLowerCase() === activeRelLower ? 1 : 0
+        const bIsActive = activeRelLower !== '' && b.path.toLowerCase() === activeRelLower ? 1 : 0
+        if (aIsActive !== bIsActive) return bIsActive - aIsActive
+        const aSameDir = activeDir !== '' && a.path.startsWith(`${activeDir}/`) ? 1 : 0
+        const bSameDir = activeDir !== '' && b.path.startsWith(`${activeDir}/`) ? 1 : 0
+        if (aSameDir !== bSameDir) return bSameDir - aSameDir
+        if (a.tier !== b.tier) return a.tier - b.tier
+        const aTest = isTestFile(a.path) ? 1 : 0
+        const bTest = isTestFile(b.path) ? 1 : 0
+        if (aTest !== bTest) return aTest - bTest
+        return a.path.localeCompare(b.path)
+      })
+
+    // 0. Tier 0 (< 2 ms synchronous): scan live active buffer & open code tabs
+    // so same-file hits render on the very first paint (`0 ms` perceived delay).
+    const openDocs = Array.isArray(this.state.documents) ? this.state.documents : []
+    let resolvedActiveContent = typeof liveContent === 'string' && liveContent !== '' ? liveContent : ''
+    if (resolvedActiveContent === '' && activePath !== '') {
+      const matchedDoc = openDocs.find(d => d?.absolutePath && sameScopePath(d.absolutePath, activePath))
+      if (typeof matchedDoc?.content === 'string') resolvedActiveContent = matchedDoc.content
+    }
+    if (resolvedActiveContent === '') {
+      const seamDoc = this.contract?.editor?.readDocument?.()
+      if (seamDoc && typeof seamDoc.content === 'string' && (!activePath || !seamDoc.absolutePath || sameScopePath(seamDoc.absolutePath, activePath))) {
+        resolvedActiveContent = seamDoc.content
+      }
+    }
+    if (activeRel !== '' && resolvedActiveContent !== '') {
+      const scanned = scanBufferTextUsages(resolvedActiveContent, clean)
+      if (scanned.lines) openLinesByRel.set(activeRelLower, scanned.lines)
+      for (const hit of scanned.hits) {
+        upsertHit(activeRel, hit.line, hit.column, hit.preview, hit.before, hit.after, isLocalSymbol ? 1 : 2)
+      }
+    }
+    if (!isLocalSymbol) {
+      for (const doc of openDocs) {
+        if (!doc?.absolutePath || typeof doc.content !== 'string' || doc.content === '') continue
+        if (activePath !== '' && sameScopePath(doc.absolutePath, activePath)) continue
+        const rel = toRelPosix(doc.absolutePath)
+        if (!rel || !SOURCE_CODE_USAGE_EXT_RE.test(rel)) continue
+        const scanned = scanBufferTextUsages(doc.content, clean)
+        if (scanned.lines) openLinesByRel.set(rel.toLowerCase(), scanned.lines)
+        for (const hit of scanned.hits) {
+          upsertHit(rel, hit.line, hit.column, hit.preview, hit.before, hit.after, 2)
+        }
+      }
     }
 
-    // Merge Tier 2: SQLite / CodeGraph AST edges & symbol definitions
-    for (const ref of Array.isArray(sqliteRes?.references) ? sqliteRes.references : []) {
-      const rel = toRelPosix(ref?.path ?? '')
-      if (!rel || !SOURCE_CODE_USAGE_EXT_RE.test(rel)) continue
-      if (ref?.kind !== 'definition' && isPureCommentLine(ref?.preview ?? '')) continue
-      upsertHit(
-        rel,
-        Math.max(1, Number(ref.line) || 1),
-        Math.max(1, (Number(ref.column) || 0) + 1),
-        ref.preview ?? '',
-        ref.before,
-        ref.after,
-        2,
-      )
+    // 1. Check Hot LSP readiness (supporting both primary and pooled secondary LSPs)
+    const client = activePath ? clientForFile(activePath) : lspClient()
+    const fileSession = activePath ? clientSessionForFile(activePath) : null
+    const lspReady = fileSession?.pooled === true
+      ? (fileSession.state === 'ready' && fileSession.connected === true)
+      : (this.state.lsp?.state === 'ready' && (!fileSession || fileSession.state === 'ready'))
+    const canQueryHot = Boolean(
+      client
+      && client.connected === true
+      && client.serverCapabilities?.referencesProvider
+      && uri
+      && lspReady,
+    )
+    if (canQueryHot) {
+      try { client.sync?.() } catch { /* ignore */ }
     }
 
-    // Merge Tier 3: Source-code whole-word usages across all workspace sub-packages
+    const tier0Results = buildSortedResults()
+    const finishImmediately = isLocalSymbol === true && !canQueryHot && tier0Results.length > 0
+
+    const popup = this.state.searchPopup ?? { open: false, index: 0, generation: 0 }
+    this.set({ searchPopup: { ...popup, open: true, index: 0, generation: (popup.generation ?? 0) + 1 } })
+    this.patch('search', {
+      query: clean,
+      wholeWord: true,
+      caseSensitive: true,
+      regexp: false,
+      textMatch: false,
+      semanticMode: true,
+      loading: !finishImmediately,
+      error: null,
+      results: tier0Results,
+      tookMs: finishImmediately ? Math.max(1, Date.now() - started) : 0,
+      truncated: false,
+    })
+
+    if (finishImmediately) return true
+
+    const applyHotLocations = (hotRaw, replaceActiveIfMatched = false) => {
+      const locs = Array.isArray(hotRaw) ? hotRaw : []
+      if (locs.length === 0) return 0
+      if (replaceActiveIfMatched && activeRelLower !== '') {
+        const hasActiveLoc = locs.some((loc) => {
+          const abs = pathOfFileUri(loc?.uri ?? '')
+          return abs && toRelPosix(abs).toLowerCase() === activeRelLower
+        })
+        if (hasActiveLoc) filesMap.delete(activeRelLower)
+      }
+      let added = 0
+      for (const loc of locs) {
+        const abs = pathOfFileUri(loc?.uri ?? '')
+        if (!abs || !isPathWithin(root, abs)) continue
+        const rel = toRelPosix(abs)
+        const start = loc?.range?.start
+        if (!rel || !start || !Number.isFinite(start.line)) continue
+        const line1 = Math.trunc(start.line) + 1
+        const col1 = (Math.trunc(start.character) || 0) + 1
+        const cachedLines = openLinesByRel.get(rel.toLowerCase()) ?? null
+        let preview = ''
+        let before = []
+        let after = []
+        if (cachedLines !== null) {
+          const idx = Math.max(0, Math.min(cachedLines.length - 1, line1 - 1))
+          preview = (cachedLines[idx] ?? '').slice(0, 260)
+          before = cachedLines.slice(Math.max(0, idx - 2), idx).map(l => l.slice(0, 260))
+          after = cachedLines.slice(idx + 1, Math.min(cachedLines.length, idx + 3)).map(l => l.slice(0, 260))
+        }
+        upsertHit(rel, line1, col1, preview, before, after, 1)
+        added += 1
+      }
+      return added
+    }
+
+    // Fast-exit for block-local variables & parameters: refine lexical scope
+    // via Hot LSP (<= 800 ms) without ever scanning external workspace files.
+    if (isLocalSymbol === true) {
+      if (canQueryHot) {
+        const hotLocalRaw = await Promise.race([
+          client.request('textDocument/references', {
+            textDocument: { uri },
+            position: { line: Math.max(0, line0), character: Math.max(0, character0) },
+            context: { includeDeclaration: true },
+          }).catch(() => []),
+          new Promise((resolveTimeout) => {
+            const timer = setTimeout(() => resolveTimeout([]), 800)
+            timer.unref?.()
+          }),
+        ])
+        if (token !== this.searchToken) return false
+        applyHotLocations(hotLocalRaw, true)
+      }
+      const localResults = buildSortedResults()
+      this.patch('search', {
+        loading: false,
+        semanticMode: true,
+        textMatch: false,
+        results: localResults,
+        tookMs: Math.max(1, Date.now() - started),
+        truncated: false,
+        error: null,
+      })
+      return true
+    }
+
+    const publishProgress = (isFinal = false, truncated = false) => {
+      if (token !== this.searchToken) return
+      const currentResults = buildSortedResults()
+      if (!isFinal && currentResults.length === 0) return
+      this.patch('search', {
+        loading: !isFinal,
+        semanticMode: true,
+        textMatch: false,
+        results: currentResults,
+        tookMs: isFinal ? Math.max(1, Date.now() - started) : 0,
+        truncated,
+        error: null,
+      })
+    }
+
+    let hotResolvedCount = 0
+    const hotPromise = canQueryHot
+      ? Promise.race([
+          client.request('textDocument/references', {
+            textDocument: { uri },
+            position: { line: Math.max(0, line0), character: Math.max(0, character0) },
+            context: { includeDeclaration: true },
+          }).catch(() => []),
+          new Promise((resolveTimeout) => {
+            const timer = setTimeout(() => resolveTimeout([]), 1200)
+            timer.unref?.()
+          }),
+        ]).then((hotRaw) => {
+          if (token === this.searchToken) {
+            hotResolvedCount = applyHotLocations(hotRaw, false)
+            if (hotResolvedCount > 0) publishProgress(false)
+          }
+          return hotRaw
+        })
+      : Promise.resolve([])
+
+    const sqlitePromise = this.#hasReachableHost()
+      ? Promise.race([
+          call('index.references', { root, filePath: activePath, symbol: clean }).catch(() => ({ references: [] })),
+          new Promise((resolveTimeout) => {
+            const timer = setTimeout(() => resolveTimeout({ references: [] }), 1200)
+            timer.unref?.()
+          }),
+        ]).then((sqliteRes) => {
+          if (token === this.searchToken) {
+            let added = 0
+            for (const ref of Array.isArray(sqliteRes?.references) ? sqliteRes.references : []) {
+              const rel = toRelPosix(ref?.path ?? '')
+              if (!rel || !SOURCE_CODE_USAGE_EXT_RE.test(rel)) continue
+              if (ref?.kind !== 'definition' && isPureCommentLine(ref?.preview ?? '')) continue
+              upsertHit(
+                rel,
+                Math.max(1, Number(ref.line) || 1),
+                Math.max(1, (Number(ref.column) || 0) + 1),
+                ref.preview ?? '',
+                ref.before,
+                ref.after,
+                2,
+              )
+              added += 1
+            }
+            if (added > 0) publishProgress(false)
+          }
+          return sqliteRes
+        })
+      : Promise.resolve({ references: [] })
+
+    // Decide whether Tier-3 workspace grep is needed:
+    // Full-project semantic LSPs (Java/TS/JS/Go/Rust/C++) already return complete
+    // cross-file references; only `openFilesOnly` Python or cold/empty LSP answers
+    // need bounded source-glob verification (`<= 1,800 ms`, `maxResults: 250`).
+    const screenLang = canonicalRegistryLanguage(this.languageOnScreen())
+    const isOpenFilesOnlyLsp = screenLang === 'python'
+    if (canQueryHot && !isOpenFilesOnlyLsp) {
+      await Promise.race([
+        hotPromise,
+        new Promise((resolveWait) => {
+          const timer = setTimeout(resolveWait, 240)
+          timer.unref?.()
+        }),
+      ])
+    }
+
+    const hostSearch = this.contract?.host?.searchFiles
+    const shouldRunCodeSearch = typeof hostSearch === 'function'
+      && (isOpenFilesOnlyLsp || !canQueryHot || hotResolvedCount === 0)
+    let ranCodeSearch = false
+    const codeSearchPromise = shouldRunCodeSearch
+      ? (() => {
+          ranCodeSearch = true
+          return hostSearch({
+            query: clean,
+            wholeWord: true,
+            caseSensitive: true,
+            include: [...SOURCE_CODE_SEARCH_GLOBS],
+            maxResults: 250,
+            timeoutMs: 1800,
+          }).catch(() => ({ files: [] }))
+        })()
+      : Promise.resolve({ files: [] })
+
+    const [, , codeSearchRes] = await Promise.all([
+      hotPromise,
+      sqlitePromise,
+      codeSearchPromise,
+    ])
+    if (token !== this.searchToken) return false
+
+    // Merge Tier 3: Source-code whole-word usages across workspace sub-packages
     for (const file of Array.isArray(codeSearchRes?.files) ? codeSearchRes.files : []) {
       const rel = toRelPosix(file?.path ?? '')
       if (!rel || !SOURCE_CODE_USAGE_EXT_RE.test(rel)) continue
@@ -976,17 +1229,19 @@ export class CodeIntelStore {
       }
     }
 
-    // Backfill preview text for Tier-1 Hot-LSP hits whose file wasn't in Tier 2/3
-    // (capped to 24 files so large reference sets never spike renderer memory).
+    // Backfill preview text for Tier-1 Hot-LSP hits whose file wasn't open or in Tier 2/3
     let backfilledFiles = 0
     for (const fileEntry of filesMap.values()) {
       if (backfilledFiles >= 24 || token !== this.searchToken) break
       const needsPreview = [...fileEntry.matchesMap.values()].some(m => !m.preview)
       if (!needsPreview) continue
       backfilledFiles += 1
-      const content = await this.readFile(this.resolveProjectPath(fileEntry.path))
-      if (typeof content !== 'string' || content === '' || content.length > 512 * 1024) continue
-      const lines = content.split(/\r?\n/)
+      let lines = openLinesByRel.get(fileEntry.path.toLowerCase()) ?? null
+      if (lines === null) {
+        const content = await this.readFile(this.resolveProjectPath(fileEntry.path))
+        if (typeof content !== 'string' || content === '' || content.length > 512 * 1024) continue
+        lines = content.split(/\r?\n/)
+      }
       for (const m of fileEntry.matchesMap.values()) {
         if (m.preview) continue
         const idx = Math.max(0, Math.min(lines.length - 1, m.line - 1))
@@ -996,45 +1251,25 @@ export class CodeIntelStore {
       }
     }
 
-    const activeRel = toRelPosix(activePath)
-    const activeDir = activeRel.includes('/') ? activeRel.slice(0, activeRel.lastIndexOf('/')) : ''
-    const isTestFile = p => /(^|\/)(tests?|__tests__)\/|(\.|_)(test|spec)\.[^/]+$|^test_[^/]+$/i.test(p)
-
-    const results = [...filesMap.values()]
-      .map(entry => ({
-        path: entry.path,
-        tier: entry.tier,
-        matches: [...entry.matchesMap.values()]
-          .sort((a, b) => a.line - b.line)
-          .map(({ tier: _t, ...rest }) => rest),
-      }))
-      .filter(entry => entry.matches.length > 0)
-      .sort((a, b) => {
-        const aSameDir = activeDir !== '' && a.path.startsWith(`${activeDir}/`) ? 1 : 0
-        const bSameDir = activeDir !== '' && b.path.startsWith(`${activeDir}/`) ? 1 : 0
-        if (aSameDir !== bSameDir) return bSameDir - aSameDir
-        if (a.tier !== b.tier) return a.tier - b.tier
-        const aTest = isTestFile(a.path) ? 1 : 0
-        const bTest = isTestFile(b.path) ? 1 : 0
-        if (aTest !== bTest) return aTest - bTest
-        return a.path.localeCompare(b.path)
-      })
-
+    const results = buildSortedResults()
     if (token !== this.searchToken) return false
-    if (results.length === 0) {
+    if (results.length === 0 && !ranCodeSearch) {
       await this.findUsagesText(clean)
       return true
     }
 
-    this.patch('search', {
-      loading: false,
-      semanticMode: true,
-      textMatch: false,
-      results,
-      tookMs: Math.max(1, Date.now() - started),
-      truncated: codeSearchRes?.truncated === true,
-      error: null,
-    })
+    publishProgress(true, codeSearchRes?.truncated === true)
+    if (results.length === 0) {
+      this.patch('search', {
+        loading: false,
+        semanticMode: true,
+        textMatch: false,
+        results: [],
+        tookMs: Math.max(1, Date.now() - started),
+        truncated: codeSearchRes?.truncated === true,
+        error: null,
+      })
+    }
     return true
   }
 

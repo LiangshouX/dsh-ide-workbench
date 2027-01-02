@@ -563,7 +563,9 @@ export function extractFileStructure(content, lang) {
  */
 export function scanWorkspaceFiles(rootDir, maxFiles = MAX_INDEXED_FILES) {
   const results = []
-  const queue = [{ dir: resolve(rootDir), depth: 0 }]
+  const absRoot = resolve(rootDir)
+  const rootIsGitRepo = existsSync(join(absRoot, '.git'))
+  const queue = [{ dir: absRoot, depth: 0 }]
   let head = 0
   let visitedEntries = 0
   while (head < queue.length && results.length < maxFiles && visitedEntries < MAX_VISITED_ENTRIES) {
@@ -572,6 +574,11 @@ export function scanWorkspaceFiles(rootDir, maxFiles = MAX_INDEXED_FILES) {
     try {
       entries = readdirSync(dir, { withFileTypes: true })
     } catch {
+      continue
+    }
+    // Inside a git repository, skip embedded nested `.git` sub-repositories
+    // (such as fixture/benchmark repos) just like `git ls-files` does.
+    if (rootIsGitRepo && depth > 0 && entries.some(e => e.name === '.git')) {
       continue
     }
     for (const entry of entries) {

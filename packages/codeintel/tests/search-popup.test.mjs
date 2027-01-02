@@ -966,3 +966,42 @@ test('the popup searches what is in the box, with the flags of the box', async (
     host.restore()
   }
 })
+
+test('repeated Semantic Find Usages opens never fire a clobbering 220ms runSearch', async () => {
+  const mod = await loadModule()
+  const host = hostStub()
+  const store = fakeStore({ searchFiles: host.searchFiles })
+  let mounted = { unmount() {} }
+  try {
+    mounted = mountPopup(mod, store)
+    // Open #1 via local Semantic Find Usages
+    await store.findSemanticUsages({
+      symbol: 'tryAcquire',
+      activePath: `${ROOT}\\src\\GateLab.java`,
+      liveContent: 'class GateLab {\n  static boolean tryAcquire() { return true; }\n}\n',
+      isLocalSymbol: true,
+    })
+    const callsAfterFirst = host.searches().length
+    await settle()
+    assert.equal(host.searches().length, callsAfterFirst, 'first open did not trigger duplicate runSearch')
+    assert.equal(store.state.search.semanticMode, true)
+
+    // Close and re-open #2 on a different symbol (`first`) while SearchPopup stays mounted
+    store.closeSearchPopup()
+    await store.findSemanticUsages({
+      symbol: 'first',
+      activePath: `${ROOT}\\src\\GateLab.java`,
+      liveContent: 'class GateLab {\n  void run() {\n    var first = 1;\n    if (first > 0) {}\n  }\n}\n',
+      isLocalSymbol: true,
+    })
+    await settle()
+    assert.equal(host.searches().length, callsAfterFirst, 'second open did not clobber semantic usages with 220ms runSearch')
+    assert.equal(store.state.search.semanticMode, true, 'semanticMode badge stays intact across repeated opens')
+    assert.equal(store.state.search.query, 'first')
+    assert.equal(store.state.search.results.length, 1)
+  } finally {
+    mounted.unmount()
+    cleanup(store)
+    host.restore()
+  }
+})
