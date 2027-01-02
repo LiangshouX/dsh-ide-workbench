@@ -303,7 +303,6 @@ export const CSS = `/*__DSH_FONT_CSS__*/
      title. The browser only uses that axis when it is told to. */
   font-optical-sizing: auto;
   user-select: none;
-  -webkit-app-region: no-drag;
 }
 .iwb-root *, .iwb-root *::before, .iwb-root *::after { box-sizing: border-box; }
 /* ── the buttons (PRD-v8 §2.3.3) ────────────────────────────────────────────
@@ -1056,7 +1055,6 @@ export const CSS = `/*__DSH_FONT_CSS__*/
   flex: 1 1 auto; width: 100%; height: 100%; min-height: 0; padding: 16px; overflow: auto;
   background: var(--iwb-bg); color: var(--iwb-fg);
   font-family: var(--iwb-font); font-size: 13px; line-height: 1.45;
-  -webkit-app-region: no-drag;
 }
 .iwb-link-shell *, .iwb-link-shell *::before, .iwb-link-shell *::after { box-sizing: border-box; }
 .iwb-link-shell .iwb-textbtn { font: inherit; cursor: pointer; }
